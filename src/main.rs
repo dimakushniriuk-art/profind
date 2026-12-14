@@ -11,6 +11,7 @@ mod log;
 mod engine;
 mod extract;
 mod i18n;
+mod icons;
 mod index;
 #[cfg(windows)]
 mod mft;
