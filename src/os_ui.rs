@@ -2,47 +2,58 @@
 
 use crate::app::Shared;
 use crate::engine::Engine;
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::sync::Arc;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-pub const HOTKEY_LABEL: &str = "Alt+Spazio";
-
 /// Keeps the hotkey registration and tray icon alive.
 pub struct OsUi {
-    _hotkeys: Option<GlobalHotKeyManager>,
+    hotkeys: Option<GlobalHotKeyManager>,
+    current: Option<HotKey>,
     _tray: Option<TrayIcon>,
 }
 
 impl OsUi {
-    pub fn new(shared: Arc<Shared>, engine: Arc<Engine>) -> Self {
-        let hotkeys = GlobalHotKeyManager::new().ok().filter(|m| {
-            m.register(HotKey::new(Some(Modifiers::ALT), Code::Space))
-                .map_err(|e| eprintln!("[profind] {HOTKEY_LABEL} non disponibile: {e}"))
-                .is_ok()
-        });
+    pub fn new(shared: Arc<Shared>, engine: Arc<Engine>, hotkey: &str) -> Self {
         let s = shared.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
             if e.state == HotKeyState::Pressed {
                 s.toggle();
             }
         }));
+        let mut me = OsUi { hotkeys: GlobalHotKeyManager::new().ok(), current: None, _tray: build_tray(shared, engine) };
+        me.set_hotkey(hotkey);
+        me
+    }
 
-        OsUi { _hotkeys: hotkeys, _tray: build_tray(shared, engine) }
+    /// Registers a key combination such as "Alt+Space" (uses the Windows
+    /// RegisterHotKey API). Double-tap settings need no registration.
+    /// Returns false if the combination is invalid or taken.
+    pub fn set_hotkey(&mut self, setting: &str) -> bool {
+        let Some(m) = &self.hotkeys else { return false };
+        if let Some(old) = self.current.take() {
+            let _ = m.unregister(old);
+        }
+        if setting.starts_with("double-") {
+            return true;
+        }
+        let Ok(hk) = setting.replace(' ', "").parse::<HotKey>() else { return false };
+        if m.register(hk).is_err() {
+            return false;
+        }
+        self.current = Some(hk);
+        true
     }
 }
 
 fn build_tray(shared: Arc<Shared>, engine: Arc<Engine>) -> Option<TrayIcon> {
-    let show = MenuItem::new(format!("Apri ProFind   ({HOTKEY_LABEL} o Ctrl Ctrl)"), true, None);
-    let rescan = MenuItem::new("Ricostruisci indice", true, None);
-    let admin = MenuItem::new(
-        "Riavvia come amministratore (indice istantaneo)",
-        !crate::platform::is_admin(),
-        None,
-    );
-    let quit = MenuItem::new("Esci", true, None);
+    use crate::i18n::tr;
+    let show = MenuItem::new(tr("Apri ProFind"), true, None);
+    let rescan = MenuItem::new(tr("Ricostruisci indice ora"), true, None);
+    let admin = MenuItem::new(tr("Riavvia come amministratore"), !crate::platform::is_admin(), None);
+    let quit = MenuItem::new(tr("Esci"), true, None);
     let menu = Menu::with_items(&[&show, &rescan, &admin, &PredefinedMenuItem::separator(), &quit]).ok()?;
 
     let (show_id, rescan_id, admin_id, quit_id) =
@@ -75,7 +86,7 @@ fn build_tray(shared: Arc<Shared>, engine: Arc<Engine>) -> Option<TrayIcon> {
     let icon = tray_icon::Icon::from_rgba(rgba, w, h).ok()?;
     TrayIconBuilder::new()
         .with_icon(icon)
-        .with_tooltip(format!("ProFind — {HOTKEY_LABEL} o doppio Ctrl"))
+        .with_tooltip("ProFind")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()

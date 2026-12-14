@@ -1,0 +1,442 @@
+//! Search syntax.
+//!
+//! ```text
+//! fattura 2026          every word must appear in the name (any order)
+//! "rapporto finale"     exact phrase, spaces included
+//! foto|video   foto OR video
+//! -bozza  !bozza        exclude names containing the word
+//! *.pdf  img_????.jpg   wildcards match the whole name
+//! regex:^IMG_\d+        regular expression on the name
+//! progetti\2026  path:clienti   match anywhere in the full path
+//! ext:pdf,docx          extensions
+//! type:immagine         category (cartella, pdf, documento, immagine, video, audio, archivio, codice, app)
+//! size:>10mb  size:1mb..50mb  size:<100kb
+//! date:oggi  date:settimana  date:2026  date:>2026-03-01  date:2026-01..2026-06
+//! folder:  file:        only folders / only files
+//! ```
+
+use crate::category as cat;
+use chrono::{Datelike, Local, NaiveDate, TimeZone};
+use memchr::memmem::Finder;
+use regex::bytes::Regex;
+
+pub enum Matcher {
+    Sub(Finder<'static>),
+    Re(Regex),
+}
+
+impl Matcher {
+    #[inline]
+    pub fn is_match(&self, hay: &[u8]) -> bool {
+        match self {
+            Matcher::Sub(f) => f.find(hay).is_some(),
+            Matcher::Re(r) => r.is_match(hay),
+        }
+    }
+}
+
+pub struct Term {
+    /// Any alternative may match (`a|b`).
+    pub alts: Vec<Matcher>,
+    pub negate: bool,
+    /// Matched against the full path instead of the name.
+    pub path: bool,
+}
+
+#[derive(Default)]
+pub struct Query {
+    pub terms: Vec<Term>,
+    /// Lowercase extensions with leading dot.
+    pub exts: Vec<Vec<u8>>,
+    pub cat_mask: u32,
+    pub size: Option<(u64, u64)>,
+    pub date: Option<(i64, i64)>,
+    pub dirs: Option<bool>,
+    /// Plain words, used for ranking, highlighting and typo-tolerant retry.
+    pub words: Vec<String>,
+    /// Lowercase whole query text, for the exact-name bonus.
+    pub raw: String,
+    /// Parts of the query that could not be understood.
+    pub errors: Vec<String>,
+}
+
+impl Query {
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+            && self.exts.is_empty()
+            && self.cat_mask == 0
+            && self.size.is_none()
+            && self.date.is_none()
+            && self.dirs.is_none()
+    }
+
+    pub fn needs_meta(&self) -> bool {
+        self.size.is_some() || self.date.is_some()
+    }
+
+    pub fn parse(text: &str, chip_cats: &[u8]) -> Query {
+        let mut q = Query { raw: text.trim().to_lowercase(), ..Default::default() };
+        q.cat_mask = chip_cats.iter().fold(0, |m, c| m | (1 << *c as u32));
+        let mut join_next = false;
+        for tok in tokenize(text) {
+            if !tok.quoted && (tok.text == "|" || tok.text == "OR") {
+                join_next = true;
+                continue;
+            }
+            let Some(term) = q.token(&tok) else { continue };
+            if join_next {
+                if let Some(prev) = q.terms.last_mut() {
+                    if prev.negate == term.negate && prev.path == term.path {
+                        prev.alts.extend(term.alts);
+                        join_next = false;
+                        continue;
+                    }
+                }
+            }
+            join_next = false;
+            q.terms.push(term);
+        }
+        q
+    }
+
+    /// Handles one token; returns a name/path term or applies a filter.
+    fn token(&mut self, tok: &Tok) -> Option<Term> {
+        let mut s = tok.text.as_str();
+        let mut negate = false;
+        if !tok.quoted && s.len() > 1 && (s.starts_with('-') || s.starts_with('!')) {
+            negate = true;
+            s = &s[1..];
+        }
+        if !tok.quoted {
+            if let Some((key, val)) = s.split_once(':') {
+                let key = key.to_lowercase();
+                // `C:\...` is a path, not a "c:" filter.
+                if key.len() > 1 {
+                    let val = val.trim_matches('"');
+                    match key.as_str() {
+                        "ext" | "estensione" => {
+                            self.exts.extend(
+                                val.split([',', ';', '|'])
+                                    .filter(|e| !e.is_empty())
+                                    .map(|e| format!(".{}", e.trim_start_matches('.').to_lowercase()).into_bytes()),
+                            );
+                            return None;
+                        }
+                        "type" | "tipo" => {
+                            for v in val.split([',', '|']) {
+                                match category_named(v) {
+                                    Some(c) => self.cat_mask |= 1 << c as u32,
+                                    None => self.errors.push(format!("tipo sconosciuto: {v}")),
+                                }
+                            }
+                            return None;
+                        }
+                        "size" | "dim" | "dimensione" => {
+                            match parse_size(val) {
+                                Some(r) => self.size = Some(r),
+                                None => self.errors.push(format!("dimensione non valida: {val}")),
+                            }
+                            return None;
+                        }
+                        "date" | "data" | "dm" | "modified" | "modificato" => {
+                            match parse_date(val, Local::now().timestamp_millis()) {
+                                Some(r) => self.date = Some(r),
+                                None => self.errors.push(format!("data non valida: {val}")),
+                            }
+                            return None;
+                        }
+                        "folder" | "cartella" | "cartelle" => {
+                            self.dirs = Some(true);
+                            return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
+                        }
+                        "file" => {
+                            self.dirs = Some(false);
+                            return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
+                        }
+                        "path" | "percorso" => return self.plain(val, negate, true, true),
+                        "regex" | "re" => {
+                            return match regex::bytes::RegexBuilder::new(val).case_insensitive(true).build() {
+                                Ok(r) => Some(Term { alts: vec![Matcher::Re(r)], negate, path: false }),
+                                Err(_) => {
+                                    self.errors.push(format!("regex non valida: {val}"));
+                                    None
+                                }
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.plain(s, negate, false, tok.quoted)
+    }
+
+    fn plain(&mut self, s: &str, negate: bool, force_path: bool, quoted: bool) -> Option<Term> {
+        let low = s.to_lowercase();
+        if low.is_empty() {
+            return None;
+        }
+        let path = force_path || low.contains(['\\', '/']);
+        let parts: Vec<&str> = if quoted { vec![low.as_str()] } else { low.split('|').filter(|p| !p.is_empty()).collect() };
+        let mut alts = Vec::new();
+        for p in parts {
+            let p = if path { p.replace('/', "\\") } else { p.to_string() };
+            if !quoted && (p.contains('*') || p.contains('?')) {
+                match glob_regex(&p, path) {
+                    Some(r) => alts.push(Matcher::Re(r)),
+                    None => self.errors.push(format!("jolly non valido: {p}")),
+                }
+            } else {
+                if !negate && !path {
+                    self.words.push(p.clone());
+                }
+                alts.push(Matcher::Sub(Finder::new(p.as_bytes()).into_owned()));
+            }
+        }
+        (!alts.is_empty()).then_some(Term { alts, negate, path })
+    }
+}
+
+struct Tok {
+    text: String,
+    quoted: bool,
+}
+
+/// Splits on whitespace, keeping "quoted phrases" (also inside `key:"..."`).
+fn tokenize(text: &str) -> Vec<Tok> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_q = false;
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                in_q = !in_q;
+                quoted = true;
+            }
+            c if c.is_whitespace() && !in_q => {
+                if !cur.is_empty() {
+                    out.push(Tok { text: std::mem::take(&mut cur), quoted });
+                }
+                quoted = false;
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(Tok { text: cur, quoted });
+    }
+    // A quoted value after `key:` is a filter value, not a phrase.
+    for t in &mut out {
+        if t.quoted && t.text.contains(':') && !t.text.starts_with(':') {
+            let key = t.text.split(':').next().unwrap_or("");
+            if key.len() > 1 && key.chars().all(|c| c.is_alphabetic()) {
+                t.quoted = false;
+            }
+        }
+    }
+    out
+}
+
+fn glob_regex(p: &str, path: bool) -> Option<Regex> {
+    let mut re = String::from("(?i)");
+    // On names a wildcard pattern covers the whole name; on paths, the tail.
+    if !path {
+        re.push('^');
+    }
+    for c in p.chars() {
+        match c {
+            '*' => re.push_str(".*"),
+            '?' => re.push('.'),
+            c => re.push_str(&regex::escape(&c.to_string())),
+        }
+    }
+    re.push('$');
+    Regex::new(&re).ok()
+}
+
+fn category_named(v: &str) -> Option<u8> {
+    Some(match v.to_lowercase().as_str() {
+        "folder" | "cartella" | "cartelle" | "dir" => cat::FOLDER,
+        "pdf" => cat::PDF,
+        "doc" | "docs" | "documento" | "documenti" | "document" => cat::DOCUMENT,
+        "image" | "immagine" | "immagini" | "foto" | "img" | "picture" => cat::IMAGE,
+        "video" | "film" => cat::VIDEO,
+        "audio" | "musica" | "music" => cat::AUDIO,
+        "zip" | "archive" | "archivio" | "archivi" => cat::ARCHIVE,
+        "code" | "codice" | "sorgente" => cat::CODE,
+        "app" | "exe" | "programma" | "programmi" => cat::APP,
+        _ => return None,
+    })
+}
+
+fn parse_bytes(s: &str) -> Option<u64> {
+    let s = s.trim().to_lowercase().replace(',', ".");
+    let split = s.find(|c: char| c.is_alphabetic()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let n: f64 = num.trim().parse().ok()?;
+    let mult = match unit.trim() {
+        "" | "b" => 1u64,
+        "k" | "kb" => 1 << 10,
+        "m" | "mb" => 1 << 20,
+        "g" | "gb" => 1 << 30,
+        "t" | "tb" => 1 << 40,
+        _ => return None,
+    };
+    Some((n * mult as f64) as u64)
+}
+
+pub fn parse_size(v: &str) -> Option<(u64, u64)> {
+    let v = v.trim();
+    match v.to_lowercase().as_str() {
+        "empty" | "vuoto" | "0" => return Some((0, 0)),
+        "small" | "piccolo" => return Some((1, 1 << 20)),
+        "big" | "grande" | "large" => return Some((100 << 20, u64::MAX)),
+        _ => {}
+    }
+    if let Some((a, b)) = v.split_once("..") {
+        return Some((parse_bytes(a)?, parse_bytes(b)?));
+    }
+    if let Some(x) = v.strip_prefix(">=") {
+        return Some((parse_bytes(x)?, u64::MAX));
+    }
+    if let Some(x) = v.strip_prefix("<=") {
+        return Some((0, parse_bytes(x)?));
+    }
+    if let Some(x) = v.strip_prefix('>') {
+        return Some((parse_bytes(x)? + 1, u64::MAX));
+    }
+    if let Some(x) = v.strip_prefix('<') {
+        return Some((0, parse_bytes(x)?.saturating_sub(1)));
+    }
+    let n = parse_bytes(v)?;
+    Some((n, n))
+}
+
+fn local_ms(d: NaiveDate) -> i64 {
+    Local
+        .from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .map(|t| t.timestamp_millis())
+        .unwrap_or(0)
+}
+
+/// Start and end (exclusive) of a day, month or year written as text.
+fn date_span(s: &str) -> Option<(i64, i64)> {
+    let parts: Vec<&str> = s.split(['-', '/', '.']).collect();
+    let nums: Vec<i32> = parts.iter().map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let (start, end) = match nums.as_slice() {
+        [y] if *y > 1900 => (NaiveDate::from_ymd_opt(*y, 1, 1)?, NaiveDate::from_ymd_opt(y + 1, 1, 1)?),
+        [y, m] if *y > 1900 => {
+            let s = NaiveDate::from_ymd_opt(*y, *m as u32, 1)?;
+            let e = if *m == 12 { NaiveDate::from_ymd_opt(y + 1, 1, 1)? } else { NaiveDate::from_ymd_opt(*y, *m as u32 + 1, 1)? };
+            (s, e)
+        }
+        [y, m, d] if *y > 1900 => {
+            let s = NaiveDate::from_ymd_opt(*y, *m as u32, *d as u32)?;
+            (s, s.succ_opt()?)
+        }
+        // Italian order: dd/mm/yyyy
+        [d, m, y] if *y > 1900 => {
+            let s = NaiveDate::from_ymd_opt(*y, *m as u32, *d as u32)?;
+            (s, s.succ_opt()?)
+        }
+        _ => return None,
+    };
+    Some((local_ms(start), local_ms(end)))
+}
+
+pub fn parse_date(v: &str, now_ms: i64) -> Option<(i64, i64)> {
+    let v = v.trim().to_lowercase();
+    let today = Local.timestamp_millis_opt(now_ms).single()?.date_naive();
+    let day = 86_400_000i64;
+    let t0 = local_ms(today);
+    let rel = match v.as_str() {
+        "today" | "oggi" => Some((t0, t0 + day)),
+        "yesterday" | "ieri" => Some((t0 - day, t0)),
+        "week" | "settimana" | "7d" => Some((t0 - 6 * day, i64::MAX)),
+        "month" | "mese" | "30d" => Some((t0 - 29 * day, i64::MAX)),
+        "year" | "anno" => Some((local_ms(NaiveDate::from_ymd_opt(today.year(), 1, 1)?), i64::MAX)),
+        _ => None,
+    };
+    if rel.is_some() {
+        return rel;
+    }
+    if let Some((a, b)) = v.split_once("..") {
+        return Some((date_span(a)?.0, date_span(b)?.1 - 1));
+    }
+    if let Some(x) = v.strip_prefix(">=").or_else(|| v.strip_prefix('>')) {
+        let (s, e) = date_span(x)?;
+        return Some((if v.starts_with(">=") { s } else { e }, i64::MAX));
+    }
+    if let Some(x) = v.strip_prefix("<=").or_else(|| v.strip_prefix('<')) {
+        let (s, e) = date_span(x)?;
+        return Some((1, if v.starts_with("<=") { e - 1 } else { s - 1 }));
+    }
+    let (s, e) = date_span(&v)?;
+    Some((s, e - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_filters() {
+        let q = Query::parse(r#"fattura -bozza "rapporto finale" ext:pdf,docx size:>1mb type:immagine"#, &[]);
+        assert_eq!(q.terms.len(), 3);
+        assert!(q.terms[1].negate);
+        assert_eq!(q.words, ["fattura", "rapporto finale"]);
+        assert_eq!(q.exts, [b".pdf".to_vec(), b".docx".to_vec()]);
+        assert_eq!(q.size, Some(((1 << 20) + 1, u64::MAX)));
+        assert_eq!(q.cat_mask, 1 << cat::IMAGE);
+        assert!(q.errors.is_empty());
+    }
+
+    #[test]
+    fn alternatives_and_paths() {
+        let q = Query::parse("foto|video OR audio clienti\\2026 C:\\Users", &[]);
+        assert_eq!(q.terms.len(), 3);
+        assert_eq!(q.terms[0].alts.len(), 3);
+        assert!(q.terms[1].path && q.terms[2].path);
+        assert!(q.terms[2].alts[0].is_match(b"c:\\users\\dima"));
+    }
+
+    #[test]
+    fn wildcards_and_regex() {
+        let q = Query::parse("img_????.jpg regex:^a\\d", &[]);
+        assert!(q.terms[0].alts[0].is_match(b"img_0001.jpg"));
+        assert!(!q.terms[0].alts[0].is_match(b"img_01.jpg"));
+        assert!(!q.terms[0].alts[0].is_match(b"x_img_0001.jpg"));
+        assert!(q.terms[1].alts[0].is_match(b"a1.txt"));
+        assert!(Query::parse("regex:(", &[]).errors.len() == 1);
+    }
+
+    #[test]
+    fn sizes_and_dates() {
+        assert_eq!(parse_size("1mb..2mb"), Some((1 << 20, 2 << 20)));
+        assert_eq!(parse_size("<1kb"), Some((0, 1023)));
+        assert_eq!(parse_size("1,5k"), Some((1536, 1536)));
+        assert!(parse_size("abc").is_none());
+
+        let now = local_ms(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()) + 3_600_000;
+        let (s, e) = parse_date("oggi", now).unwrap();
+        assert!(s <= now && now < e);
+        let (s, e) = parse_date("2026-03", now).unwrap();
+        assert_eq!(s, local_ms(NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()));
+        assert_eq!(e, local_ms(NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()) - 1);
+        let (s, _) = parse_date(">2026-01-01", now).unwrap();
+        assert_eq!(s, local_ms(NaiveDate::from_ymd_opt(2026, 1, 2).unwrap()));
+        let (s, e) = parse_date("14/12/2026", now).unwrap();
+        assert!(s <= now && now <= e);
+        assert!(parse_date("presto", now).is_none());
+    }
+
+    #[test]
+    fn quoted_filter_value() {
+        let q = Query::parse(r#"path:"program files" ext:exe"#, &[]);
+        assert_eq!(q.terms.len(), 1);
+        assert!(q.terms[0].path);
+        assert!(q.terms[0].alts[0].is_match(b"c:\\program files\\x"));
+    }
+}

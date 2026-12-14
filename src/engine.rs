@@ -1,25 +1,37 @@
-//! Owns the index: builds it, keeps it fresh, answers searches.
+//! Owns the index and the settings: builds the index, keeps it fresh,
+//! answers searches.
 
-use crate::index::Index;
-use crate::search::{self, Query};
+use crate::config::{Config, Group};
+use crate::index::{Index, Record};
+use crate::query::Query;
+use crate::search::{self, Order};
 use parking_lot::{Mutex, RwLock};
+use rayon::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Default)]
+pub struct RootInfo {
+    pub path: String,
+    /// "mft" (instant + live), "scan" (folder walk) or "offline".
+    pub mode: &'static str,
+    pub count: usize,
+}
 
 #[derive(Clone, Default)]
 pub struct Status {
     pub indexing: bool,
     pub count: usize,
-    /// "mft" (instant NTFS index), "scan" (folder walk) or "mixed".
-    pub mode: String,
     /// True when running without admin rights, so NTFS drives were walked.
     pub needs_admin: bool,
-    /// True when changes on disk are followed live.
+    /// True when every root follows changes live.
     pub live: bool,
+    /// Sizes and dates are known for all files (needed to sort by them).
+    pub meta_ready: bool,
     pub elapsed_ms: u64,
+    pub roots: Vec<RootInfo>,
 }
-
 
 pub struct Item {
     pub name: String,
@@ -27,31 +39,45 @@ pub struct Item {
     pub path: String,
     pub is_dir: bool,
     pub cat: u8,
+    pub group: Group,
     pub size: Option<u64>,
     /// Last modified, milliseconds since the Unix epoch.
-    pub modified: Option<u64>,
+    pub modified: Option<i64>,
+    /// For content matches: text around the match and highlighted ranges.
+    pub snippet: Option<(String, Vec<std::ops::Range<usize>>)>,
 }
-
 
 pub struct Results {
     pub total: usize,
+    pub group_counts: [usize; 4],
     pub items: Vec<Item>,
     pub took_ms: f64,
+    pub fuzzy: bool,
+    pub errors: Vec<String>,
 }
 
 pub struct Engine {
     pub index: RwLock<Index>,
+    pub content: Option<Arc<crate::content::Content>>,
+    config: RwLock<Config>,
     status: Mutex<Status>,
     generation: AtomicU64,
 }
 
 impl Engine {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Engine {
+    pub fn new(config: Config) -> Arc<Self> {
+        let content = crate::content::Content::open(Config::data_dir().join("content"))
+            .map_err(|e| crate::log::error(&format!("content index unavailable: {e}")))
+            .ok();
+        let e = Arc::new(Engine {
             index: RwLock::new(Index::new()),
+            content,
+            config: RwLock::new(config),
             status: Mutex::new(Status { indexing: true, ..Default::default() }),
             generation: AtomicU64::new(0),
-        })
+        });
+        spawn_rescan_timer(e.clone());
+        e
     }
 
     pub fn status(&self) -> Status {
@@ -62,67 +88,175 @@ impl Engine {
         s
     }
 
+    pub fn config(&self) -> Config {
+        self.config.read().clone()
+    }
+
+    /// Saves new settings; rebuilds the index if what is indexed changed.
+    pub fn set_config(self: &Arc<Self>, cfg: Config, notify: impl Fn() + Send + 'static) -> std::io::Result<()> {
+        let old = std::mem::replace(&mut *self.config.write(), cfg.clone());
+        let reindex = old.all_drives != cfg.all_drives || old.locations != cfg.locations || old.exclude != cfg.exclude;
+        let recontent = old.content != cfg.content
+            || old.content_roots != cfg.content_roots
+            || old.content_max_file_mb != cfg.content_max_file_mb
+            || old.content_max_total_mb != cfg.content_max_total_mb;
+        let saved = cfg.save();
+        if reindex {
+            self.rebuild(move |_| notify());
+        } else if recontent {
+            if let Some(c) = &self.content {
+                c.stop();
+            }
+            let me = self.clone();
+            std::thread::spawn(move || {
+                // Wait for a running pass to notice the stop request.
+                while me.content.as_ref().is_some_and(|c| c.is_busy()) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                me.refresh_content();
+            });
+        }
+        saved
+    }
+
+    /// Changes settings that do not affect the index (window size, sort…).
+    pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> std::io::Result<()> {
+        let cfg = {
+            let mut c = self.config.write();
+            f(&mut c);
+            c.clone()
+        };
+        cfg.save()
+    }
+
     pub fn search(&self, text: &str, cats: &[u8], limit: usize) -> Results {
         let t0 = Instant::now();
         let q = Query::parse(text, cats);
+        let cfg = self.config.read().clone();
         let ix = self.index.read();
-        let hits = search::run(&ix, &q, limit.clamp(1, 2000));
-        let items = hits
+        let hits = search::run(&ix, &q, Order { cfg: &cfg }, limit.clamp(1, 5000));
+        let mut items: Vec<Item> = hits
             .top
             .iter()
             .map(|&i| {
                 let e = &ix.entries[i as usize];
-                let path = ix.full_path(i);
+                let m = ix.meta[i as usize];
                 Item {
                     name: ix.name(e).to_string(),
                     dir: ix.parent_path(i),
-                    path,
+                    path: ix.full_path(i),
                     is_dir: e.is_dir(),
                     cat: e.cat,
-                    size: None,
-                    modified: None,
+                    group: Group::of(e.is_dir(), e.cat),
+                    size: (!e.is_dir() && m.mtime != 0).then_some(m.size),
+                    modified: (m.mtime != 0).then_some(m.mtime),
+                    snippet: None,
                 }
             })
-            .collect::<Vec<_>>();
+            .collect();
         drop(ix);
-        let mut items = items;
-        // Size and date come from the file system, only for the rows shown first.
-        use rayon::prelude::*;
-        items.par_iter_mut().take(120).for_each(|it| {
+        let mut group_counts = [hits.group_counts[0], hits.group_counts[1], hits.group_counts[2], 0];
+        if cfg.content && !q.words.is_empty() {
+            let found = self.content_items(&q, &items, cats);
+            group_counts[3] = found.len();
+            items.extend(found);
+        }
+        // Fill in size/date for the first rows if the background pass has
+        // not reached them yet.
+        items.par_iter_mut().take(120).filter(|it| it.modified.is_none()).for_each(|it| {
             if let Ok(m) = std::fs::metadata(&it.path) {
                 if !it.is_dir {
                     it.size = Some(m.len());
                 }
-                it.modified = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64);
+                it.modified = Some(crate::index::mtime_ms(&m)).filter(|&t| t != 0);
             }
         });
-        Results { total: hits.total, items, took_ms: t0.elapsed().as_secs_f64() * 1000.0 }
+        Results {
+            total: hits.total + group_counts[3],
+            group_counts,
+            items,
+            took_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            fuzzy: hits.fuzzy,
+            errors: q.errors,
+        }
     }
 
-    /// (Re)builds the whole index in the background. `notify` is called with
-    /// the new status when indexing finishes.
-    pub fn rebuild(self: &Arc<Self>, notify: impl Fn(Status) + Send + 'static) {
-        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        {
-            let mut s = self.status.lock();
-            s.indexing = true;
+    /// Content matches not already listed among the name matches.
+    fn content_items(&self, q: &Query, shown: &[Item], cats: &[u8]) -> Vec<Item> {
+        let Some(c) = &self.content else { return Vec::new() };
+        let seen: std::collections::HashSet<&str> = shown.iter().map(|i| i.path.as_str()).collect();
+        c.search(&q.words, 60)
+            .into_iter()
+            .filter(|h| !seen.contains(h.path.as_str()))
+            .filter_map(|h| {
+                let p = std::path::Path::new(&h.path);
+                let name = p.file_name()?.to_string_lossy().into_owned();
+                let c = crate::category::of_name(&name);
+                if !cats.is_empty() && !cats.contains(&c) {
+                    return None;
+                }
+                let meta = std::fs::metadata(p).ok()?; // skip files deleted since indexing
+                Some(Item {
+                    dir: p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+                    name,
+                    is_dir: false,
+                    cat: c,
+                    group: Group::Content,
+                    size: Some(meta.len()),
+                    modified: Some(crate::index::mtime_ms(&meta)).filter(|t| *t != 0),
+                    snippet: Some((h.snippet.replace(['\n', '\r', '\t'], " "), h.highlights)),
+                    path: h.path,
+                })
+            })
+            .take(40)
+            .collect()
+    }
+
+    /// Reads new and changed files into the content index, in the background.
+    pub fn refresh_content(self: &Arc<Self>) {
+        let cfg = self.config();
+        let Some(c) = self.content.clone() else { return };
+        if !cfg.content || c.is_busy() {
+            return;
         }
         let me = self.clone();
         std::thread::spawn(move || {
+            let limits = crate::content::Limits {
+                roots: cfg.content_roots(),
+                max_file_bytes: cfg.content_max_file_mb as u64 * 1024 * 1024,
+                max_total_bytes: cfg.content_max_total_mb as u64 * 1024 * 1024,
+            };
+            c.refresh(&me.index, &limits);
+        });
+    }
+
+    /// (Re)builds the whole index in the background. `notify` is called
+    /// when indexing finishes.
+    pub fn rebuild(self: &Arc<Self>, notify: impl Fn(Status) + Send + 'static) {
+        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.status.lock().indexing = true;
+        let me = self.clone();
+        std::thread::spawn(move || {
             let t0 = Instant::now();
-            let (ix, mut st) = build_index(&me, gen);
+            let cfg = me.config();
+            let (mut ix, mut st, monitors) = build_index(&cfg);
+            ix.apply_excludes(|ix, i| cfg.is_excluded(ix.name(&ix.entries[i as usize]), || ix.full_path(i)));
             st.elapsed_ms = t0.elapsed().as_millis() as u64;
             st.count = ix.len();
             if me.generation.load(Ordering::SeqCst) != gen {
                 return;
             }
+            st.meta_ready = ix.entries.iter().zip(&ix.meta).all(|(e, m)| e.is_deleted() || e.is_dir() || m.mtime != 0);
             *me.index.write() = ix;
             *me.status.lock() = st.clone();
             notify(st);
+            start_monitors(&me, gen, monitors);
+            if !me.status.lock().meta_ready {
+                load_metadata(&me, gen);
+            }
+            if me.generation() == gen {
+                me.refresh_content();
+            }
         });
     }
 
@@ -131,72 +265,224 @@ impl Engine {
     }
 }
 
+/// Reads size and date of every file whose values are still unknown (NTFS
+/// fast path), in the background, in slices so searches never wait long.
+fn load_metadata(engine: &Arc<Engine>, gen: u64) {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build();
+    let Ok(pool) = pool else { return };
+    let total = engine.index.read().entries.len();
+    let chunk = 20_000;
+    let mut start = 0;
+    while start < total {
+        if engine.generation() != gen {
+            return;
+        }
+        let end = (start + chunk).min(total);
+        let todo: Vec<(u32, String)> = {
+            let ix = engine.index.read();
+            (start..end)
+                .filter(|&i| {
+                    let e = &ix.entries[i];
+                    !e.is_deleted() && !e.is_dir() && ix.meta[i].mtime == 0
+                })
+                .map(|i| (i as u32, ix.full_path(i as u32)))
+                .collect()
+        };
+        let found: Vec<(u32, u64, i64)> = pool.install(|| {
+            todo.par_iter()
+                .filter_map(|(i, p)| std::fs::symlink_metadata(p).ok().map(|m| (*i, m.len(), crate::index::mtime_ms(&m).max(1))))
+                .collect()
+        });
+        {
+            let mut ix = engine.index.write();
+            for (i, size, mtime) in found {
+                if let Some(m) = ix.meta.get_mut(i as usize) {
+                    *m = crate::index::Meta { size, mtime };
+                }
+            }
+        }
+        start = end;
+    }
+    if engine.generation() == gen {
+        engine.status.lock().meta_ready = true;
+    }
+}
+
+/// Rebuilds periodically when some roots cannot be followed live.
+fn spawn_rescan_timer(engine: Arc<Engine>) {
+    std::thread::spawn(move || {
+        let mut last = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let minutes = engine.config.read().rescan_minutes;
+            let st = engine.status.lock().clone();
+            if minutes == 0 || st.indexing || last.elapsed() < Duration::from_secs(minutes as u64 * 60) {
+                continue;
+            }
+            last = Instant::now();
+            if st.live {
+                // Names are already current; just pick up changed contents.
+                engine.refresh_content();
+            } else {
+                engine.rebuild(|_| {}); // refreshes contents when done
+            }
+        }
+    });
+}
+
+/// A place to index, resolved from the settings.
+#[derive(Debug, PartialEq)]
+enum Root {
+    Drive(char),
+    Folder(String),
+}
+
+fn drive_of(path: &str) -> Option<char> {
+    let b = path.as_bytes();
+    (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()).then(|| (b[0] as char).to_ascii_uppercase())
+}
+
+fn is_drive_root(path: &str) -> bool {
+    drive_of(path).is_some() && path.trim_end_matches(['\\', '/']).len() == 2
+}
+
+/// Works out which drives and folders to index, dropping folders that a
+/// listed drive already covers.
+fn plan_roots(cfg: &Config, local_drives: &[char]) -> Vec<Root> {
+    let mut drives: Vec<char> = if cfg.all_drives { local_drives.to_vec() } else { Vec::new() };
+    let mut folders = Vec::new();
+    for loc in cfg.locations.iter().filter(|l| l.enabled) {
+        let p = loc.path.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if is_drive_root(p) {
+            let d = drive_of(p).unwrap();
+            if !drives.contains(&d) {
+                drives.push(d);
+            }
+        } else {
+            folders.push(p.trim_end_matches(['\\', '/']).to_string());
+        }
+    }
+    let mut out: Vec<Root> = drives.iter().map(|d| Root::Drive(*d)).collect();
+    folders.sort_by_key(|f| f.len());
+    let mut kept: Vec<String> = Vec::new();
+    for f in folders {
+        let covered_by_drive = drive_of(&f).is_some_and(|d| drives.contains(&d));
+        let covered_by_folder = kept.iter().any(|k| {
+            let k = k.to_lowercase();
+            let fl = f.to_lowercase();
+            fl == k || fl.starts_with(&format!("{k}\\")) || fl.starts_with(&format!("{k}/"))
+        });
+        if !covered_by_drive && !covered_by_folder {
+            kept.push(f);
+        }
+    }
+    out.extend(kept.into_iter().map(Root::Folder));
+    out
+}
+
+fn walk_records(root: &str, tag: u64, cfg: &Config) -> Vec<Record> {
+    let names: Vec<String> = cfg.exclude.iter().filter(|x| !x.contains(['\\', '/'])).map(|x| x.to_lowercase()).collect();
+    let skip = move |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let mut recs = crate::walk::scan_with(root, &skip);
+    for r in &mut recs {
+        r.id |= tag;
+        r.parent_id |= tag;
+    }
+    recs
+}
+
+fn folder_tag(n: usize) -> u64 {
+    (32 + n as u64) << 48
+}
+
 #[cfg(windows)]
-fn build_index(engine: &Arc<Engine>, gen: u64) -> (Index, Status) {
-    use crate::index::Record;
+type Monitors = Vec<(u8, crate::mft::Volume)>;
+#[cfg(not(windows))]
+type Monitors = ();
+
+#[cfg(windows)]
+fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
     use crate::mft::{self, OpenError, Volume};
-    use rayon::prelude::*;
 
     enum Source {
         Mft(Volume, Vec<Record>),
         Walk(Vec<Record>),
+        Offline,
     }
 
     let drives = mft::drives();
-    let results: Vec<(char, Source, bool)> = drives
+    let local: Vec<char> = drives.iter().map(|d| d.letter).collect();
+    let roots = plan_roots(cfg, &local);
+
+    let results: Vec<(String, Source, u64, bool)> = roots
         .par_iter()
-        .map(|d| {
-            let mut denied = false;
-            if d.ntfs {
-                match Volume::open(d.letter) {
-                    Ok(v) => {
-                        let recs = v.enumerate();
-                        return (d.letter, Source::Mft(v, recs), false);
+        .enumerate()
+        .map(|(n, root)| match root {
+            Root::Drive(letter) => {
+                let path = format!("{letter}:\\");
+                let ntfs = drives.iter().any(|d| d.letter == *letter && d.ntfs);
+                let mut denied = false;
+                if ntfs {
+                    match Volume::open(*letter) {
+                        Ok(v) => {
+                            let recs = v.enumerate();
+                            return (path, Source::Mft(v, recs), mft::root_id(*letter), false);
+                        }
+                        Err(OpenError::AccessDenied) => denied = true,
+                        Err(OpenError::Other) => {}
                     }
-                    Err(OpenError::AccessDenied) => denied = true,
-                    Err(OpenError::Other) => {}
                 }
+                if !std::path::Path::new(&path).exists() {
+                    return (path, Source::Offline, 0, denied);
+                }
+                let tag = mft::tag(*letter);
+                (path.clone(), Source::Walk(walk_records(&path, tag, cfg)), tag, denied)
             }
-            let mut recs = crate::walk::scan(&format!("{}:\\", d.letter));
-            let tag = mft::tag(d.letter);
-            for r in &mut recs {
-                r.id |= tag;
-                r.parent_id |= tag;
+            Root::Folder(path) => {
+                if !std::path::Path::new(path).is_dir() {
+                    return (path.clone(), Source::Offline, 0, false);
+                }
+                let tag = folder_tag(n);
+                (path.clone(), Source::Walk(walk_records(path, tag, cfg)), tag, false)
             }
-            (d.letter, Source::Walk(recs), denied)
         })
         .collect();
 
     let mut ix = Index::new();
     let mut st = Status::default();
-    let (mut n_mft, mut n_walk) = (0, 0);
     let mut volumes = Vec::new();
-    for (letter, src, denied) in results {
+    let mut all_live = true;
+    for (path, src, root_id, denied) in results {
         st.needs_admin |= denied;
-        let slot = ix.add_root(format!("{letter}:\\"));
-        match src {
+        let before = ix.len();
+        let slot = ix.add_root(path.clone());
+        let mode = match src {
             Source::Mft(v, recs) => {
-                n_mft += 1;
-                ix.add_records(slot, mft::root_id(letter), recs);
+                ix.add_records(slot, root_id, recs);
                 volumes.push((slot, v));
+                "mft"
             }
             Source::Walk(recs) => {
-                n_walk += 1;
-                ix.add_records(slot, mft::tag(letter), recs);
+                all_live = false;
+                ix.add_records(slot, root_id, recs);
+                "scan"
             }
-        }
+            Source::Offline => "offline",
+        };
+        st.roots.push(RootInfo { path, mode, count: ix.len() - before });
     }
-    st.mode = match (n_mft, n_walk) {
-        (_, 0) => "mft",
-        (0, _) => "scan",
-        _ => "mixed",
+    st.live = all_live && !volumes.is_empty();
+    (ix, st, volumes)
+}
+
+#[cfg(windows)]
+fn start_monitors(engine: &Arc<Engine>, gen: u64, monitors: Monitors) {
+    for (slot, vol) in monitors {
+        spawn_monitor(engine.clone(), gen, slot, vol);
     }
-    .into();
-    st.live = !volumes.is_empty() && n_walk == 0;
-    for (slot, v) in volumes {
-        spawn_monitor(engine.clone(), gen, slot, v);
-    }
-    (ix, st)
 }
 
 #[cfg(windows)]
@@ -205,38 +491,96 @@ fn spawn_monitor(engine: Arc<Engine>, gen: u64, slot: u8, mut vol: crate::mft::V
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 256 * 1024];
         let root = root_id(vol.letter);
-        // Wait until the freshly built index has been installed.
-        while engine.status.lock().indexing && engine.generation() == gen {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
         while engine.generation() == gen {
             let Some(changes) = vol.wait_changes(&mut buf) else {
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
             if changes.is_empty() || engine.generation() != gen {
                 continue;
             }
-            let mut ix = engine.index.write();
-            for c in changes {
-                match c {
-                    Change::Upsert(r) => ix.upsert(slot, root, r),
-                    Change::Remove(id) => ix.remove(id),
+            let mut touched = Vec::new();
+            {
+                let mut ix = engine.index.write();
+                for c in changes {
+                    match c {
+                        Change::Upsert(r) => {
+                            let id = r.id;
+                            ix.upsert(slot, root, r);
+                            touched.push(id);
+                        }
+                        Change::Remove(id) => ix.remove(id),
+                    }
                 }
+            }
+            // Size and date of new or renamed files.
+            let paths: Vec<(u32, String)> = {
+                let ix = engine.index.read();
+                touched.iter().filter_map(|id| ix.lookup(*id)).map(|i| (i, ix.full_path(i))).collect()
+            };
+            let metas: Vec<(u32, crate::index::Meta)> = paths
+                .into_iter()
+                .filter_map(|(i, p)| {
+                    std::fs::symlink_metadata(p).ok().map(|m| {
+                        (i, crate::index::Meta { size: m.len(), mtime: crate::index::mtime_ms(&m).max(1) })
+                    })
+                })
+                .collect();
+            let mut ix = engine.index.write();
+            for (i, m) in metas {
+                ix.meta[i as usize] = m;
             }
         }
     });
 }
 
-/// Development build on Linux/macOS: walk $PROFIND_ROOT or $HOME.
+/// Development build on Linux/macOS: walk $PROFIND_ROOT (or $HOME) plus any
+/// configured folders.
 #[cfg(not(windows))]
-fn build_index(_engine: &Arc<Engine>, _gen: u64) -> (Index, Status) {
-    let root = std::env::var("PROFIND_ROOT")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| "/".into());
+fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
+    let home = std::env::var("PROFIND_ROOT").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| "/".into());
+    let mut cfg = cfg.clone();
+    cfg.locations.insert(0, crate::config::Location { path: home, enabled: true });
+    let roots = plan_roots(&cfg, &[]);
     let mut ix = Index::new();
-    let slot = ix.add_root(root.clone());
-    ix.add_records(slot, 0, crate::walk::scan(&root));
-    (ix, Status { mode: "scan".into(), ..Default::default() })
+    let mut st = Status::default();
+    for (n, root) in roots.iter().enumerate() {
+        let Root::Folder(path) = root else { continue };
+        let before = ix.len();
+        let slot = ix.add_root(path.clone());
+        let tag = folder_tag(n);
+        let mode = if std::path::Path::new(path).is_dir() {
+            ix.add_records(slot, tag, walk_records(path, tag, &cfg));
+            "scan"
+        } else {
+            "offline"
+        };
+        st.roots.push(RootInfo { path: path.clone(), mode, count: ix.len() - before });
+    }
+    (ix, st, ())
 }
 
+#[cfg(not(windows))]
+fn start_monitors(_: &Arc<Engine>, _: u64, _: Monitors) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Location;
+
+    #[test]
+    fn plans_roots_without_duplicates() {
+        let mut cfg = Config::default();
+        let loc = |p: &str| Location { path: p.into(), enabled: true };
+        cfg.locations = vec![loc("C:\\Users\\Dima"), loc("\\\\nas\\foto"), loc("\\\\nas\\foto\\2026"), loc("E:\\"), loc("")];
+        assert_eq!(
+            plan_roots(&cfg, &['C', 'D']),
+            [Root::Drive('C'), Root::Drive('D'), Root::Drive('E'), Root::Folder("\\\\nas\\foto".into())]
+        );
+        cfg.all_drives = false;
+        assert_eq!(
+            plan_roots(&cfg, &['C', 'D']),
+            [Root::Drive('E'), Root::Folder("\\\\nas\\foto".into()), Root::Folder("C:\\Users\\Dima".into())]
+        );
+    }
+}

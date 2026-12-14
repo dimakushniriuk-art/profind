@@ -1,53 +1,42 @@
-//! Parallel substring search over the index.
-//!
-//! The query is split on spaces; every term must appear in the file name
-//! (case-insensitive, any order), like Everything's default behaviour.
-//! Terms may also be written as `ext:pdf` to filter by extension.
+//! Parallel search over the index, with grouping, sorting and a
+//! typo-tolerant retry when nothing matches exactly.
 
+use crate::config::{Config, Group, SortKey};
 use crate::index::Index;
-use memchr::memmem::Finder;
+use crate::query::{Matcher, Query};
 use rayon::prelude::*;
-
-pub struct Query {
-    terms: Vec<String>,
-    exts: Vec<String>,
-    /// Bit mask of allowed categories (bit n = category n). 0 = all.
-    cat_mask: u32,
-    raw: String,
-}
-
-impl Query {
-    pub fn parse(text: &str, cats: &[u8]) -> Self {
-        let mut terms = Vec::new();
-        let mut exts = Vec::new();
-        for t in text.split_whitespace() {
-            let low = t.to_lowercase();
-            if let Some(e) = low.strip_prefix("ext:") {
-                exts.extend(e.split([',', ';']).filter(|s| !s.is_empty()).map(|s| format!(".{s}")));
-            } else {
-                terms.push(low);
-            }
-        }
-        let cat_mask = cats.iter().fold(0u32, |m, c| m | (1u32 << (*c as u32 & 31)));
-        Query { terms, exts, cat_mask, raw: text.trim().to_lowercase() }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.terms.is_empty() && self.exts.is_empty() && self.cat_mask == 0
-    }
-}
+use std::cmp::Ordering;
 
 pub struct Hits {
     pub total: usize,
+    /// Matches per group, in `Group` declaration order (folders, files, images).
+    pub group_counts: [usize; 3],
     pub top: Vec<u32>,
+    /// True when these are approximate (typo-tolerant) matches.
+    pub fuzzy: bool,
 }
 
-pub fn run(ix: &Index, q: &Query, limit: usize) -> Hits {
-    if q.is_empty() {
-        return Hits { total: 0, top: Vec::new() };
-    }
-    let finders: Vec<Finder<'_>> = q.terms.iter().map(|t| Finder::new(t.as_bytes())).collect();
+#[derive(Clone, Copy)]
+pub struct Order<'a> {
+    pub cfg: &'a Config,
+}
 
+pub fn run(ix: &Index, q: &Query, order: Order<'_>, limit: usize) -> Hits {
+    if q.is_empty() {
+        return Hits { total: 0, group_counts: [0; 3], top: Vec::new(), fuzzy: false };
+    }
+    let hits = run_with(ix, q, order, limit, false);
+    if hits.total == 0 && !q.words.is_empty() {
+        let fuzzy = run_with(ix, q, order, limit, true);
+        if fuzzy.total > 0 {
+            return fuzzy;
+        }
+    }
+    hits
+}
+
+fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) -> Hits {
+    let cfg = order.cfg;
     let mut matches: Vec<(u32, u32)> = ix
         .entries
         .par_iter()
@@ -60,97 +49,227 @@ pub fn run(ix: &Index, q: &Query, limit: usize) -> Hits {
             if q.cat_mask != 0 && q.cat_mask & (1 << e.cat) == 0 {
                 return None;
             }
+            if let Some(d) = q.dirs {
+                if e.is_dir() != d {
+                    return None;
+                }
+            }
             let name = ix.lower_name(e);
-            if !q.exts.is_empty() && !q.exts.iter().any(|x| name.ends_with(x.as_bytes())) {
+            if !q.exts.is_empty() && !q.exts.iter().any(|x| name.ends_with(x)) {
                 return None;
             }
-            for f in &finders {
-                f.find(name)?;
+            if q.needs_meta() {
+                let m = ix.meta[i];
+                if let Some((lo, hi)) = q.size {
+                    if e.is_dir() || m.mtime == 0 || m.size < lo || m.size > hi {
+                        return None;
+                    }
+                }
+                if let Some((lo, hi)) = q.date {
+                    if m.mtime == 0 || m.mtime < lo || m.mtime > hi {
+                        return None;
+                    }
+                }
             }
-            Some((score(name, &q.raw, &finders, e.is_dir()), i as u32))
+            let mut path: Option<Vec<u8>> = None;
+            for t in &q.terms {
+                let hay: &[u8] = if t.path {
+                    path.get_or_insert_with(|| ix.full_path(i as u32).to_lowercase().into_bytes())
+                } else {
+                    name
+                };
+                let hit = t.alts.iter().any(|m| {
+                    m.is_match(hay)
+                        || (fuzzy && !t.negate && !t.path && matches!(m, Matcher::Sub(f) if fuzzy_contains(hay, f.needle())))
+                });
+                if hit == t.negate {
+                    return None;
+                }
+            }
+            let g = Group::of(e.is_dir(), e.cat);
+            let rank = cfg.group_rank(g) as u32;
+            Some(((rank << 29) | score(name, q) | ((g as u32) << 27), i as u32))
         })
         .collect();
 
+    let mut group_counts = [0usize; 3];
+    for (k, _) in &matches {
+        group_counts[((k >> 27) & 3) as usize] += 1;
+    }
     let total = matches.len();
+
+    let cmp = |a: &(u32, u32), b: &(u32, u32)| compare(ix, cfg, a, b);
     if matches.len() > limit {
-        matches.select_nth_unstable(limit);
+        matches.select_nth_unstable_by(limit, cmp);
         matches.truncate(limit);
     }
-    matches.par_sort_unstable();
-    Hits { total, top: matches.into_iter().map(|(_, i)| i).collect() }
+    matches.par_sort_unstable_by(cmp);
+    Hits { total, group_counts, top: matches.into_iter().map(|(_, i)| i).collect(), fuzzy }
 }
 
-/// Lower is better. Exact name, then prefix, then word-start matches, then
-/// the rest; shorter names first inside each group; folders slightly ahead.
-fn score(name: &[u8], raw: &str, finders: &[Finder<'_>], is_dir: bool) -> u32 {
-    let tier: u32 = if finders.is_empty() {
-        3
-    } else if name == raw.as_bytes() {
-        0
-    } else if name.starts_with(finders[0].needle()) {
-        1
-    } else {
-        let pos = finders[0].find(name).unwrap_or(0);
-        let prev = if pos == 0 { b' ' } else { name[pos - 1] };
-        if matches!(prev, b' ' | b'_' | b'-' | b'.' | b'(' | b'[') {
-            2
-        } else {
-            3
-        }
+/// Orders by group rank first, then by the configured sort key.
+fn compare(ix: &Index, cfg: &Config, a: &(u32, u32), b: &(u32, u32)) -> Ordering {
+    let (ra, rb) = (a.0 >> 29, b.0 >> 29);
+    if ra != rb {
+        return ra.cmp(&rb);
+    }
+    let (ea, eb) = (&ix.entries[a.1 as usize], &ix.entries[b.1 as usize]);
+    let (ma, mb) = (ix.meta[a.1 as usize], ix.meta[b.1 as usize]);
+    let name = || ix.lower_name(ea).cmp(ix.lower_name(eb));
+    let ord = match cfg.sort.key {
+        SortKey::Relevance => (a.0 & ((1 << 27) - 1)).cmp(&(b.0 & ((1 << 27) - 1))),
+        SortKey::Name => name(),
+        SortKey::Modified => ma.mtime.cmp(&mb.mtime).then_with(name),
+        SortKey::Size => ma.size.cmp(&mb.size).then_with(name),
+        SortKey::Type => ext(ix.lower_name(ea)).cmp(ext(ix.lower_name(eb))).then_with(name),
+    };
+    let ord = if cfg.sort.descending { ord.reverse() } else { ord };
+    ord.then(a.1.cmp(&b.1))
+}
+
+fn ext(name: &[u8]) -> &[u8] {
+    match memchr::memrchr(b'.', name) {
+        Some(i) if i > 0 => &name[i + 1..],
+        _ => b"",
+    }
+}
+
+/// Lower is better (27 bits). Exact name, then prefix, then word-start
+/// matches, then the rest; shorter names first inside each tier.
+fn score(name: &[u8], q: &Query) -> u32 {
+    let first = q.words.first().map(|w| w.as_bytes());
+    let tier: u32 = match first {
+        None => 3,
+        Some(_) if name == q.raw.as_bytes() => 0,
+        Some(w) if name.starts_with(w) => 1,
+        Some(w) => match memchr::memmem::find(name, w) {
+            Some(pos) if pos == 0 || matches!(name[pos - 1], b' ' | b'_' | b'-' | b'.' | b'(' | b'[') => 2,
+            Some(_) => 3,
+            None => 4,
+        },
     };
     let len = (name.len() as u32).min(0xFFFF);
-    (tier << 24) | (len << 1) | (!is_dir as u32)
+    (tier << 16) | len
+}
+
+/// True if `needle` occurs in `hay` with at most 1 typo (2 for long words).
+/// A typo is an inserted, missing, wrong or swapped letter: approximate
+/// substring matching (Sellers) with adjacent transpositions.
+fn fuzzy_contains(hay: &[u8], needle: &[u8]) -> bool {
+    let n = needle.len();
+    if n < 4 {
+        return false; // too short to guess typos reliably
+    }
+    let k = if n >= 8 { 2 } else { 1 };
+    let mut pp: Vec<usize> = (0..=n).collect(); // column i-2
+    let mut prev: Vec<usize> = (0..=n).collect(); // column i-1
+    let mut cur = vec![0usize; n + 1];
+    for (i, &h) in hay.iter().enumerate() {
+        cur[0] = 0;
+        for j in 1..=n {
+            let cost = usize::from(needle[j - 1] != h);
+            let mut v = (prev[j - 1] + cost).min(prev[j] + 1).min(cur[j - 1] + 1);
+            if i > 0 && j > 1 && h == needle[j - 2] && hay[i - 1] == needle[j - 1] {
+                v = v.min(pp[j - 2] + 1);
+            }
+            cur[j] = v;
+        }
+        if cur[n] <= k {
+            return true;
+        }
+        std::mem::swap(&mut pp, &mut prev);
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Sort;
     use crate::index::{Index, Record};
 
     fn sample() -> Index {
         let mut ix = Index::new();
         let r = ix.add_root("/".into());
         let names = [
-            ("Documents", true),
-            ("budget 2026.xlsx", false),
-            ("Budget", true),
-            ("my-budget.pdf", false),
-            ("photos.zip", false),
-            ("holiday.JPG", false),
+            ("Documents", true, 0, 0),
+            ("budget 2026.xlsx", false, 300, 30),
+            ("Budget", true, 0, 0),
+            ("my-budget.pdf", false, 100, 20),
+            ("photos.zip", false, 5_000_000, 10),
+            ("holiday.JPG", false, 2_000, 40),
+            ("budget-chart.png", false, 50, 50),
         ];
         let recs = names
             .iter()
             .enumerate()
-            .map(|(i, (n, d))| Record { id: i as u64 + 1, parent_id: 0, name: n.to_string(), is_dir: *d })
+            .map(|(i, (n, d, size, mtime))| {
+                let mut r = Record::new(i as u64 + 1, 0, n.to_string(), *d);
+                r.size = *size;
+                r.mtime = *mtime;
+                r
+            })
             .collect();
         ix.add_records(r, 0, recs);
         ix
     }
 
-    fn names(ix: &Index, h: &Hits) -> Vec<String> {
-        h.top.iter().map(|&i| ix.name(&ix.entries[i as usize]).to_string()).collect()
+    fn find(ix: &Index, text: &str, cfg: &Config) -> (Vec<String>, Hits) {
+        let h = run(ix, &Query::parse(text, &[]), Order { cfg }, 10);
+        (h.top.iter().map(|&i| ix.name(&ix.entries[i as usize]).to_string()).collect(), h)
     }
 
     #[test]
-    fn ranks_and_filters() {
+    fn groups_folders_files_images() {
         let ix = sample();
-        let h = run(&ix, &Query::parse("budget", &[]), 10);
-        assert_eq!(h.total, 3);
-        assert_eq!(names(&ix, &h), ["Budget", "budget 2026.xlsx", "my-budget.pdf"]);
+        let cfg = Config::default();
+        let (n, h) = find(&ix, "budget", &cfg);
+        assert_eq!(n, ["Budget", "budget 2026.xlsx", "my-budget.pdf", "budget-chart.png"]);
+        assert_eq!(h.group_counts, [1, 2, 1]);
 
-        let h = run(&ix, &Query::parse("budget", &[crate::category::PDF]), 10);
-        assert_eq!(names(&ix, &h), ["my-budget.pdf"]);
+        let mut cfg = Config::default();
+        cfg.group_order = vec![Group::Images, Group::Folders, Group::Files];
+        assert_eq!(find(&ix, "budget", &cfg).0[0], "budget-chart.png");
+    }
 
-        let h = run(&ix, &Query::parse("", &[crate::category::IMAGE]), 10);
-        assert_eq!(names(&ix, &h), ["holiday.JPG"]);
+    #[test]
+    fn sorts_by_user_choice() {
+        let ix = sample();
+        let mut cfg = Config { group: false, ..Config::default() };
+        cfg.sort = Sort { key: SortKey::Size, descending: true };
+        assert_eq!(find(&ix, "type:doc|pdf|zip|image", &cfg).0[0], "photos.zip");
+        cfg.sort = Sort { key: SortKey::Modified, descending: true };
+        assert_eq!(find(&ix, "budget file:", &cfg).0, ["budget-chart.png", "budget 2026.xlsx", "my-budget.pdf"]);
+        cfg.sort = Sort { key: SortKey::Name, descending: false };
+        assert_eq!(find(&ix, "budget", &cfg).0[0], "Budget");
+    }
 
-        let h = run(&ix, &Query::parse("ext:zip", &[]), 10);
-        assert_eq!(names(&ix, &h), ["photos.zip"]);
+    #[test]
+    fn filters_and_operators() {
+        let ix = sample();
+        let cfg = Config::default();
+        assert_eq!(find(&ix, "budget -chart file:", &cfg).0, ["budget 2026.xlsx", "my-budget.pdf"]);
+        assert_eq!(find(&ix, "size:>1mb", &cfg).0, ["photos.zip"]);
+        assert_eq!(find(&ix, "*.jpg", &cfg).0, ["holiday.JPG"]);
+        assert_eq!(find(&ix, "holiday|photos", &cfg).0.len(), 2);
+        assert_eq!(find(&ix, "ext:zip", &cfg).0, ["photos.zip"]);
+        assert_eq!(find(&ix, "2026 BUD", &cfg).0, ["budget 2026.xlsx"]);
+        assert_eq!(find(&ix, "  ", &cfg).1.total, 0);
+    }
 
-        let h = run(&ix, &Query::parse("2026 BUD", &[]), 10);
-        assert_eq!(names(&ix, &h), ["budget 2026.xlsx"]);
-
-        assert_eq!(run(&ix, &Query::parse("  ", &[]), 10).total, 0);
+    #[test]
+    fn typo_tolerant_retry() {
+        let ix = sample();
+        let cfg = Config::default();
+        let (n, h) = find(&ix, "holdiay", &cfg);
+        assert!(h.fuzzy);
+        assert_eq!(n, ["holiday.JPG"]);
+        assert!(!find(&ix, "holiday", &cfg).1.fuzzy);
+        assert!(fuzzy_contains(b"fattura-2026.pdf", b"fatura"));
+        assert!(!fuzzy_contains(b"vacanze.jpg", b"fatura"));
+        assert!(fuzzy_contains(b"holiday.jpg", b"holdiay"));
+        assert!(fuzzy_contains(b"contratto", b"contrato"));
     }
 }
 
@@ -178,15 +297,24 @@ mod bench {
             let parent = if i < 1000 { 0 } else { (x % (i / 10)) * 10 + 1 };
             let w = words[(x % 10) as usize];
             let name = if is_dir { format!("{w} {}", x % 9999) } else { format!("{w}_{}.{}", x % 99999, exts[(x >> 20) as usize % 10]) };
-            recs.push(Record { id: i + 1, parent_id: parent, name, is_dir });
+            let mut r = Record::new(i + 1, parent, name, is_dir);
+            r.size = x % 10_000_000;
+            r.mtime = 1_700_000_000_000 + (x % 100_000_000) as i64;
+            recs.push(r);
         }
         let t = Instant::now();
         ix.add_records(root, 0, recs);
         println!("index build: {:?} ({} entries)", t.elapsed(), ix.len());
-        for (q, cats) in [("fattura", vec![]), ("fattura 123", vec![]), ("vacanze", vec![crate::category::IMAGE]), ("zzz", vec![]), ("a", vec![])] {
+        let mut cfg = Config::default();
+        let cases = ["warmup", "fattura", "fattura 123", "type:immagine vacanze", "zzz", "a", "*.pdf", "size:>9mb", "fatrura", "path:report"];
+        for q in cases {
             let t = Instant::now();
-            let h = run(&ix, &Query::parse(q, &cats), 300);
-            println!("query {q:?} {cats:?}: {} hits in {:?}", h.total, t.elapsed());
+            let h = run(&ix, &Query::parse(q, &[]), Order { cfg: &cfg }, 300);
+            println!("{q:>24}: {:>8} hits in {:?}{}", h.total, t.elapsed(), if h.fuzzy { " (fuzzy)" } else { "" });
         }
+        cfg.sort = crate::config::Sort { key: SortKey::Modified, descending: true };
+        let t = Instant::now();
+        let h = run(&ix, &Query::parse("a", &[]), Order { cfg: &cfg }, 300);
+        println!("{:>24}: {:>8} hits in {:?}", "a, newest first", h.total, t.elapsed());
     }
 }

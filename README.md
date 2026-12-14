@@ -1,24 +1,67 @@
 # ProFind
 
-Ricerca istantanea di file per Windows, con interfaccia in vetro. Scritto interamente in Rust. Gratuito e open source (licenza MIT).
+Ricerca istantanea di file e contenuti per Windows, con interfaccia in vetro. Scritto interamente in Rust. Gratuito e open source (licenza MIT).
 
 Creato da **Kushniriuk D.**
 
 ![ProFind](docs/screenshot.png)
 
+## Scaricare
+
+Dalla pagina [Releases](https://github.com/dimakushniriuk-art/profind/releases) scarica `ProFind-x64.exe` (PC normali) o `ProFind-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
+
+ProFind chiede sempre i permessi di amministratore (UAC) all'avvio: servono per leggere l'indice NTFS e trovare milioni di file in pochi millisecondi.
+
 ## Uso
 
-- Scarica `ProFind.exe` (dagli artifact della build su GitHub Actions o dalle release) e avvialo: è portatile, non serve installarlo.
-- Richiama la finestra con **Alt+Spazio** o premendo **Ctrl due volte**. Si chiude con **Esc** o cliccando altrove.
-- Scrivi una o più parole: compaiono i file e le cartelle il cui nome contiene tutte le parole. `ext:pdf` filtra per estensione.
-- Chip in alto (o **Tab** / **Ctrl+1…0**): Cartelle, PDF, Documenti, Immagini, Video, Audio, Archivi, Codice, App.
-- **Invio** apre, **Ctrl+Invio** mostra nella cartella, **Ctrl+C** copia il percorso, tasto destro per il menu.
+- Richiama la finestra premendo **Ctrl due volte** (scorciatoia modificabile nelle impostazioni). Si chiude con **Esc** o cliccando altrove.
+- Scrivi una o più parole: compaiono i file e le cartelle che le contengono nel nome e, sotto, i file che le contengono nel testo.
+- Filtri in alto: Cartelle, PDF, Documenti, Fogli, Presentazioni, Immagini, Video, Audio, Archivi, Codice, Eseguibili. Clic = un filtro, **Ctrl+clic** ne aggiunge altri. Visibilità e ordine si scelgono nelle impostazioni.
+- Ordinamento per nome, data, dimensione, tipo o percorso; raggruppamento predefinito cartelle, poi file, poi immagini.
+- **Invio** apre, **Ctrl+Invio** mostra nella cartella, **Ctrl+C** copia il percorso, **F2** rinomina, **Canc** sposta nel cestino, **Spazio** anteprima grande, tasto destro per il menu completo.
+
+### Ricerca avanzata
+
+| Scrivi | Trova |
+|---|---|
+| `fattura 2024` | nomi che contengono entrambe le parole |
+| `"verbale riunione"` | la frase esatta |
+| `foto OR video`, `foto\|video` | l'una o l'altra |
+| `-bozza` | esclude i nomi con "bozza" |
+| `*.pdf`, `rep?rt` | caratteri jolly |
+| `regex:^IMG_\d+` | espressione regolare |
+| `ext:pdf,docx` | per estensione |
+| `type:immagini` | per categoria |
+| `size:>10mb`, `size:1mb..50mb` | per dimensione |
+| `date:oggi`, `date:>2024-01-01` | per data di modifica |
+| `path:progetti\clienti` | nel percorso |
+| `folder:` / `file:` | solo cartelle / solo file |
+
+Se non trova nulla, ProFind prova da solo a correggere gli errori di battitura.
 
 ## Indice
 
-- **Come amministratore**: ProFind legge direttamente la tabella NTFS (MFT) di ogni disco, indicizza milioni di file in pochi secondi e segue le modifiche in tempo reale tramite il journal USN.
-- **Senza privilegi**: scansiona le cartelle (più lento, nessun aggiornamento automatico; "Ricostruisci indice" dal vassoio). Il pulsante "Indice istantaneo" in basso riavvia come amministratore.
-- Dischi non NTFS (chiavette exFAT/FAT32) vengono sempre scansionati.
+- **Nomi**: legge direttamente la tabella NTFS (MFT) di ogni disco e segue le modifiche in tempo reale tramite il journal USN. Dischi non NTFS, esterni e di rete vengono scansionati periodicamente.
+- **Contenuto**: testo e codice, PDF, Word/Excel/PowerPoint, OpenDocument. Cartelle, dimensione massima per file e spazio massimo dell'indice si scelgono nelle impostazioni.
+- Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\ProFind`.
+
+## Privacy
+
+ProFind non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:
+
+- il controllo degli aggiornamenti su GitHub Releases, al massimo una volta al giorno, disattivabile nelle impostazioni; l'aggiornamento si installa solo se lo confermi, e solo dopo la verifica SHA-256;
+- "Segnala un problema", che apre una segnalazione precompilata su GitHub nel tuo browser; non parte nulla senza di te.
+
+Gli errori vengono scritti solo nel file locale `ProFind.log`.
+
+## Requisiti
+
+Windows 10 22H2 o Windows 11, x64 o ARM64. Schermi ad alta risoluzione e più monitor supportati.
+
+## Limiti noti
+
+- Poiché ProFind gira come amministratore, Windows non permette di trascinare i file dai risultati verso Esplora file (che non è amministratore). Usa **Ctrl+C** sul percorso o "Mostra nella cartella".
+- Gli exe non sono ancora firmati digitalmente: al primo avvio SmartScreen può mostrare un avviso.
 
 ## Sviluppo
 
@@ -28,14 +71,8 @@ cargo build --release          # su Windows: target/release/profind.exe
 PROFIND_ROOT=~/cartella cargo run   # su Linux, solo per lo sviluppo dell'interfaccia
 ```
 
-## Privacy
-
-ProFind non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta in memoria sul tuo computer. Le uniche connessioni previste in futuro sono il controllo facoltativo degli aggiornamenti su GitHub Releases (disattivabile) e, solo se lo chiedi tu, l'apertura di una segnalazione su GitHub nel browser.
-
-## Requisiti
-
-Windows 10 22H2 o Windows 11, x64 (ARM64 in arrivo).
+Rilascio: crea un tag `vX.Y.Z`; la build pubblica una release in bozza con gli exe x64 e ARM64 e i loro hash. I modelli per winget sono in [packaging/winget](packaging/winget).
 
 ## Licenza
 
-MIT, vedi [LICENSE](LICENSE).
+MIT, vedi [LICENSE](LICENSE). © 2026 Kushniriuk D.

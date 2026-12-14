@@ -23,6 +23,9 @@ mod imp {
         WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
+    /// Which modifier triggers the double tap: 0 = off, 1 = Ctrl, 2 = Shift, 3 = Alt.
+    pub static DOUBLE_KEY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
     // State machine for "tap Ctrl twice quickly, nothing else pressed".
     static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
     static CLEAN: AtomicBool = AtomicBool::new(false);
@@ -36,7 +39,15 @@ mod imp {
         if code >= 0 {
             let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
             let vk = kb.vkCode as u16;
-            let is_ctrl = vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_CONTROL;
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+            };
+            let is_ctrl = match DOUBLE_KEY.load(Ordering::Relaxed) {
+                1 => vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_CONTROL,
+                2 => vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_SHIFT,
+                3 => vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU,
+                _ => return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam),
+            };
             let now = kb.time;
             match wparam as u32 {
                 WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -167,6 +178,26 @@ mod imp {
     /// Shows the window centred in the upper part of the monitor under the
     /// mouse, on top of everything, with keyboard focus.
     pub fn present(hwnd: isize) {
+        present_at(hwnd, None)
+    }
+
+    /// Like `present`, at a remembered position and size if that is still on a screen.
+    pub fn present_at(hwnd: isize, geom: Option<[i32; 4]>) {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW};
+        if let Some([x, y, w, h]) = geom {
+            let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            if w > 200 && h > 150 && unsafe { !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null() } {
+                unsafe { SetWindowPos(hwnd as HWND, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW) };
+                force_foreground(hwnd);
+                return;
+            }
+        }
+        present_centered(hwnd)
+    }
+
+    fn present_centered(hwnd: isize) {
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Gdi::{
             GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -191,6 +222,63 @@ mod imp {
             }
         }
         force_foreground(hwnd);
+    }
+
+    /// Current window position and size: [x, y, width, height].
+    pub fn window_rect(hwnd: isize) -> Option<[i32; 4]> {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        (unsafe { GetWindowRect(hwnd as HWND, &mut r) } != 0).then(|| [r.left, r.top, r.right - r.left, r.bottom - r.top])
+    }
+
+    /// Moves files to the Recycle Bin (undoable).
+    pub fn recycle(path: &str) -> bool {
+        use windows_sys::Win32::UI::Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
+            SHFILEOPSTRUCTW,
+        };
+        let mut from: Vec<u16> = path.encode_utf16().collect();
+        from.extend([0, 0]); // double-null terminated list
+        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+        unsafe { SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 }
+    }
+
+    pub fn open_with(path: &str) -> bool {
+        shell("openas", path, None)
+    }
+
+    /// Shows the Windows "Properties" dialog of a file.
+    pub fn properties(path: &str) -> bool {
+        use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+        let verb = wide("properties");
+        let file = wide(path);
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_INVOKEIDLIST;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.nShow = SW_SHOW;
+        unsafe { ShellExecuteExW(&mut info) != 0 }
+    }
+
+    /// Starts ProFind at logon with full rights, through the Task Scheduler
+    /// (the Run registry key cannot start apps that need elevation).
+    pub fn set_autostart(enable: bool) -> bool {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = std::process::Command::new("schtasks.exe");
+        if enable {
+            let Ok(exe) = std::env::current_exe() else { return false };
+            cmd.args(["/Create", "/F", "/TN", "ProFind", "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR"])
+                .arg(format!("\"{}\" --background", exe.display()));
+        } else {
+            cmd.args(["/Delete", "/F", "/TN", "ProFind"]);
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW).status().map(|s| s.success()).unwrap_or(false)
     }
 
     pub fn hide(hwnd: isize) {
@@ -257,6 +345,23 @@ mod imp {
         false
     }
     pub fn present(_: isize) {}
+    pub fn present_at(_: isize, _: Option<[i32; 4]>) {}
+    pub fn window_rect(_: isize) -> Option<[i32; 4]> {
+        None
+    }
+    pub fn recycle(path: &str) -> bool {
+        let _ = path;
+        false
+    }
+    pub fn open_with(_: &str) -> bool {
+        false
+    }
+    pub fn properties(_: &str) -> bool {
+        false
+    }
+    pub fn set_autostart(_: bool) -> bool {
+        false
+    }
     pub fn hide(_: isize) {}
     pub fn is_foreground(_: isize) -> bool {
         false
@@ -269,7 +374,52 @@ mod imp {
 
 pub use imp::*;
 
+/// "Windows 10.0.26100 x64"-style text for problem reports.
+pub fn os_version() -> String {
+    let arch = if cfg!(target_arch = "aarch64") { "ARM64" } else { "x64" };
+    #[cfg(windows)]
+    {
+        // RtlGetVersion is not affected by compatibility shims, unlike GetVersionEx.
+        #[repr(C)]
+        struct OsVersionInfoW {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform: u32,
+            csd: [u16; 128],
+        }
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+        }
+        let mut v = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, csd: [0; 128] };
+        unsafe { RtlGetVersion(&mut v) };
+        let name = if v.build >= 22000 { "Windows 11" } else { "Windows 10" };
+        format!("{name} ({}.{}.{}) {arch}", v.major, v.minor, v.build)
+    }
+    #[cfg(not(windows))]
+    format!("{} {arch}", std::env::consts::OS)
+}
+
 pub fn on_double_ctrl(cb: impl Fn() + Send + Sync + 'static) {
     let _ = ON_DOUBLE_CTRL.set(Box::new(cb));
     start_double_ctrl();
+}
+
+/// Chooses the double-tap key from the hotkey setting ("double-ctrl",
+/// "double-shift", "double-alt"); any other value turns double tap off.
+pub fn set_double_tap(setting: &str) {
+    #[cfg(windows)]
+    {
+        let v = match setting {
+            "double-ctrl" => 1,
+            "double-shift" => 2,
+            "double-alt" => 3,
+            _ => 0,
+        };
+        imp::DOUBLE_KEY.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(windows))]
+    let _ = setting;
 }
