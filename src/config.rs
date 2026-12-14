@@ -148,6 +148,8 @@ impl Default for Config {
                 "C:\\Windows\\WinSxS".into(),
                 "node_modules".into(),
                 ".git".into(),
+                // Scovo's own index and model, next to the exe.
+                "Scovo-data".into(),
             ],
             rescan_minutes: 30,
             sort: Sort { key: SortKey::Relevance, descending: false },

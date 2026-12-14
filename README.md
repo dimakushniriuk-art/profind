@@ -14,6 +14,14 @@ Dalla pagina [Releases](https://github.com/dimakushniriuk-art/scovo/releases) sc
 
 Scovo chiede sempre i permessi di amministratore (UAC) all'avvio: servono per leggere l'indice NTFS e trovare milioni di file in pochi millisecondi.
 
+## Da chiavetta USB
+
+Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indici (`Scovo-data`) vengono salvati accanto all'exe, quindi sulla chiavetta: sul PC non resta nulla, a parte l'avvio automatico se lo attivi. La cartella `Scovo-data` è esclusa dalla ricerca.
+
+- La chiavetta deve avere spazio per l'indice del contenuto (al massimo quanto impostato, 4 GB di default) e, se la usi, per il modello della ricerca per significato (circa 470 MB).
+- L'avvio automatico funziona solo se la chiavetta è inserita quando accedi a Windows.
+- Se la chiavetta è in sola lettura, Scovo usa `%APPDATA%\Scovo` sul PC.
+
 ## Uso
 
 - Richiama la finestra premendo **Ctrl due volte** (scorciatoia modificabile nelle impostazioni). Si chiude con **Esc** o cliccando altrove.
