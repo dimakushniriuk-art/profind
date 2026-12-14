@@ -39,6 +39,8 @@ pub struct Config {
     pub content_max_total_mb: u32,
     /// Look for new versions on GitHub Releases (install only on request).
     pub check_updates: bool,
+    /// Last update check, ms since epoch (checks at most once a day).
+    pub last_update_check: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -161,6 +163,7 @@ impl Default for Config {
             content_max_file_mb: 25,
             content_max_total_mb: 4096,
             check_updates: true,
+            last_update_check: 0,
         }
     }
 }

@@ -121,6 +121,9 @@ pub struct App {
     /// instead of typing a space.
     list_mode: bool,
     content_commits: usize,
+    /// Newer release found on GitHub, and install progress text.
+    update: Arc<Mutex<Option<crate::update::Update>>>,
+    update_state: Arc<Mutex<Option<String>>>,
     #[cfg(windows)]
     os: crate::os_ui::OsUi,
 }
@@ -165,7 +168,7 @@ impl App {
         let view = View::Search;
 
         let custom_hotkey = if cfg.hotkey.starts_with("double-") { String::new() } else { cfg.hotkey.clone() };
-        App {
+        let app = App {
             #[cfg(windows)]
             os: crate::os_ui::OsUi::new(shared.clone(), engine.clone(), &cfg.hotkey),
             engine,
@@ -193,7 +196,49 @@ impl App {
             quicklook: false,
             list_mode: false,
             content_commits: 0,
+            update: Arc::new(Mutex::new(None)),
+            update_state: Arc::new(Mutex::new(None)),
+        };
+        app.check_updates_later();
+        app
+    }
+
+    /// Looks for a new release once a day, in the background.
+    fn check_updates_later(&self) {
+        let cfg = self.engine.config();
+        let now = chrono::Local::now().timestamp_millis();
+        if !cfg.check_updates || now - cfg.last_update_check < 86_400_000 {
+            return;
         }
+        let (slot, engine, ctx) = (self.update.clone(), self.engine.clone(), self.shared.ctx.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            let found = crate::update::check();
+            let _ = engine.update_config(|c| c.last_update_check = now);
+            if found.is_some() {
+                *slot.lock() = found;
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn install_update(&self, u: crate::update::Update) {
+        let (state, ctx) = (self.update_state.clone(), self.shared.ctx.clone());
+        *state.lock() = Some(tr("Download in corso…").to_string());
+        std::thread::spawn(move || {
+            match crate::update::install(&u) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    crate::log::error(&format!("update failed: {e:?}"));
+                    let msg = match e {
+                        crate::update::InstallError::Checksum => tr("Aggiornamento annullato: il file scaricato non corrisponde"),
+                        _ => tr("Aggiornamento non riuscito: riprova o scaricalo da GitHub"),
+                    };
+                    *state.lock() = Some(msg.to_string());
+                }
+            }
+            ctx.request_repaint();
+        });
     }
 
     fn is_dark(&self, ctx: &egui::Context) -> bool {
@@ -659,6 +704,28 @@ impl App {
             if yes || no {
                 platform::set_autostart(yes);
                 let _ = self.engine.update_config(|c| c.autostart = Some(yes));
+            }
+            top = bar.bottom() + 4.0;
+        }
+
+        // ---------- update available ----------
+        let pending = self.update.lock().clone();
+        if let Some(u) = pending {
+            let bar = Rect::from_min_size(pos2(full.left() + 16.0, top), vec2(full.width() - 32.0, 34.0));
+            ui.painter().rect_filled(bar, CornerRadius::same(9), p.accent_soft);
+            let state = self.update_state.lock().clone();
+            let text = state.unwrap_or_else(|| format!("ProFind {} {}", u.version, tr("è disponibile")));
+            ui.painter().text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), p.text);
+            let mut child = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 4.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if child.button(tr("Più tardi")).clicked() {
+                *self.update.lock() = None;
+            }
+            if child.button(RichText::new(tr("Installa")).strong()).clicked() && self.update_state.lock().is_none() {
+                self.install_update(u.clone());
+            }
+            if child.button(tr("Novità")).clicked() {
+                self.shared.hold_focus();
+                platform::open(&u.notes_url);
             }
             top = bar.bottom() + 4.0;
         }

@@ -46,7 +46,6 @@ pub struct Content {
     pub read: AtomicUsize,
     stop: AtomicBool,
     writer_lock: Mutex<()>,
-    pub dir: PathBuf,
     last_error: RwLock<Option<String>>,
 }
 
@@ -100,7 +99,6 @@ impl Content {
             commits: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
             writer_lock: Mutex::new(()),
-            dir,
             last_error: RwLock::new(None),
         }))
     }

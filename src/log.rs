@@ -22,13 +22,6 @@ pub fn error(msg: &str) {
     }
 }
 
-/// Last lines of the log, for the problem report.
-pub fn tail(lines: usize) -> String {
-    let text = std::fs::read_to_string(path()).unwrap_or_default();
-    let all: Vec<&str> = text.lines().collect();
-    all[all.len().saturating_sub(lines)..].join("\n")
-}
-
 /// Logs panics (crashes) before the process ends.
 pub fn install_panic_hook() {
     let prev = std::panic::take_hook();

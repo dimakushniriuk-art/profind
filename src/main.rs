@@ -21,6 +21,7 @@ mod preview;
 mod query;
 mod search;
 mod theme;
+mod update;
 mod walk;
 
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
@@ -38,6 +39,7 @@ pub fn icon_rgba() -> (Vec<u8>, u32, u32) {
 
 fn main() -> eframe::Result {
     log::install_panic_hook();
+    update::cleanup();
     if !platform::single_instance() {
         platform::activate_existing(app::TITLE);
         return Ok(());
