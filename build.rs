@@ -7,6 +7,9 @@ fn main() {
         res.set_icon("icons/icon.ico");
         res.set("ProductName", "ProFind");
         res.set("FileDescription", "ProFind");
+        res.set("CompanyName", "Kushniriuk D.");
+        res.set("LegalCopyright", "© 2026 Kushniriuk D. · MIT");
+        res.set("Comments", "Creato da Kushniriuk D.");
         if let Err(e) = res.compile() {
             println!("cargo:warning=icon not embedded: {e}");
         }

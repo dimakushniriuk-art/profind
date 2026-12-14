@@ -2,6 +2,8 @@
 
 Ricerca istantanea di file per Windows, con interfaccia in vetro. Scritto interamente in Rust. Gratuito e open source (licenza MIT).
 
+Creato da **Kushniriuk D.**
+
 ![ProFind](docs/screenshot.png)
 
 ## Uso
