@@ -1,0 +1,275 @@
+//! OS integration: double-Ctrl detection, bringing the window to the front,
+//! opening files, admin relaunch.
+
+use std::sync::OnceLock;
+
+static ON_DOUBLE_CTRL: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+#[cfg(windows)]
+mod imp {
+    use super::ON_DOUBLE_CTRL;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+    };
+    use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
+        GetWindowThreadProcessId, SetForegroundWindow, SetWindowsHookExW,
+        ShowWindow, TranslateMessage, KBDLLHOOKSTRUCT, MSG, SW_SHOW, SW_SHOWNORMAL, WH_KEYBOARD_LL,
+        WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    // State machine for "tap Ctrl twice quickly, nothing else pressed".
+    static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
+    static CLEAN: AtomicBool = AtomicBool::new(false);
+    static DOWN_AT: AtomicU32 = AtomicU32::new(0);
+    static LAST_TAP: AtomicU32 = AtomicU32::new(0);
+
+    const TAP_MAX_MS: u32 = 300;
+    const GAP_MAX_MS: u32 = 400;
+
+    unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+            let vk = kb.vkCode as u16;
+            let is_ctrl = vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_CONTROL;
+            let now = kb.time;
+            match wparam as u32 {
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    if is_ctrl {
+                        if !CTRL_DOWN.swap(true, Ordering::Relaxed) {
+                            DOWN_AT.store(now, Ordering::Relaxed);
+                            CLEAN.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        // Any other key (Ctrl+C etc.) cancels the gesture.
+                        CLEAN.store(false, Ordering::Relaxed);
+                        LAST_TAP.store(0, Ordering::Relaxed);
+                    }
+                }
+                WM_KEYUP | WM_SYSKEYUP if is_ctrl => {
+                    CTRL_DOWN.store(false, Ordering::Relaxed);
+                    let held = now.wrapping_sub(DOWN_AT.load(Ordering::Relaxed));
+                    if CLEAN.load(Ordering::Relaxed) && held <= TAP_MAX_MS {
+                        let last = LAST_TAP.load(Ordering::Relaxed);
+                        if last != 0 && now.wrapping_sub(last) <= GAP_MAX_MS {
+                            LAST_TAP.store(0, Ordering::Relaxed);
+                            if let Some(cb) = ON_DOUBLE_CTRL.get() {
+                                cb();
+                            }
+                        } else {
+                            LAST_TAP.store(now, Ordering::Relaxed);
+                        }
+                    } else {
+                        LAST_TAP.store(0, Ordering::Relaxed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+    }
+
+    pub fn start_double_ctrl() {
+        std::thread::spawn(|| unsafe {
+            let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0);
+            if h.is_null() {
+                eprintln!("[profind] keyboard hook failed");
+                return;
+            }
+            // A low-level hook needs a message loop on its thread.
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+    }
+
+    /// Windows only lets the foreground app hand over focus. Briefly attach
+    /// to the foreground thread's input queue so our window can take it.
+    pub fn force_foreground(hwnd: isize) {
+        unsafe {
+            let hwnd = hwnd as HWND;
+            let fg = GetForegroundWindow();
+            let fg_thread = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+            let me = GetCurrentThreadId();
+            let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+            ShowWindow(hwnd, SW_SHOW);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            if attached {
+                AttachThreadInput(me, fg_thread, 0);
+            }
+        }
+    }
+
+    pub fn round_corners(hwnd: isize) {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        };
+        unsafe {
+            let pref = DWMWCP_ROUND;
+            DwmSetWindowAttribute(
+                hwnd as HWND,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &pref as *const _ as *const _,
+                std::mem::size_of_val(&pref) as u32,
+            );
+        }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn shell(verb: &str, file: &str, params: Option<&str>) -> bool {
+        let verb = wide(verb);
+        let file = wide(file);
+        let params = params.map(wide);
+        let r = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                params.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        r as isize > 32
+    }
+
+    pub fn open(path: &str) -> bool {
+        shell("open", path, None)
+    }
+
+    pub fn reveal(path: &str) -> bool {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,\"{path}\""))
+            .spawn()
+            .is_ok()
+    }
+
+    pub fn is_admin() -> bool {
+        unsafe { IsUserAnAdmin() != 0 }
+    }
+
+    pub fn relaunch_as_admin() -> bool {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        shell("runas", &exe.to_string_lossy(), Some("--elevated"))
+    }
+
+    /// Shows the window centred in the upper part of the monitor under the
+    /// mouse, on top of everything, with keyboard focus.
+    pub fn present(hwnd: isize) {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetCursorPos, GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_NOSIZE, SWP_SHOWWINDOW,
+        };
+        unsafe {
+            let h = hwnd as HWND;
+            let mut pt = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let mut wr: RECT = std::mem::zeroed();
+            if GetMonitorInfoW(mon, &mut mi) != 0 && GetWindowRect(h, &mut wr) != 0 {
+                let work = mi.rcWork;
+                let (w, wh) = (wr.right - wr.left, work.bottom - work.top);
+                let x = work.left + ((work.right - work.left) - w) / 2;
+                let y = work.top + wh * 18 / 100;
+                SetWindowPos(h, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+            }
+        }
+        force_foreground(hwnd);
+    }
+
+    pub fn hide(hwnd: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+        unsafe { ShowWindow(hwnd as HWND, SW_HIDE) };
+    }
+
+    pub fn is_foreground(hwnd: isize) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        unsafe { IsWindowVisible(hwnd as HWND) != 0 && GetForegroundWindow() == hwnd as HWND }
+    }
+
+    /// Returns false if another copy is already running. After an elevation
+    /// relaunch, waits for the old copy to quit first.
+    pub fn single_instance() -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name = wide("Local\\ProFind.SingleInstance");
+        let elevated = std::env::args().any(|a| a == "--elevated");
+        for _ in 0..50 {
+            unsafe {
+                let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    let _ = m; // handle intentionally never closed: held for the process lifetime
+                    return true;
+                }
+                CloseHandle(m);
+            }
+            if !elevated {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    }
+
+    /// Brings the already running copy to the front.
+    pub fn activate_existing(title: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+        let t = wide(title);
+        let h = unsafe { FindWindowW(std::ptr::null(), t.as_ptr()) };
+        if !h.is_null() {
+            present(h as isize);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    pub fn start_double_ctrl() {}
+    pub fn force_foreground(_: isize) {}
+    pub fn round_corners(_: isize) {}
+    pub fn open(path: &str) -> bool {
+        std::process::Command::new("xdg-open").arg(path).spawn().is_ok()
+    }
+    pub fn reveal(path: &str) -> bool {
+        let dir = std::path::Path::new(path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        std::process::Command::new("xdg-open").arg(dir).spawn().is_ok()
+    }
+    pub fn is_admin() -> bool {
+        true
+    }
+    pub fn relaunch_as_admin() -> bool {
+        false
+    }
+    pub fn present(_: isize) {}
+    pub fn hide(_: isize) {}
+    pub fn is_foreground(_: isize) -> bool {
+        false
+    }
+    pub fn single_instance() -> bool {
+        true
+    }
+    pub fn activate_existing(_: &str) {}
+}
+
+pub use imp::*;
+
+pub fn on_double_ctrl(cb: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_DOUBLE_CTRL.set(Box::new(cb));
+    start_double_ctrl();
+}
