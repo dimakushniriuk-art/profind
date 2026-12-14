@@ -17,11 +17,15 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const TITLE: &str = "Scovo";
-pub const WIDTH: f32 = 880.0;
-pub const HEIGHT: f32 = 560.0;
+/// The window is the size of an iPhone 18 Pro Max screen (6.9", 1320×2868
+/// px at 3×, i.e. 440×956 points), shrunk if the monitor is shorter.
+pub const WIDTH: f32 = 440.0;
+pub const HEIGHT: f32 = 956.0;
+/// The preview opens to the right, this many times the phone width.
+const PREVIEW_RATIO: f32 = 1.45;
 
 const HEADER_H: f32 = 64.0;
-const CHIPS_H: f32 = 44.0;
+const TILES_H: f32 = 196.0;
 const SORT_H: f32 = 30.0;
 const FOOTER_H: f32 = 34.0;
 const ROW_H: f32 = 48.0;
@@ -36,7 +40,6 @@ fn now_ms() -> u64 {
 pub struct Shared {
     pub ctx: egui::Context,
     pub hwnd: isize,
-    pub engine: Arc<Engine>,
     just_shown: AtomicBool,
     shown_at: AtomicU64,
 }
@@ -45,17 +48,11 @@ impl Shared {
     pub fn show(&self) {
         self.shown_at.store(now_ms(), Ordering::Relaxed);
         self.just_shown.store(true, Ordering::Relaxed);
-        platform::present_at(self.hwnd, self.engine.config().window);
+        platform::place(self.hwnd, WIDTH, HEIGHT, true);
         self.ctx.request_repaint();
     }
 
-    /// Hides the window and remembers where it was and how big.
     pub fn hide(&self) {
-        if let Some(r) = platform::window_rect(self.hwnd) {
-            if self.engine.config().window != Some(r) {
-                let _ = self.engine.update_config(|c| c.window = Some(r));
-            }
-        }
         platform::hide(self.hwnd);
     }
 
@@ -114,9 +111,16 @@ pub struct App {
     custom_hotkey: String,
     hotkey_error: bool,
     previewer: crate::preview::Previewer,
-    /// Texture of the preview on screen: (path, big, texture).
-    preview_tex: Option<(String, bool, egui::TextureHandle)>,
-    quicklook: bool,
+    /// Textures of the preview on screen: (path, pages).
+    preview_tex: Option<(String, Vec<egui::TextureHandle>)>,
+    /// Preview pane open on the right (single click on a result).
+    preview_open: bool,
+    /// Preview zoom; 1.0 = fit to the pane width.
+    zoom: f32,
+    /// Window layout last applied: preview open or not.
+    layout: Option<bool>,
+    /// The "Altro" tile's list of other file types is open.
+    more_open: bool,
     /// True after arrow-key navigation: Space then opens Quick Look
     /// instead of typing a space.
     list_mode: bool,
@@ -140,7 +144,6 @@ impl App {
         let shared = Arc::new(Shared {
             ctx: cc.egui_ctx.clone(),
             hwnd,
-            engine: engine.clone(),
             just_shown: AtomicBool::new(true),
             shown_at: AtomicU64::new(now_ms()),
         });
@@ -194,7 +197,10 @@ impl App {
             hotkey_error: false,
             previewer: { crate::icons::init(cc.egui_ctx.clone()); crate::preview::Previewer::new(cc.egui_ctx.clone()) },
             preview_tex: None,
-            quicklook: false,
+            preview_open: cfg!(debug_assertions) && std::env::var("SCOVO_PREVIEW").is_ok(),
+            zoom: 1.0,
+            layout: None,
+            more_open: false,
             list_mode: false,
             content_commits: 0,
             semantic_generation: 0,
@@ -404,11 +410,16 @@ impl App {
             });
             let ctrl_y = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Y));
             if space || ctrl_y {
-                self.quicklook = !self.quicklook;
+                self.preview_open = !self.preview_open;
+                self.zoom = 1.0;
             }
         }
-        if self.quicklook && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.quicklook = false;
+        if (self.preview_open || self.more_open) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.more_open {
+                self.more_open = false;
+            } else {
+                self.preview_open = false;
+            }
             return;
         }
         let mut moved = None::<isize>;
@@ -581,8 +592,25 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
         }
-        if self.shared.just_shown.load(Ordering::Relaxed) && (!self.query.is_empty() || !self.cats.is_empty()) {
-            self.start_search();
+        if self.shared.just_shown.load(Ordering::Relaxed) {
+            // Each time it appears: phone size, centred, no preview.
+            self.preview_open = cfg!(debug_assertions) && std::env::var("SCOVO_PREVIEW").is_ok();
+            self.more_open = false;
+            self.layout = Some(false);
+            if !self.query.is_empty() || !self.cats.is_empty() {
+                self.start_search();
+            }
+        }
+        // Grow to the right for the preview, shrink back when it closes.
+        let want = self.view == View::Search && self.preview_open && self.selected().is_some();
+        if self.layout != Some(want) {
+            self.layout = Some(want);
+            let w = if want { WIDTH * (1.0 + PREVIEW_RATIO) } else { WIDTH };
+            if cfg!(windows) {
+                platform::place(self.shared.hwnd, w, HEIGHT, false);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, HEIGHT)));
+            }
         }
 
         // Hide when the user clicks elsewhere, like Spotlight.
@@ -607,6 +635,10 @@ impl eframe::App for App {
         paint_backdrop(ui.painter(), full, &p);
         let status = self.engine.status();
 
+        // The phone-sized column on the left; the preview fills the rest.
+        let col_w = (full.height() * WIDTH / HEIGHT).min(full.width());
+        let col = Rect::from_min_size(full.min, vec2(col_w, full.height()));
+
         // ---------- header ----------
         let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
         let drag = ui.interact(header, ui.scope_id().with("drag"), Sense::click_and_drag());
@@ -614,19 +646,17 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
 
-        // gear button (settings) on the right
-        let gear = Rect::from_center_size(pos2(header.right() - 30.0, header.center().y + 2.0), vec2(30.0, 30.0));
+        // ---------- footer: status, credit, settings ----------
+        let footer = Rect::from_min_max(pos2(col.left(), col.bottom() - FOOTER_H), col.max);
+        let gear = Rect::from_center_size(pos2(footer.right() - 26.0, footer.center().y), vec2(30.0, 30.0));
         let gear_resp = ui.interact(gear, ui.scope_id().with("gear"), Sense::click()).on_hover_text(tr("Impostazioni"));
         let on = self.view == View::Settings;
-        if gear_resp.hovered() || on {
-            ui.painter().rect_filled(gear, CornerRadius::same(8), if on { p.accent_soft } else { p.chip_hover });
-        }
-        paint_gear(ui.painter(), gear.center(), if on { p.text } else { p.text2 });
         if gear_resp.clicked() {
             self.view = if on { View::Search } else { View::Settings };
         }
 
         if self.view == View::Settings {
+            let header = Rect::from_min_size(col.min, vec2(col.width(), HEADER_H));
             ui.painter().text(
                 pos2(header.left() + 24.0, header.center().y + 2.0),
                 Align2::LEFT_CENTER,
@@ -634,59 +664,50 @@ impl eframe::App for App {
                 FontId::new(22.0, theme::bold()),
                 p.text,
             );
-            let body = Rect::from_min_max(pos2(full.left(), header.bottom()), pos2(full.right(), full.bottom() - FOOTER_H));
-            ui.painter().hline(full.x_range().shrink(1.0), body.top(), Stroke::new(1.0, p.line));
-            self.settings_ui(ui, body.shrink2(vec2(24.0, 10.0)), &status, &p);
+            let body = Rect::from_min_max(pos2(col.left(), header.bottom()), pos2(col.right(), footer.top()));
+            ui.painter().hline(col.x_range().shrink(1.0), body.top(), Stroke::new(1.0, p.line));
+            self.settings_ui(ui, body.shrink2(vec2(18.0, 10.0)), &status, &p);
         } else {
-            self.search_ui(ui, full, header, gear, &status, &p);
+            self.search_ui(ui, col, full, &status, &p);
         }
 
-        // ---------- footer ----------
-        let footer = Rect::from_min_max(pos2(full.left(), full.bottom() - FOOTER_H), full.max);
-        ui.painter().hline(full.x_range().shrink(1.0), footer.top(), Stroke::new(1.0, p.line));
+        ui.painter().hline(col.x_range().shrink(1.0), footer.top(), Stroke::new(1.0, p.line));
         let now = ctx.input(|i| i.time);
         let toast = self.toast.as_ref().filter(|(_, until)| *until > now).map(|(m, _)| m.clone());
         let content = self.engine.content.as_ref().filter(|c| c.is_busy()).map(|c| (c.done.load(Ordering::Relaxed), c.todo.load(Ordering::Relaxed)));
         if content.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        if draw_footer(ui, footer, &status, &p, toast.as_deref(), content) && platform::relaunch_as_admin() {
+        let credit_left = gear.left() - 8.0;
+        if draw_footer(ui, footer, credit_left, &status, &p, toast.as_deref(), content) && platform::relaunch_as_admin() {
             std::process::exit(0);
         }
+        if gear_resp.hovered() || on {
+            ui.painter().rect_filled(gear, CornerRadius::same(8), if on { p.accent_soft } else { p.chip_hover });
+        }
+        paint_gear(ui.painter(), gear.center(), if on { p.text } else { p.text2 });
         if toast.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        }
-
-        // resize grip in the bottom-right corner
-        let grip = Rect::from_min_max(full.max - vec2(16.0, 16.0), full.max);
-        let g = ui.interact(grip, ui.scope_id().with("grip"), Sense::drag());
-        if g.hovered() {
-            ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-        }
-        if g.drag_started() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
         }
     }
 }
 
 impl App {
-    fn search_ui(&mut self, ui: &mut egui::Ui, full: Rect, header: Rect, gear: Rect, status: &Status, p: &Palette) {
+    fn search_ui(&mut self, ui: &mut egui::Ui, col: Rect, full: Rect, status: &Status, p: &Palette) {
         let ctx = ui.ctx().clone();
-        paint_magnifier(ui.painter(), pos2(header.left() + 31.0, header.center().y + 2.0), p.text2);
-
-        let meta = meta_text(self.results.as_ref(), &self.query, &self.cats);
-        let meta_galley = ui.painter().layout_no_wrap(meta, FontId::proportional(12.5), p.text3);
-        let meta_pos = pos2(gear.left() - 12.0 - meta_galley.size().x, header.center().y + 2.0 - meta_galley.size().y / 2.0);
-        ui.painter().galley(meta_pos, meta_galley.clone(), p.text3);
-
-        let input_rect = Rect::from_min_max(pos2(header.left() + 52.0, header.top() + 16.0), pos2(meta_pos.x - 12.0, header.bottom() - 10.0));
+        let header = Rect::from_min_size(col.min, vec2(col.width(), HEADER_H));
+        // Search field in a rounded glass capsule.
+        let capsule = header.shrink2(vec2(14.0, 11.0)).translate(vec2(0.0, 3.0));
+        ui.painter().rect_filled(capsule, CornerRadius::same(14), p.chip);
+        paint_magnifier(ui.painter(), pos2(capsule.left() + 20.0, capsule.center().y), p.text2);
+        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - 12.0, capsule.bottom() - 5.0));
         let edit = ui.put(
             input_rect,
             egui::TextEdit::singleline(&mut self.query)
                 .frame(egui::Frame::NONE)
-                .font(FontId::proportional(22.0))
+                .font(FontId::proportional(19.0))
                 .text_color(p.text)
-                .hint_text(RichText::new(tr("Cerca file e cartelle")).color(p.text3).size(22.0))
+                .hint_text(RichText::new(tr("Cerca file e cartelle")).color(p.text3).size(19.0))
                 .desired_width(input_rect.width()),
         );
         if self.shared.just_shown.swap(false, Ordering::Relaxed) {
@@ -698,9 +719,11 @@ impl App {
         }
         if edit.changed() {
             self.list_mode = false;
-            self.quicklook = false;
+            self.preview_open = false;
             self.start_search();
         }
+        let outer = full;
+        let full = col;
 
         // ---------- autostart question (first run) ----------
         let mut top = header.bottom();
@@ -750,36 +773,48 @@ impl App {
             top = bar.bottom() + 4.0;
         }
 
-        // ---------- chips ----------
-        let chips_rect = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), CHIPS_H));
-        let chips = self.visible_chips();
-        if let Some((c, ctrl)) = draw_chips(ui, chips_rect, &chips, &self.cats, p) {
-            self.click_chip(c, ctrl);
-        }
+        // ---------- file type tiles: 4 + 4 ----------
+        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), TILES_H));
+        let filters: Vec<u8> = self.engine.config().filters.iter().filter(|f| f.visible).map(|f| f.cat).collect();
+        let (main, others) = filters.split_at(filters.len().min(7));
+        let (main, others) = (main.to_vec(), others.to_vec());
+        let more_tile = match draw_tiles(ui, tiles_rect, &main, &others, &self.cats, self.more_open, p) {
+            TileClick::Cat(c, ctrl) => {
+                self.more_open = false;
+                self.click_chip(Some(c), ctrl);
+                None
+            }
+            TileClick::More(r) => {
+                self.more_open = !self.more_open;
+                Some(r)
+            }
+            TileClick::None(r) => Some(r),
+        };
 
-        // ---------- sort bar ----------
-        let sort_rect = Rect::from_min_size(pos2(full.left(), chips_rect.bottom()), vec2(full.width(), SORT_H));
-        ui.painter().hline(full.x_range().shrink(1.0), sort_rect.top(), Stroke::new(1.0, p.line));
+        // ---------- count and sort ----------
+        let sort_rect = Rect::from_min_size(pos2(full.left(), tiles_rect.bottom()), vec2(full.width(), SORT_H));
+        ui.painter().hline(full.x_range().shrink(14.0), sort_rect.top(), Stroke::new(1.0, p.line));
         let cfg = self.engine.config();
-        match draw_sort_bar(ui, sort_rect, &cfg, p) {
-            Some(BarClick::Sort(key)) => self.set_sort(key),
-            Some(BarClick::Group) => {
-                let _ = self.engine.update_config(|c| c.group = !c.group);
-                self.start_search();
+        let meta = meta_text(self.results.as_ref(), &self.query, &self.cats);
+        ui.painter().text(pos2(sort_rect.left() + 18.0, sort_rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(12.0), p.text3);
+        if let Some(click) = draw_sort_menu(ui, sort_rect, &cfg, p) {
+            match click {
+                BarClick::Sort(key) => self.set_sort(key),
+                BarClick::Group => {
+                    let _ = self.engine.update_config(|c| c.group = !c.group);
+                    self.start_search();
+                }
             }
-            Some(BarClick::Preview) => {
-                let _ = self.engine.update_config(|c| c.preview = !c.preview);
-            }
-            None => {}
         }
 
         // ---------- results ----------
-        let content = Rect::from_min_max(pos2(full.left() + 8.0, sort_rect.bottom() + 2.0), pos2(full.right() - 6.0, full.bottom() - FOOTER_H - 2.0));
-        let show_panel = cfg.preview && content.width() > 560.0;
-        let list_rect = if show_panel { Rect::from_min_max(content.min, pos2(content.right() - PANEL_W, content.bottom())) } else { content };
-        if show_panel {
-            let panel = Rect::from_min_max(pos2(list_rect.right() + 6.0, content.top() + 6.0), content.max - vec2(4.0, 6.0));
-            self.preview_panel(ui, panel, p);
+        let list_rect = Rect::from_min_max(pos2(full.left() + 6.0, sort_rect.bottom() + 2.0), pos2(full.right() - 4.0, full.bottom() - FOOTER_H - 2.0));
+        if self.preview_open && self.selected().is_some() {
+            let pane = Rect::from_min_max(pos2(full.right(), outer.top()), outer.max);
+            if pane.width() > 120.0 {
+                ui.painter().vline(full.right(), outer.y_range().shrink(14.0), Stroke::new(1.0, p.line));
+                self.preview_pane(ui, pane.shrink2(vec2(14.0, 12.0)), p);
+            }
         }
         let terms = highlight_terms(&self.query);
         let mut action: Option<(usize, RowAction)> = None;
@@ -815,120 +850,147 @@ impl App {
             let (title, sub) = empty_text(&self.query, &self.cats, status, self.results.as_ref());
             let c = pos2(full.center().x, list_rect.top() + 90.0);
             ui.painter().text(c, Align2::CENTER_CENTER, title, FontId::new(15.5, theme::bold()), p.text2);
-            ui.painter().text(c + vec2(0.0, 26.0), Align2::CENTER_CENTER, sub, FontId::proportional(12.5), p.text3);
+            let mut job = LayoutJob::simple(sub, FontId::proportional(12.5), p.text3, list_rect.width() - 40.0);
+            job.halign = egui::Align::Center;
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(c.x, c.y + 18.0), g, p.text3);
             if let Some(r) = &self.results {
                 for (n, e) in r.errors.iter().enumerate() {
                     ui.painter().text(c + vec2(0.0, 52.0 + 18.0 * n as f32), Align2::CENTER_CENTER, e, FontId::proportional(12.0), p.busy);
                 }
             }
         }
-        if self.quicklook {
-            self.quick_look(ui, full, p);
+        // ---------- "Altro": the other file types ----------
+        if self.more_open {
+            if let Some(tile) = more_tile {
+                let others: Vec<u8> = others.clone();
+                if let Some(c) = draw_more_list(ui, full, tile, &others, &self.cats, p) {
+                    match c {
+                        Some((c, ctrl)) => {
+                            self.more_open = false;
+                            self.click_chip(Some(c), ctrl);
+                        }
+                        None => self.more_open = false,
+                    }
+                }
+            }
         }
         if let Some((i, a)) = action {
             if self.renaming.as_ref().is_some_and(|(ri, _)| *ri != i) {
                 self.finish_rename(&ctx);
+            }
+            if matches!(a, RowAction::Select) {
+                // One click: show it on the right.
+                if self.sel != i {
+                    self.zoom = 1.0;
+                }
+                self.preview_open = true;
             }
             self.sel = i;
             self.act(&ctx, a);
         }
     }
 
-    /// Texture for the selected item's preview, created once per item.
-    fn preview_texture(&mut self, ctx: &egui::Context, path: &str, big: bool) -> (Option<egui::TextureHandle>, Option<Arc<crate::preview::Preview>>) {
-        let Some(pv) = self.previewer.get(path, big) else {
+    /// Textures for the selected item's preview, created once per item.
+    fn preview_textures(&mut self, ctx: &egui::Context, path: &str) -> (Vec<egui::TextureHandle>, Option<Arc<crate::preview::Preview>>) {
+        let Some(pv) = self.previewer.get(path, false) else {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
-            return (None, None);
+            return (Vec::new(), None);
         };
-        if let Some((p, b, t)) = &self.preview_tex {
-            if p == path && *b == big {
-                return (Some(t.clone()), Some(pv));
+        if let Some((p, t)) = &self.preview_tex {
+            if p == path {
+                return (t.clone(), Some(pv));
             }
         }
-        let tex = pv.image.as_ref().map(|img| ctx.load_texture("preview", img.clone(), egui::TextureOptions::LINEAR));
-        self.preview_tex = tex.clone().map(|t| (path.to_string(), big, t));
+        let opts = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+        let tex: Vec<egui::TextureHandle> = pv.pages.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("preview{i}"), img.clone(), opts)).collect();
+        self.preview_tex = Some((path.to_string(), tex.clone()));
         (tex, Some(pv))
     }
 
-    fn preview_panel(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
+    /// The preview on the right: the file name, then the document itself,
+    /// scrollable, zoomable with Ctrl+wheel or the buttons.
+    fn preview_pane(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
         let ctx = ui.ctx().clone();
-        ui.painter().rect_filled(r, CornerRadius::same(12), p.chip);
-        let Some(it) = self.selected().map(|i| (i.path.clone(), i.name.clone(), i.dir.clone(), i.cat, i.is_dir)) else { return };
-        let (path, name, dir, c, is_dir) = it;
-        let (tex, pv) = self.preview_texture(&ctx, &path, false);
-        let inner = r.shrink(14.0);
-        let img_box = Rect::from_min_size(inner.min, vec2(inner.width(), inner.width() * 0.75));
-        let painter = ui.painter_at(r);
-        if let Some(t) = &tex {
-            let fit = fit_rect(t.resolution_vec2(), img_box);
-            painter.image(t.id(), fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        } else if let Some(text) = pv.as_ref().and_then(|p| p.text.as_ref()) {
-            painter.rect_filled(img_box, CornerRadius::same(8), p.chip);
-            let job = LayoutJob::simple(text.lines().take(14).collect::<Vec<_>>().join("\n"), FontId::monospace(10.5), p.text2, img_box.width() - 16.0);
-            let g = painter.layout_job(job);
-            painter.with_clip_rect(img_box.shrink(8.0)).galley(img_box.min + vec2(8.0, 8.0), g, p.text2);
-        } else {
-            let icon = Rect::from_center_size(img_box.center(), vec2(72.0, 72.0));
-            draw_icon(&painter, icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
-        }
-        let mut y = img_box.bottom() + 14.0;
-        let mut job = LayoutJob::simple(name.clone(), FontId::new(14.5, theme::bold()), p.text, inner.width());
-        job.wrap.max_rows = 3;
-        let g = painter.layout_job(job);
-        let h = g.size().y;
-        painter.galley(pos2(inner.left(), y), g, p.text);
-        y += h + 10.0;
-        let mut line = |label: &str, value: String| {
-            if value.is_empty() {
-                return;
-            }
-            painter.text(pos2(inner.left(), y), Align2::LEFT_TOP, label, FontId::proportional(11.0), p.text3);
-            let mut job = LayoutJob::simple(value, FontId::proportional(12.0), p.text2, inner.width());
-            job.wrap.max_rows = 2;
-            let g = painter.layout_job(job);
-            let h = g.size().y;
-            painter.galley(pos2(inner.left(), y + 15.0), g, p.text2);
-            y += 15.0 + h + 8.0;
-        };
-        line(tr("Tipo"), tr(if is_dir { "Cartella" } else { cat::label(c) }).to_string());
-        if let Some(pv) = &pv {
-            line(tr("Dimensione"), pv.size.map(human_size).unwrap_or_default());
-            line(tr("Data modifica"), pv.modified.map(human_date_time).unwrap_or_default());
-            line(tr("Creato"), pv.created.map(human_date_time).unwrap_or_default());
-        }
-        line(tr("Cartella"), dir);
-    }
+        let Some((path, name, c, is_dir)) = self.selected().map(|i| (i.path.clone(), i.name.clone(), i.cat, i.is_dir)) else { return };
 
-    fn quick_look(&mut self, ui: &mut egui::Ui, full: Rect, p: &Palette) {
-        let ctx = ui.ctx().clone();
-        let Some((path, name, c, is_dir)) = self.selected().map(|i| (i.path.clone(), i.name.clone(), i.cat, i.is_dir)) else {
-            self.quicklook = false;
-            return;
+        // Title and zoom buttons.
+        let title_h = 40.0;
+        let bar = Rect::from_min_size(r.min, vec2(r.width(), title_h));
+        let mut zoom = self.zoom;
+        let mut x = bar.right();
+        let button = |ui: &mut egui::Ui, label: &str, id: &str, x: &mut f32| -> bool {
+            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::new(13.0, theme::bold()), p.text2);
+            let br = Rect::from_min_size(pos2(*x - g.size().x - 18.0, bar.center().y - 13.0), vec2(g.size().x + 18.0, 26.0));
+            *x = br.left() - 6.0;
+            let resp = ui.interact(br, ui.scope_id().with(("zoom", id)), Sense::click());
+            ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { p.chip_hover } else { p.chip });
+            ui.painter().galley(br.center() - g.size() / 2.0, g, p.text2);
+            resp.clicked()
         };
-        // Block clicks to the list below while Quick Look is open.
-        let shield = ui.interact(full, ui.scope_id().with("ql"), Sense::click());
-        if shield.clicked() {
-            self.quicklook = false;
+        if button(ui, "+", "in", &mut x) {
+            zoom *= 1.25;
         }
-        let painter = ui.painter().clone();
-        painter.rect_filled(full, CornerRadius::same(12), Color32::from_black_alpha(150));
-        let card = full.shrink2(vec2(36.0, 30.0));
-        painter.rect_filled(card, CornerRadius::same(14), p.menu);
-        painter.rect_stroke(card, CornerRadius::same(14), Stroke::new(1.0, p.edge), StrokeKind::Inside);
-        painter.text(pos2(card.left() + 18.0, card.top() + 20.0), Align2::LEFT_CENTER, &name, FontId::new(14.5, theme::bold()), p.text);
-        painter.text(pos2(card.right() - 18.0, card.top() + 20.0), Align2::RIGHT_CENTER, tr("Spazio o Esc per chiudere"), FontId::proportional(11.5), p.text3);
-        let body = Rect::from_min_max(card.min + vec2(18.0, 40.0), card.max - vec2(18.0, 18.0));
-        let (tex, pv) = self.preview_texture(&ctx, &path, true);
-        if let Some(t) = &tex {
-            let fit = fit_rect(t.resolution_vec2(), body);
-            painter.image(t.id(), fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        } else if let Some(text) = pv.as_ref().and_then(|p| p.text.as_ref()) {
-            let job = LayoutJob::simple(text.clone(), FontId::monospace(12.0), p.text, body.width());
-            let g = painter.layout_job(job);
-            painter.with_clip_rect(body).galley(body.min, g, p.text);
+        let pct = format!("{:.0}%", zoom * 100.0);
+        if button(ui, &pct, "fit", &mut x) {
+            zoom = 1.0;
+        }
+        if button(ui, "−", "out", &mut x) {
+            zoom /= 1.25;
+        }
+        let mut job = LayoutJob::simple(name.clone(), FontId::new(16.0, theme::bold()), p.text, (x - bar.left() - 8.0).max(40.0));
+        job.wrap.max_rows = 2;
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(bar.left(), bar.center().y - g.size().y / 2.0), g, p.text);
+
+        let body = Rect::from_min_max(pos2(r.left(), bar.bottom() + 6.0), r.max);
+        // Ctrl + mouse wheel (or a pinch) zooms, as in every viewer.
+        if ui.rect_contains_pointer(body) {
+            let z = ctx.input(|i| i.zoom_delta());
+            if z != 1.0 {
+                zoom *= z;
+            }
+        }
+        zoom = zoom.clamp(0.25, 6.0);
+        if (zoom - self.zoom).abs() > f32::EPSILON {
+            self.zoom = zoom;
+        }
+
+        let (tex, pv) = self.preview_textures(&ctx, &path);
+        ui.painter().rect_filled(body, CornerRadius::same(12), p.chip);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink(6.0)));
+        let inner_w = body.width() - 12.0;
+        if !tex.is_empty() {
+            let truncated = pv.as_ref().is_some_and(|v| v.truncated);
+            egui::ScrollArea::both().id_salt(("pv", &path)).auto_shrink(false).show(&mut child, |ui| {
+                let w = (inner_w - 10.0) * zoom;
+                for t in &tex {
+                    let size = t.resolution_vec2();
+                    let h = w * size.y / size.x.max(1.0);
+                    // A single picture smaller than the pane is not blown up at 100%.
+                    let (w, h) = if tex.len() == 1 && zoom == 1.0 && size.x < w { (size.x, size.y) } else { (w, h) };
+                    ui.add(egui::Image::new((t.id(), vec2(w, h))).corner_radius(4));
+                    ui.add_space(8.0);
+                }
+                if truncated {
+                    ui.label(RichText::new(tr("Doppio clic per aprire")).color(p.text3).size(12.0));
+                }
+            });
+        } else if let Some(pv) = pv.as_ref().filter(|v| v.text.is_some()) {
+            let text = pv.text.as_deref().unwrap_or_default();
+            let font = if pv.mono { FontId::monospace(12.0 * zoom) } else { FontId::proportional(14.0 * zoom) };
+            egui::ScrollArea::both().id_salt(("pvt", &path)).auto_shrink(false).show(&mut child, |ui| {
+                let wrap = if pv.mono { f32::INFINITY } else { inner_w - 16.0 };
+                let job = LayoutJob::simple(text.to_string(), font, p.text, wrap);
+                ui.label(job);
+            });
         } else {
-            let icon = Rect::from_center_size(body.center(), vec2(120.0, 120.0));
-            draw_icon(&painter, icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
+            let icon = Rect::from_center_size(body.center() - vec2(0.0, 20.0), vec2(128.0, 128.0));
+            draw_icon(&ui.painter_at(body), icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
+            if pv.is_some() {
+                ui.painter().text(icon.center_bottom() + vec2(0.0, 30.0), Align2::CENTER_CENTER, tr("Nessuna anteprima per questo file"), FontId::proportional(13.0), p.text3);
+                ui.painter().text(icon.center_bottom() + vec2(0.0, 50.0), Align2::CENTER_CENTER, tr("Doppio clic per aprire"), FontId::proportional(12.0), p.text3);
+            }
         }
     }
 
@@ -1429,67 +1491,37 @@ fn draw_icon(painter: &egui::Painter, r: Rect, c: u8, ext: &str, path: &str, is_
     }
 }
 
-/// Returns the clicked chip and whether Ctrl was held.
-fn draw_chips(ui: &mut egui::Ui, area: Rect, chips: &[Option<u8>], active: &[u8], p: &Palette) -> Option<(Option<u8>, bool)> {
-    // The row scrolls sideways (mouse wheel) when the chips do not fit.
-    let mut child = ui.new_child(UiBuilder::new().max_rect(area));
-    let mut clicked = None;
-    let out = egui::ScrollArea::horizontal()
-        .id_salt("chips")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(&mut child, |ui| {
-            let (row, _) = ui.allocate_exact_size(vec2(chips_width(ui, chips, active), area.height()), Sense::hover());
-            clicked = draw_chip_row(ui, row, chips, active, p);
-        });
-    // Fade on the right edge hints that more chips are hidden.
-    if out.content_size.x > area.width() + 1.0 && out.state.clamped_offset().x + area.width() < out.content_size.x - 1.0 {
-        let fade = Rect::from_min_max(pos2(area.right() - 40.0, area.top()), area.max);
-        let mut mesh = Mesh::default();
-        let solid = p.glass.gamma_multiply(1.6);
-        mesh.colored_vertex(fade.left_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(fade.right_top(), solid);
-        mesh.colored_vertex(fade.right_bottom(), solid);
-        mesh.colored_vertex(fade.left_bottom(), Color32::TRANSPARENT);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        ui.painter().add(Shape::mesh(mesh));
-    }
-    clicked
+enum TileClick {
+    None(Rect),
+    Cat(u8, bool),
+    /// The "Altro" tile, with its rectangle (the list opens under it).
+    More(Rect),
 }
 
-fn chip_label_width(ui: &egui::Ui, c: Option<u8>, on: bool) -> f32 {
-    let label = tr(c.map(cat::label).unwrap_or("Tutto"));
-    let font = FontId::new(12.5, if on { theme::bold() } else { FontFamily::Proportional });
-    let w = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE).size().x;
-    22.0 + if c.is_some() { 20.0 } else { 0.0 } + w
-}
-
-fn chips_width(ui: &egui::Ui, chips: &[Option<u8>], active: &[u8]) -> f32 {
-    let on = |c: &Option<u8>| match c {
-        None => active.is_empty(),
-        Some(c) => active.contains(c),
-    };
-    32.0 + chips.iter().map(|c| chip_label_width(ui, *c, on(c)) + 6.0).sum::<f32>()
-}
-
-fn draw_chip_row(ui: &mut egui::Ui, area: Rect, chips: &[Option<u8>], active: &[u8], p: &Palette) -> Option<(Option<u8>, bool)> {
-    let mut x = area.left() + 16.0;
-    let h = 28.0;
-    let y = area.top() + 6.0;
-    let mut clicked = None;
+/// Big file-type tiles under the search box, four per row: the real Windows
+/// icon and a short label. The eighth tile, "Altro", lists the other types.
+fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active: &[u8], more_open: bool, p: &Palette) -> TileClick {
+    let pad = 14.0;
+    let gap = 10.0;
+    let cols = 4.0;
+    let tw = (area.width() - 2.0 * pad - (cols - 1.0) * gap) / cols;
+    let th = (area.height() - 16.0 - gap) / 2.0;
+    let mut out = TileClick::None(Rect::NOTHING);
+    let mut more_rect = Rect::NOTHING;
     let painter = ui.painter().clone();
-    for (i, c) in chips.iter().enumerate() {
-        let on = match c {
-            None => active.is_empty(),
-            Some(c) => active.contains(c),
+    for i in 0..8 {
+        let (row, colm) = ((i / 4) as f32, (i % 4) as f32);
+        let r = Rect::from_min_size(pos2(area.left() + pad + colm * (tw + gap), area.top() + 8.0 + row * (th + gap)), vec2(tw, th));
+        let cat = main.get(i).copied();
+        let is_more = i == 7 || cat.is_none();
+        if is_more && i != 7 {
+            continue; // fewer than seven types chosen in the settings
+        }
+        let on = match cat {
+            Some(c) if !is_more => active.contains(&c),
+            _ => more_open || active.iter().any(|c| others.contains(c)),
         };
-        let label = tr(c.map(cat::label).unwrap_or("Tutto"));
-        let font = FontId::new(12.5, if on { theme::bold() } else { FontFamily::Proportional });
-        let galley = painter.layout_no_wrap(label.to_string(), font, if on { p.text } else { p.text2 });
-        let icon_w = if c.is_some() { 20.0 } else { 0.0 };
-        let w = 11.0 + icon_w + galley.size().x + 11.0;
-        let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-        let resp = ui.interact(r, ui.scope_id().with(("chip", i)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(("tile", i)), Sense::click());
         let fill = if on {
             p.accent_soft
         } else if resp.hovered() {
@@ -1497,113 +1529,140 @@ fn draw_chip_row(ui: &mut egui::Ui, area: Rect, chips: &[Option<u8>], active: &[
         } else {
             p.chip
         };
-        painter.rect_filled(r, CornerRadius::same(14), fill);
+        painter.rect_filled(r, CornerRadius::same(16), fill);
         if on {
-            painter.rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0, p.accent.gamma_multiply(0.6)), StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(16), Stroke::new(1.2, p.accent.gamma_multiply(0.7)), StrokeKind::Inside);
         }
-        let mut tx = r.left() + 11.0;
-        if let Some(c) = c {
-            let ir = Rect::from_center_size(pos2(r.left() + 8.0 + 7.0, r.center().y), vec2(15.0, 15.0));
-            let sample = match *c {
-                cat::PDF => "x.pdf",
-                cat::DOCUMENT => "x.docx",
-                cat::SHEET => "x.xlsx",
-                cat::SLIDES => "x.pptx",
-                cat::IMAGE => "x.jpg",
-                cat::VIDEO => "x.mp4",
-                cat::AUDIO => "x.mp3",
-                cat::ARCHIVE => "x.zip",
-                cat::CODE => "x.json",
-                cat::APP => "x.exe",
-                _ => "",
-            };
-            if let Some(t) = crate::icons::get(sample, *c == cat::FOLDER, false) {
-                painter.image(t.id(), ir.expand(1.5), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            } else {
-                let (top, bottom) = theme::cat_colors(*c);
-                paint_tile(&painter, ir, top, bottom, 4);
-                if *c == cat::FOLDER {
-                    paint_folder_glyph(&painter, ir.center(), 0.5, Color32::WHITE);
-                }
+        let icon = Rect::from_center_size(pos2(r.center().x, r.top() + th * 0.42), vec2(th * 0.46, th * 0.46));
+        let label = if is_more {
+            // Show which other type is active, if one is.
+            match active.iter().find(|c| others.contains(c)) {
+                Some(c) => tr(cat::label(*c)).to_string(),
+                None => tr("Altro").to_string(),
             }
-            tx += icon_w;
+        } else {
+            tr(cat::label(cat.unwrap())).to_string()
+        };
+        if is_more {
+            // Three dots in a circle, like "more" on iPhone.
+            painter.circle_filled(icon.center(), icon.width() * 0.48, p.chip_hover);
+            for k in -1..=1 {
+                painter.circle_filled(icon.center() + vec2(k as f32 * icon.width() * 0.22, 0.0), icon.width() * 0.07, p.text2);
+            }
+            more_rect = r;
+        } else {
+            let c = cat.unwrap();
+            let sample = sample_name(c);
+            draw_icon(&painter, icon, c, extension(sample), sample, c == cat::FOLDER);
         }
-        painter.galley(pos2(tx, r.center().y - galley.size().y / 2.0), galley, p.text);
-        if resp.clicked() {
-            clicked = Some((*c, ui.input(|i| i.modifiers.command)));
-        }
+        let font = FontId::new(12.5, if on { theme::bold() } else { FontFamily::Proportional });
+        painter.text(pos2(r.center().x, r.bottom() - th * 0.17), Align2::CENTER_CENTER, label, font, if on { p.text } else { p.text2 });
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        x += w + 6.0;
+        if resp.clicked() {
+            out = if is_more { TileClick::More(r) } else { TileClick::Cat(cat.unwrap(), ui.input(|i| i.modifiers.command)) };
+        }
     }
-    clicked
+    match out {
+        TileClick::None(_) => TileClick::None(more_rect),
+        o => o,
+    }
 }
 
-enum BarClick {
-    Sort(SortKey),
-    Group,
-    Preview,
+/// A made-up file name whose Windows icon stands for the category.
+fn sample_name(c: u8) -> &'static str {
+    match c {
+        cat::PDF => "x.pdf",
+        cat::WORD => "x.docx",
+        cat::SHEET => "x.xlsx",
+        cat::SLIDES => "x.pptx",
+        cat::DAT => "x.dat",
+        cat::CSV => "x.csv",
+        cat::MDB => "x.mdb",
+        cat::DOCUMENT => "x.txt",
+        cat::IMAGE => "x.jpg",
+        cat::VIDEO => "x.mp4",
+        cat::AUDIO => "x.mp3",
+        cat::ARCHIVE => "x.zip",
+        cat::CODE => "x.json",
+        cat::APP => "x.exe",
+        _ => "",
+    }
 }
 
-const PANEL_W: f32 = 290.0;
+/// The list under "Altro". Some(Some(..)) = a type picked, Some(None) = closed.
+#[allow(clippy::option_option)]
+fn draw_more_list(ui: &mut egui::Ui, full: Rect, tile: Rect, others: &[u8], active: &[u8], p: &Palette) -> Option<Option<(u8, bool)>> {
+    let row_h = 40.0;
+    let w = 220.0f32.min(full.width() - 28.0);
+    let h = row_h * others.len() as f32 + 12.0;
+    let left = (tile.right() - w).max(full.left() + 14.0);
+    let card = Rect::from_min_size(pos2(left, tile.bottom() + 6.0), vec2(w, h));
+    // Clicking anywhere else closes the list.
+    let shield = ui.interact(full, ui.scope_id().with("more-shield"), Sense::click());
+    let painter = ui.painter().clone();
+    painter.rect_filled(card.translate(vec2(0.0, 6.0)).expand(2.0), CornerRadius::same(16), Color32::from_black_alpha(60));
+    painter.rect_filled(card, CornerRadius::same(14), p.menu);
+    painter.rect_stroke(card, CornerRadius::same(14), Stroke::new(1.0, p.edge), StrokeKind::Inside);
+    let mut picked = None;
+    for (i, c) in others.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(card.left() + 6.0, card.top() + 6.0 + i as f32 * row_h), vec2(w - 12.0, row_h));
+        let resp = ui.interact(r, ui.scope_id().with(("more", i)), Sense::click());
+        let on = active.contains(c);
+        if on || resp.hovered() {
+            painter.rect_filled(r, CornerRadius::same(10), if on { p.accent_soft } else { p.chip_hover });
+        }
+        let icon = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(24.0, 24.0));
+        let sample = sample_name(*c);
+        draw_icon(&painter, icon, *c, extension(sample), sample, *c == cat::FOLDER);
+        painter.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, tr(cat::label(*c)), FontId::proportional(14.0), p.text);
+        if resp.clicked() {
+            picked = Some(Some((*c, ui.input(|i| i.modifiers.command))));
+        }
+    }
+    if picked.is_none() && shield.clicked() && !card.contains(shield.interact_pointer_pos().unwrap_or_default()) {
+        picked = Some(None);
+    }
+    picked
+}
 
-/// Fits an image of `size` inside `area`, centred, never enlarged past 2x.
 fn fit_rect(size: egui::Vec2, area: Rect) -> Rect {
     let scale = (area.width() / size.x).min(area.height() / size.y).min(2.0);
     Rect::from_center_size(area.center(), size * scale)
 }
 
 /// Small on/off switch with a label; returns the clickable response.
-fn toggle(ui: &mut egui::Ui, painter: &egui::Painter, right: f32, cy: f32, label: &str, on: bool, id: &str, p: &Palette) -> (egui::Response, f32) {
-    let g = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.5), if on { p.text } else { p.text3 });
-    let sw = Rect::from_min_size(pos2(right - 26.0, cy - 7.0), vec2(26.0, 14.0));
-    let br = Rect::from_min_max(pos2(sw.left() - g.size().x - 8.0, cy - 10.0), pos2(sw.right(), cy + 10.0));
-    let resp = ui.interact(br, ui.scope_id().with(id), Sense::click());
-    painter.galley(pos2(br.left(), cy - g.size().y / 2.0), g, p.text);
-    painter.rect_filled(sw, CornerRadius::same(7), if on { p.accent } else { p.chip_hover });
-    let knob = if on { sw.right() - 7.0 } else { sw.left() + 7.0 };
-    painter.circle_filled(pos2(knob, cy), 5.0, Color32::WHITE);
-    (resp, br.left())
-}
 
 /// Sort buttons on the left, group and preview switches on the right.
-fn draw_sort_bar(ui: &mut egui::Ui, r: Rect, cfg: &Config, p: &Palette) -> Option<BarClick> {
-    let mut x = r.left() + 18.0;
-    let cy = r.center().y;
+enum BarClick {
+    Sort(SortKey),
+    Group,
+}
+
+/// "Ordina" menu on the right of the count line: sort keys and groups.
+fn draw_sort_menu(ui: &mut egui::Ui, r: Rect, cfg: &Config, p: &Palette) -> Option<BarClick> {
+    let label = format!("{}: {}", tr("Ordina"), tr(cfg.sort.key.label()));
+    let g = ui.painter().layout_no_wrap(label, FontId::proportional(12.0), p.text2);
+    let br = Rect::from_min_size(pos2(r.right() - 16.0 - g.size().x - 14.0, r.center().y - 11.0), vec2(g.size().x + 14.0, 22.0));
+    let resp = ui.interact(br, ui.scope_id().with("sort-menu"), Sense::click());
+    ui.painter().rect_filled(br, CornerRadius::same(7), if resp.hovered() { p.chip_hover } else { p.chip });
+    ui.painter().galley(br.center() - g.size() / 2.0, g, p.text2);
     let mut out = None;
-    let painter = ui.painter().clone();
-    let g = painter.layout_no_wrap(format!("{}:", tr("Ordina")), FontId::proportional(11.5), p.text3);
-    painter.galley(pos2(x, cy - g.size().y / 2.0), g.clone(), p.text3);
-    x += g.size().x + 8.0;
-    for key in [SortKey::Relevance, SortKey::Name, SortKey::Modified, SortKey::Size, SortKey::Type] {
-        let on = cfg.sort.key == key;
-        let g = painter.layout_no_wrap(tr(key.label()).to_string(), FontId::new(11.5, if on { theme::bold() } else { FontFamily::Proportional }), if on { p.text } else { p.text2 });
-        let w = g.size().x + if on && key != SortKey::Relevance { 24.0 } else { 14.0 };
-        let br = Rect::from_min_size(pos2(x, cy - 10.0), vec2(w, 20.0));
-        let resp = ui.interact(br, ui.scope_id().with(("sort", key as u8)), Sense::click());
-        if on || resp.hovered() {
-            painter.rect_filled(br, CornerRadius::same(6), if on { p.chip_hover } else { p.chip });
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_min_width(190.0);
+        for key in [SortKey::Relevance, SortKey::Name, SortKey::Modified, SortKey::Size, SortKey::Type] {
+            let on = cfg.sort.key == key;
+            let dir = if on && key != SortKey::Relevance { if cfg.sort.descending { format!(" ({})", tr("decrescente")) } else { format!(" ({})", tr("crescente")) } } else { String::new() };
+            if ui.selectable_label(on, format!("{}{dir}", tr(key.label()))).clicked() {
+                out = Some(BarClick::Sort(key));
+            }
         }
-        painter.galley(pos2(br.left() + 7.0, cy - g.size().y / 2.0), g, p.text);
-        if on && key != SortKey::Relevance {
-            let ax = br.right() - 10.0;
-            let (a, b) = if cfg.sort.descending { (-3.0, 3.0) } else { (3.0, -3.0) };
-            painter.add(Shape::convex_polygon(vec![pos2(ax - 3.5, cy - a * 0.6), pos2(ax + 3.5, cy - a * 0.6), pos2(ax, cy - b * 0.6)], p.text2, Stroke::NONE));
+        ui.separator();
+        if ui.checkbox(&mut cfg.group.clone(), tr("Gruppi")).clicked() {
+            out = Some(BarClick::Group);
         }
-        if resp.clicked() {
-            out = Some(BarClick::Sort(key));
-        }
-        x += w + 4.0;
-    }
-    let (resp, left) = toggle(ui, &painter, r.right() - 18.0, cy, tr("Anteprima"), cfg.preview, "preview", p);
-    if resp.clicked() {
-        out = Some(BarClick::Preview);
-    }
-    let (resp, _) = toggle(ui, &painter, left - 18.0, cy, tr("Gruppi"), cfg.group, "group", p);
-    if resp.clicked() {
-        out = Some(BarClick::Group);
-    }
+    });
     out
 }
 
@@ -1727,77 +1786,54 @@ fn draw_row(
     action
 }
 
-fn draw_footer(ui: &mut egui::Ui, r: Rect, st: &Status, p: &Palette, toast: Option<&str>, content: Option<(usize, usize)>) -> bool {
+/// Bottom line: index status (or a message) on the left, the credit on the
+/// right next to the settings button. Returns true if "Indice istantaneo"
+/// (restart as administrator) was clicked.
+fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette, toast: Option<&str>, content: Option<(usize, usize)>) -> bool {
     let painter = ui.painter().clone();
-    let mut x = r.left() + 16.0;
     let cy = r.center().y;
+    let credit = painter.layout_no_wrap(tr("Creato da Kushniriuk D.").to_string(), FontId::proportional(11.5), p.text3);
+    let credit_x = right - credit.size().x;
+    painter.galley(pos2(credit_x, cy - credit.size().y / 2.0), credit, p.text3);
+    let x = r.left() + 16.0;
+    let max_w = credit_x - x - 12.0;
     if let Some(t) = toast {
-        painter.text(pos2(x, cy), Align2::LEFT_CENTER, t, FontId::new(12.0, theme::bold()), p.text);
-    } else {
-        let hints: &[(&[&str], &str)] = &[
-            (&["Invio"], "Apri"),
-            (&["Ctrl", "Invio"], "Cartella"),
-            (&["Ctrl", "C"], "Copia percorso"),
-            (&["F2"], "Rinomina"),
-            (&["Spazio"], "Anteprima"),
-            (&["Tab"], "Filtro"),
-            (&["Esc"], "Chiudi"),
-        ];
-        // Leave room for the status text on the right.
-        let limit = r.right() - 300.0;
-        for (keys, label) in hints {
-            let label_w = painter.layout_no_wrap(tr(label).to_string(), FontId::proportional(11.5), p.text3).size().x;
-            if x + label_w + 30.0 * keys.len() as f32 > limit {
-                break;
-            }
-            for k in *keys {
-                let k = match (*k, crate::i18n::is_english()) {
-                    ("Invio", true) => "Enter",
-                    ("Spazio", true) => "Space",
-                    (k, _) => k,
-                };
-                let g = painter.layout_no_wrap(k.to_string(), FontId::proportional(10.5), p.text2);
-                let kr = Rect::from_min_size(pos2(x, cy - 9.0), vec2(g.size().x.max(10.0) + 10.0, 18.0));
-                painter.rect_filled(kr, CornerRadius::same(5), p.chip_hover);
-                painter.galley(kr.center() - g.size() / 2.0, g, p.text2);
-                x = kr.right() + 3.0;
-            }
-            let g = painter.layout_no_wrap(tr(label).to_string(), FontId::proportional(11.5), p.text3);
-            painter.galley(pos2(x + 2.0, cy - g.size().y / 2.0), g.clone(), p.text3);
-            x += g.size().x + 14.0;
-        }
+        let mut job = LayoutJob::simple_singleline(t.to_string(), FontId::new(11.5, theme::bold()), p.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+        painter.galley(pos2(x, cy - 7.0), painter.layout_job(job), p.text);
+        return false;
     }
-
-    let (dot, text) = if st.indexing {
-        (p.busy, tr("Indicizzazione…").to_string())
+    let (dot, text, tip) = if st.indexing {
+        (p.busy, tr("Indicizzazione…").to_string(), String::new())
     } else {
         let mode = if st.live { tr("in tempo reale") } else { tr("scansione cartelle") };
-        let meta = if st.meta_ready { String::new() } else { format!(" · {}", tr("metadati in caricamento")) };
-        let meta = match content {
-            Some((done, todo)) if todo > 0 => format!("{meta} · {} {}/{}", tr("contenuti"), thousands(done as u64), thousands(todo as u64)),
-            _ => meta,
+        let tip = match content {
+            Some((done, todo)) if todo > 0 => format!("{mode} · {} {}/{}", tr("contenuti"), thousands(done as u64), thousands(todo as u64)),
+            _ => mode.to_string(),
         };
-        (p.ok, format!("{} {} · {mode}{meta}", thousands(st.count as u64), tr("elementi")))
+        (p.ok, format!("{} {}", thousands(st.count as u64), tr("elementi")), tip)
     };
-    let mut right = r.right() - 22.0;
-    let mut admin_clicked = false;
     if st.needs_admin && !st.indexing {
         let g = painter.layout_no_wrap(tr("Indice istantaneo").into(), FontId::new(11.0, theme::bold()), p.text);
-        let br = Rect::from_min_size(pos2(right - g.size().x - 16.0, cy - 10.0), vec2(g.size().x + 16.0, 20.0));
+        let br = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 16.0, 20.0));
         let resp = ui.interact(br, ui.scope_id().with("admin"), Sense::click()).on_hover_text(tr(
             "Riavvia come amministratore: legge la tabella NTFS, indicizza in pochi secondi e si aggiorna in tempo reale",
         ));
         painter.rect_filled(br, CornerRadius::same(6), if resp.hovered() { p.accent } else { p.accent_soft });
         painter.galley(br.center() - g.size() / 2.0, g, p.text);
-        admin_clicked = resp.clicked();
-        right = br.left() - 10.0;
+        return resp.clicked();
     }
-    let g = painter.layout_no_wrap(text, FontId::proportional(11.5), p.text3);
-    let tx = (right - g.size().x).max(x + 10.0);
-    painter.galley(pos2(tx, cy - g.size().y / 2.0), g, p.text3);
     let pulse = if st.indexing { 0.55 + 0.45 * ((ui.input(|i| i.time) * 4.0).sin() as f32).abs() } else { 1.0 };
-    painter.circle_filled(pos2(tx - 9.0, cy), 3.5, dot.gamma_multiply(pulse));
-    admin_clicked
+    painter.circle_filled(pos2(x + 3.5, cy), 3.5, dot.gamma_multiply(pulse));
+    let mut job = LayoutJob::simple_singleline(text, FontId::proportional(11.5), p.text3);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w - 12.0);
+    let g = painter.layout_job(job);
+    let tr_rect = Rect::from_min_size(pos2(x + 12.0, cy - g.size().y / 2.0), g.size());
+    painter.galley(tr_rect.min, g, p.text3);
+    if !tip.is_empty() {
+        let _ = ui.interact(tr_rect, ui.scope_id().with("status"), Sense::hover()).on_hover_text(tip);
+    }
+    false
 }
 
 // ---------------------------------------------------------------- text helpers
@@ -1902,14 +1938,6 @@ fn human_size(b: u64) -> String {
     }
 }
 
-fn human_date_time(ms: i64) -> String {
-    use chrono::{Local, TimeZone};
-    match Local.timestamp_millis_opt(ms).single() {
-        Some(t) if crate::i18n::is_english() => t.format("%Y-%m-%d %H:%M").to_string(),
-        Some(t) => t.format("%d/%m/%Y %H:%M").to_string(),
-        None => String::new(),
-    }
-}
 
 /// Local date: dd/mm/yyyy in Italian, yyyy-mm-dd in English.
 fn human_date(ms: i64) -> String {
