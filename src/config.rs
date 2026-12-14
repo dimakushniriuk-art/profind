@@ -1,0 +1,271 @@
+//! User settings, saved as `ProFind.toml` next to the executable (portable)
+//! or, if that folder is read-only, in %APPDATA%\ProFind.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// Index every local drive (internal and USB) automatically.
+    pub all_drives: bool,
+    /// Extra or specific places: folders, network shares (\\server\share), drives.
+    pub locations: Vec<Location>,
+    /// Folder names or full paths that are never indexed.
+    pub exclude: Vec<String>,
+    /// Re-scan locations that cannot be followed live, in minutes (0 = never).
+    pub rescan_minutes: u32,
+    pub sort: Sort,
+    /// Show results in groups, in this order.
+    pub group: bool,
+    pub group_order: Vec<Group>,
+    /// Filter chips in display order, with visibility.
+    pub filters: Vec<Filter>,
+    pub theme: ThemeChoice,
+    pub language: Language,
+    /// "double-ctrl", "double-shift", "double-alt" or a key combination
+    /// such as "Alt+Space" / "Ctrl+Shift+F".
+    pub hotkey: String,
+    /// None until the user has answered the first-run question.
+    pub autostart: Option<bool>,
+    /// Last window position and size (physical pixels).
+    pub window: Option<[i32; 4]>,
+    pub preview: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Filter {
+    pub cat: u8,
+    pub visible: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    Auto,
+    It,
+    En,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Location {
+    pub path: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SortKey {
+    Relevance,
+    Name,
+    Modified,
+    Size,
+    Type,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Sort {
+    pub key: SortKey,
+    pub descending: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Group {
+    Folders,
+    Files,
+    Images,
+}
+
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Folders => "Cartelle",
+            Group::Files => "File",
+            Group::Images => "Immagini",
+        }
+    }
+
+    pub fn of(is_dir: bool, cat: u8) -> Group {
+        if is_dir {
+            Group::Folders
+        } else if cat == crate::category::IMAGE {
+            Group::Images
+        } else {
+            Group::Files
+        }
+    }
+}
+
+impl SortKey {
+    pub fn label(self) -> &'static str {
+        match self {
+            SortKey::Relevance => "Pertinenza",
+            SortKey::Name => "Nome",
+            SortKey::Modified => "Data modifica",
+            SortKey::Size => "Dimensione",
+            SortKey::Type => "Tipo",
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            all_drives: true,
+            locations: Vec::new(),
+            exclude: vec![
+                "$Recycle.Bin".into(),
+                "System Volume Information".into(),
+                "C:\\Windows\\WinSxS".into(),
+                "node_modules".into(),
+                ".git".into(),
+            ],
+            rescan_minutes: 30,
+            sort: Sort { key: SortKey::Relevance, descending: false },
+            group: true,
+            group_order: vec![Group::Folders, Group::Files, Group::Images],
+            filters: crate::category::ALL.iter().map(|&cat| Filter { cat, visible: true }).collect(),
+            theme: ThemeChoice::Auto,
+            language: Language::Auto,
+            hotkey: "double-ctrl".into(),
+            autostart: None,
+            window: None,
+            preview: false,
+        }
+    }
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        let name = "ProFind.toml";
+        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+            let candidate = dir.join(name);
+            if candidate.exists() || is_writable(&dir) {
+                return candidate;
+            }
+        }
+        let base = std::env::var("APPDATA").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| ".".into());
+        PathBuf::from(base).join("ProFind").join(name)
+    }
+
+    pub fn load() -> Self {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| toml::from_str::<Config>(&s).ok())
+            .map(Config::normalized)
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(path, text)
+    }
+
+    /// Makes sure every group appears exactly once in `group_order`.
+    fn normalized(mut self) -> Self {
+        let mut seen = Vec::new();
+        self.group_order.retain(|g| {
+            let fresh = !seen.contains(g);
+            seen.push(*g);
+            fresh
+        });
+        for g in [Group::Folders, Group::Files, Group::Images] {
+            if !self.group_order.contains(&g) {
+                self.group_order.push(g);
+            }
+        }
+        // Keep known categories once each; add new ones at the end.
+        let mut seen = Vec::new();
+        self.filters.retain(|f| {
+            let ok = crate::category::ALL.contains(&f.cat) && !seen.contains(&f.cat);
+            seen.push(f.cat);
+            ok
+        });
+        for c in crate::category::ALL {
+            if !self.filters.iter().any(|f| f.cat == c) {
+                self.filters.push(Filter { cat: c, visible: true });
+            }
+        }
+        self
+    }
+
+    /// Rank of a group in the configured order (0 when grouping is off).
+    pub fn group_rank(&self, g: Group) -> u8 {
+        if !self.group {
+            return 0;
+        }
+        self.group_order.iter().position(|x| *x == g).unwrap_or(0) as u8
+    }
+
+    /// True if a folder with this name / full path must be skipped.
+    pub fn is_excluded(&self, name: &str, full_path: impl FnOnce() -> String) -> bool {
+        let mut need_path = false;
+        for x in &self.exclude {
+            if x.contains(['\\', '/']) {
+                let last = x.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or("");
+                if last.eq_ignore_ascii_case(name) {
+                    need_path = true;
+                }
+            } else if x.eq_ignore_ascii_case(name) {
+                return true;
+            }
+        }
+        if need_path {
+            let full = full_path();
+            let full = full.trim_end_matches(['\\', '/']);
+            return self
+                .exclude
+                .iter()
+                .any(|x| x.contains(['\\', '/']) && x.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(full));
+        }
+        false
+    }
+}
+
+fn is_writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(".profind-write-test");
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(probe);
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_excludes() {
+        let mut c = Config::default();
+        c.locations.push(Location { path: "\\\\nas\\foto".into(), enabled: true });
+        let text = toml::to_string_pretty(&c).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back, c);
+        // Missing fields fall back to defaults.
+        let partial: Config = toml::from_str("group = false").unwrap();
+        assert!(!partial.group && partial.all_drives);
+
+        assert!(c.is_excluded("node_modules", || unreachable!()));
+        assert!(c.is_excluded("WinSxS", || "C:\\Windows\\WinSxS".into()));
+        assert!(!c.is_excluded("WinSxS", || "D:\\Backup\\WinSxS".into()));
+        assert!(!c.is_excluded("Documenti", || unreachable!()));
+        assert_eq!(c.group_rank(Group::Images), 2);
+    }
+}

@@ -42,6 +42,23 @@ pub struct Record {
     pub parent_id: u64,
     pub name: String,
     pub is_dir: bool,
+    /// Size in bytes and last-modified time (ms since epoch); 0 = unknown.
+    pub size: u64,
+    pub mtime: i64,
+}
+
+impl Record {
+    pub fn new(id: u64, parent_id: u64, name: String, is_dir: bool) -> Self {
+        Record { id, parent_id, name, is_dir, size: 0, mtime: 0 }
+    }
+}
+
+/// File size and modification time, kept apart from `Entry` so the hot
+/// search loop touches less memory. `mtime == 0` means not loaded yet.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Meta {
+    pub size: u64,
+    pub mtime: i64,
 }
 
 #[derive(Default)]
@@ -49,6 +66,7 @@ pub struct Index {
     names: Vec<u8>,
     lower: Vec<u8>,
     pub entries: Vec<Entry>,
+    pub meta: Vec<Meta>,
     /// Root path per volume/root slot, e.g. `C:\`.
     pub roots: Vec<String>,
     /// Scanner id -> entry index; kept so live updates can find entries.
@@ -113,6 +131,7 @@ impl Index {
     pub fn add_records(&mut self, root: u8, root_id: u64, records: Vec<Record>) {
         let base = self.entries.len() as u32;
         self.entries.reserve(records.len());
+        self.meta.reserve(records.len());
         self.ids.reserve(records.len());
         for (i, r) in records.iter().enumerate() {
             self.ids.insert(r.id, base + i as u32);
@@ -134,6 +153,7 @@ impl Index {
                 self.live += 1;
             }
             self.entries.push(e);
+            self.meta.push(Meta { size: r.size, mtime: r.mtime });
         }
         // Entries whose ancestor chain is broken (orphans) are hidden too.
         self.hide_orphan_descendants(base as usize);
@@ -178,14 +198,21 @@ impl Index {
                     self.live += 1;
                 }
                 *old = e;
+                self.meta[i as usize] = Meta { size: r.size, mtime: r.mtime };
             }
             None => {
                 let i = self.entries.len() as u32;
                 self.entries.push(e);
+                self.meta.push(Meta { size: r.size, mtime: r.mtime });
                 self.ids.insert(r.id, i);
                 self.live += 1;
             }
         }
+    }
+
+    /// Entry index for a scanner id, if it is live.
+    pub fn lookup(&self, id: u64) -> Option<u32> {
+        self.ids.get(&id).copied().filter(|&i| !self.entries[i as usize].is_deleted())
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -193,6 +220,45 @@ impl Index {
             let e = &mut self.entries[i as usize];
             if !e.is_deleted() {
                 e.flags |= FLAG_DELETED;
+                self.live -= 1;
+            }
+        }
+    }
+
+    /// Hides every entry that is, or lies below, a folder for which
+    /// `excluded(index, folder_name)` returns true.
+    pub fn apply_excludes(&mut self, excluded: impl Fn(&Index, u32) -> bool) {
+        // 0 = unknown, 1 = kept, 2 = excluded
+        let n = self.entries.len();
+        let mut state = vec![0u8; n];
+        let mut chain = Vec::new();
+        for start in 0..n {
+            if state[start] != 0 {
+                continue;
+            }
+            chain.clear();
+            let mut cur = start as u32;
+            let mut verdict = 1u8;
+            while cur != NO_PARENT {
+                let s = state[cur as usize];
+                if s != 0 {
+                    verdict = s;
+                    break;
+                }
+                chain.push(cur);
+                cur = self.entries[cur as usize].parent;
+            }
+            // Resolve from the top of the chain down.
+            for &i in chain.iter().rev() {
+                if verdict != 2 && self.entries[i as usize].is_dir() && excluded(self, i) {
+                    verdict = 2;
+                }
+                state[i as usize] = verdict;
+            }
+        }
+        for (i, st) in state.iter().enumerate() {
+            if *st == 2 && !self.entries[i].is_deleted() {
+                self.entries[i].flags |= FLAG_DELETED;
                 self.live -= 1;
             }
         }
@@ -232,6 +298,14 @@ impl Index {
     }
 }
 
+pub fn mtime_ms(m: &std::fs::Metadata) -> i64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn truncate_utf8(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -248,7 +322,7 @@ mod tests {
     use super::*;
 
     fn rec(id: u64, parent: u64, name: &str, dir: bool) -> Record {
-        Record { id, parent_id: parent, name: name.into(), is_dir: dir }
+        Record::new(id, parent, name.into(), dir)
     }
 
     #[test]
@@ -276,5 +350,25 @@ mod tests {
         ix.remove(12);
         assert_eq!(ix.len(), 2);
         assert!(ix.entries[2].is_deleted());
+    }
+
+    #[test]
+    fn excludes_subtrees() {
+        let mut ix = Index::new();
+        let root = ix.add_root("C:\\".into());
+        ix.add_records(
+            root,
+            5,
+            vec![
+                rec(10, 5, "proj", true),
+                rec(11, 10, "node_modules", true),
+                rec(12, 11, "lib.js", false),
+                rec(13, 10, "main.rs", false),
+            ],
+        );
+        ix.apply_excludes(|ix, i| ix.name(&ix.entries[i as usize]) == "node_modules");
+        assert_eq!(ix.len(), 2);
+        assert!(ix.entries[2].is_deleted());
+        assert!(!ix.entries[3].is_deleted());
     }
 }

@@ -10,16 +10,41 @@ pub const AUDIO: u8 = 6;
 pub const ARCHIVE: u8 = 7;
 pub const CODE: u8 = 8;
 pub const APP: u8 = 9;
+pub const SHEET: u8 = 10;
+pub const SLIDES: u8 = 11;
+
+/// Every filterable category, in the default chip order.
+pub const ALL: [u8; 11] = [FOLDER, PDF, DOCUMENT, SHEET, SLIDES, IMAGE, VIDEO, AUDIO, ARCHIVE, CODE, APP];
+
+/// Chip label (Italian source text; translated through `i18n::tr`).
+pub fn label(cat: u8) -> &'static str {
+    match cat {
+        FOLDER => "Cartelle",
+        PDF => "PDF",
+        DOCUMENT => "Documenti",
+        SHEET => "Fogli",
+        SLIDES => "Presentazioni",
+        IMAGE => "Immagini",
+        VIDEO => "Video",
+        AUDIO => "Audio",
+        ARCHIVE => "Archivi",
+        CODE => "Codice",
+        APP => "Eseguibili",
+        _ => "Altro",
+    }
+}
 
 const TABLE: &[(u8, &[&str])] = &[
     (PDF, &["pdf"]),
     (
         DOCUMENT,
         &[
-            "doc", "docx", "docm", "dot", "dotx", "odt", "rtf", "txt", "md", "xls", "xlsx", "xlsm",
-            "ods", "csv", "ppt", "pptx", "odp", "pages", "numbers", "key", "epub", "one", "xps",
+            "doc", "docx", "docm", "dot", "dotx", "odt", "rtf", "txt", "md", "pages", "epub", "one",
+            "xps", "tex", "log",
         ],
     ),
+    (SHEET, &["xls", "xlsx", "xlsm", "xlsb", "ods", "csv", "tsv", "numbers"]),
+    (SLIDES, &["ppt", "pptx", "pptm", "pps", "ppsx", "odp", "key"]),
     (
         IMAGE,
         &[
@@ -78,5 +103,7 @@ mod tests {
         assert_eq!(of_name(".gitignore"), OTHER);
         assert_eq!(of_name("Makefile"), OTHER);
         assert_eq!(of_name("setup.exe"), APP);
+        assert_eq!(of_name("conti.XLSX"), SHEET);
+        assert_eq!(of_name("deck.pptx"), SLIDES);
     }
 }

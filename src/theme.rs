@@ -20,6 +20,8 @@ pub struct Palette {
     pub mark: Color32,
     pub ok: Color32,
     pub busy: Color32,
+    /// Opaque-ish surface for menus and popups.
+    pub menu: Color32,
 }
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
@@ -42,6 +44,7 @@ pub const DARK: Palette = Palette {
     mark: rgba(255, 214, 106, 255),
     ok: rgba(52, 199, 89, 255),
     busy: rgba(255, 159, 10, 255),
+    menu: rgba(40, 40, 46, 245),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -60,6 +63,7 @@ pub const LIGHT: Palette = Palette {
     mark: rgba(178, 106, 0, 255),
     ok: rgba(40, 170, 70, 255),
     busy: rgba(230, 130, 0, 255),
+    menu: rgba(250, 250, 252, 248),
 };
 
 /// Top and bottom colour of each category's icon tile.
@@ -73,7 +77,9 @@ pub fn cat_colors(cat: u8) -> (Color32, Color32) {
         6 => (rgba(255, 95, 162, 255), rgba(224, 45, 116, 255)),
         7 => (rgba(201, 162, 107, 255), rgba(154, 116, 64, 255)),
         8 => (rgba(61, 214, 165, 255), rgba(22, 163, 122, 255)),
-        9 => (rgba(107, 124, 255, 255), rgba(69, 82, 214, 255)),
+        9 => (rgba(120, 132, 160, 255), rgba(74, 84, 110, 255)),
+        10 => (rgba(70, 200, 110, 255), rgba(24, 140, 70, 255)),
+        11 => (rgba(255, 140, 80, 255), rgba(222, 86, 40, 255)),
         _ => (rgba(154, 163, 178, 255), rgba(107, 115, 131, 255)),
     }
 }
@@ -103,4 +109,42 @@ pub fn install_fonts(ctx: &egui::Context) {
     bold_stack.extend(defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     defs.families.insert(bold(), bold_stack);
     ctx.set_fonts(defs);
+}
+
+/// Styles egui's standard widgets (used on the settings page and in menus)
+/// so they match the glass look.
+pub fn apply_style(ctx: &egui::Context, p: &Palette, dark: bool) {
+    use egui::{CornerRadius, Stroke};
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.override_text_color = Some(p.text);
+    v.panel_fill = Color32::TRANSPARENT;
+    v.window_fill = p.menu;
+    v.window_stroke = Stroke::new(1.0, p.edge);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(10);
+    v.extreme_bg_color = p.chip;
+    v.faint_bg_color = p.chip;
+    v.selection.bg_fill = p.accent_soft;
+    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.hyperlink_color = p.accent;
+    for (w, fill) in [
+        (&mut v.widgets.inactive, p.chip),
+        (&mut v.widgets.hovered, p.chip_hover),
+        (&mut v.widgets.active, p.accent_soft),
+        (&mut v.widgets.open, p.chip_hover),
+    ] {
+        w.weak_bg_fill = fill;
+        w.bg_fill = fill;
+        w.bg_stroke = Stroke::NONE;
+        w.corner_radius = CornerRadius::same(7);
+        w.fg_stroke.color = p.text;
+    }
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    v.widgets.noninteractive.fg_stroke.color = p.text2;
+    ctx.set_visuals(v);
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        s.spacing.button_padding = egui::vec2(10.0, 5.0);
+        s.spacing.interact_size.y = 26.0;
+    });
 }

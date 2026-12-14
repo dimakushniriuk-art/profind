@@ -227,12 +227,7 @@ impl Volume {
                 if frn == ROOT_FRN {
                     return;
                 }
-                out.push(Record {
-                    id: tag | frn,
-                    parent_id: tag | (parent & FRN_MASK),
-                    name,
-                    is_dir: attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
-                });
+                out.push(Record::new(tag | frn, tag | (parent & FRN_MASK), name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0));
             });
         }
         out
@@ -264,12 +259,7 @@ impl Volume {
             if reason & USN_REASON_FILE_DELETE != 0 {
                 out.push(Change::Remove(id));
             } else if reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME) != 0 {
-                out.push(Change::Upsert(Record {
-                    id,
-                    parent_id: tag | (parent & FRN_MASK),
-                    name,
-                    is_dir: attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
-                }));
+                out.push(Change::Upsert(Record::new(id, tag | (parent & FRN_MASK), name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0)));
             }
         });
         Some(out)

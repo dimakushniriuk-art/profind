@@ -5,13 +5,16 @@
 
 mod app;
 mod category;
+mod config;
 mod engine;
+mod i18n;
 mod index;
 #[cfg(windows)]
 mod mft;
 #[cfg(windows)]
 mod os_ui;
 mod platform;
+mod query;
 mod search;
 mod theme;
 mod walk;
@@ -35,20 +38,25 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    let engine = engine::Engine::new();
+    let cfg = config::Config::load();
+    let geom = cfg.window;
+    let start_hidden = std::env::args().any(|a| a == "--background");
+    let engine = engine::Engine::new(cfg);
     let (rgba, width, height) = icon_rgba();
 
     let viewport = egui::ViewportBuilder::default()
         .with_title(app::TITLE)
         .with_app_id("profind")
         .with_inner_size([app::WIDTH, app::HEIGHT])
+        .with_min_inner_size([640.0, 400.0])
         .with_decorations(false)
         .with_transparent(true)
-        .with_resizable(false)
+        .with_resizable(true)
         .with_always_on_top()
         .with_taskbar(false)
         .with_icon(egui::IconData { rgba, width, height });
 
+    let _ = geom; // position and size are applied when the window is shown
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
-    eframe::run_native(app::TITLE, options, Box::new(|cc| Ok(Box::new(app::App::new(cc, engine)))))
+    eframe::run_native(app::TITLE, options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, engine, start_hidden)))))
 }

@@ -8,10 +8,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Walks `root` and returns all records below it. The root itself has id 0.
+#[cfg(test)]
 pub fn scan(root: &str) -> Vec<Record> {
+    scan_with(root, &|_| false)
+}
+
+/// Like `scan`, skipping folders whose name `skip` accepts.
+pub fn scan_with(root: &str, skip: &(dyn Fn(&str) -> bool + Sync)) -> Vec<Record> {
     let out = Mutex::new(Vec::<Record>::with_capacity(1 << 16));
     let next_id = AtomicU64::new(1);
-    rayon::scope(|s| visit(s, PathBuf::from(root), 0, &out, &next_id));
+    rayon::scope(|s| visit(s, PathBuf::from(root), 0, &out, &next_id, skip));
     out.into_inner()
 }
 
@@ -21,6 +27,7 @@ fn visit<'s>(
     dir_id: u64,
     out: &'s Mutex<Vec<Record>>,
     next_id: &'s AtomicU64,
+    skip_dir: &'s (dyn Fn(&str) -> bool + Sync),
 ) {
     let Ok(rd) = std::fs::read_dir(&dir) else { return };
     let mut local = Vec::new();
@@ -34,13 +41,23 @@ fn visit<'s>(
         let id = next_id.fetch_add(1, Ordering::Relaxed);
         let name = ent.file_name().to_string_lossy().into_owned();
         if ft.is_dir() {
+            if skip_dir(&name) {
+                continue;
+            }
             subdirs.push((ent.path(), id));
         }
-        local.push(Record { id, parent_id: dir_id, name, is_dir: ft.is_dir() });
+        let mut r = Record::new(id, dir_id, name, ft.is_dir());
+        // On Windows this metadata comes with the directory listing itself,
+        // so it costs no extra disk access.
+        if let Ok(m) = ent.metadata() {
+            r.size = if ft.is_dir() { 0 } else { m.len() };
+            r.mtime = crate::index::mtime_ms(&m);
+        }
+        local.push(r);
     }
     out.lock().append(&mut local);
     for (path, id) in subdirs {
-        s.spawn(move |s| visit(s, path, id, out, next_id));
+        s.spawn(move |s| visit(s, path, id, out, next_id, skip_dir));
     }
 }
 
