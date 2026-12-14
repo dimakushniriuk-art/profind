@@ -45,6 +45,8 @@ Se non trova nulla, Scovo prova da solo a correggere gli errori di battitura.
 
 - **Nomi**: legge direttamente la tabella NTFS (MFT) di ogni disco e segue le modifiche in tempo reale tramite il journal USN. Dischi non NTFS, esterni e di rete vengono scansionati periodicamente.
 - **Contenuto**: testo e codice, PDF, Word/Excel/PowerPoint, OpenDocument. Cartelle, dimensione massima per file e spazio massimo dell'indice si scelgono nelle impostazioni.
+- **OCR** (facoltativo, spento di default): legge il testo nelle immagini e nei PDF scansionati con il motore OCR integrato in Windows, nelle lingue installate.
+- **Ricerca per significato** (facoltativa, spenta di default): trova documenti che parlano di ciò che cerchi anche con parole diverse (es. "contratto affitto" trova "locazione"). Usa il modello [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (licenza MIT, circa 470 MB), scaricato una sola volta su richiesta e poi eseguito sul PC, senza internet.
 - Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\Scovo`.
 
 ## Privacy
@@ -52,6 +54,7 @@ Se non trova nulla, Scovo prova da solo a correggere gli errori di battitura.
 Scovo non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:
 
 - il controllo degli aggiornamenti su GitHub Releases, al massimo una volta al giorno, disattivabile nelle impostazioni; l'aggiornamento si installa solo se lo confermi, e solo dopo la verifica SHA-256;
+- solo se attivi la ricerca per significato e premi "Scarica il modello", il download del modello da huggingface.co;
 - "Segnala un problema", che apre una segnalazione precompilata su GitHub nel tuo browser; non parte nulla senza di te.
 
 Gli errori vengono scritti solo nel file locale `Scovo.log`.

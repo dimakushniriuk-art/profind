@@ -59,6 +59,7 @@ pub struct Results {
 pub struct Engine {
     pub index: RwLock<Index>,
     pub content: Option<Arc<crate::content::Content>>,
+    pub semantic: Arc<crate::semantic::Semantic>,
     config: RwLock<Config>,
     status: Mutex<Status>,
     generation: AtomicU64,
@@ -72,6 +73,7 @@ impl Engine {
         let e = Arc::new(Engine {
             index: RwLock::new(Index::new()),
             content,
+            semantic: crate::semantic::Semantic::new(Config::data_dir().join("semantic")),
             config: RwLock::new(config),
             status: Mutex::new(Status { indexing: true, ..Default::default() }),
             generation: AtomicU64::new(0),
@@ -100,7 +102,8 @@ impl Engine {
             || old.content_roots != cfg.content_roots
             || old.content_max_file_mb != cfg.content_max_file_mb
             || old.content_max_total_mb != cfg.content_max_total_mb
-            || old.content_ocr != cfg.content_ocr;
+            || old.content_ocr != cfg.content_ocr
+            || old.semantic != cfg.semantic;
         // PDFs already read without OCR must be read again.
         let clear_content = cfg.content_ocr && !old.content_ocr;
         let saved = cfg.save();
@@ -110,10 +113,11 @@ impl Engine {
             if let Some(c) = &self.content {
                 c.stop();
             }
+            self.semantic.stop();
             let me = self.clone();
             std::thread::spawn(move || {
                 // Wait for a running pass to notice the stop request.
-                while me.content.as_ref().is_some_and(|c| c.is_busy()) {
+                while me.content.as_ref().is_some_and(|c| c.is_busy()) || me.semantic.is_busy() {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 if clear_content {
@@ -165,7 +169,11 @@ impl Engine {
         drop(ix);
         let mut group_counts = [hits.group_counts[0], hits.group_counts[1], hits.group_counts[2], 0];
         if cfg.content && !q.words.is_empty() {
-            let found = self.content_items(&q, &items, cats);
+            let mut found = self.content_items(&q, &items, cats);
+            if cfg.semantic {
+                let meaning = self.meaning_items(text, &items, &found, cats);
+                found.extend(meaning);
+            }
             group_counts[3] = found.len();
             items.extend(found);
         }
@@ -220,6 +228,38 @@ impl Engine {
             .collect()
     }
 
+    /// Documents close in meaning to `text`, not already listed. Empty while
+    /// the query is still being computed (the UI searches again when ready).
+    fn meaning_items(&self, text: &str, shown: &[Item], found: &[Item], cats: &[u8]) -> Vec<Item> {
+        let Some(hits) = self.semantic.search(text) else { return Vec::new() };
+        let seen: std::collections::HashSet<&str> = shown.iter().chain(found).map(|i| i.path.as_str()).collect();
+        hits.iter()
+            .filter(|h| !seen.contains(h.path.as_str()))
+            .filter_map(|h| {
+                let p = std::path::Path::new(&h.path);
+                let name = p.file_name()?.to_string_lossy().into_owned();
+                let c = crate::category::of_name(&name);
+                if !cats.is_empty() && !cats.contains(&c) {
+                    return None;
+                }
+                let meta = std::fs::metadata(p).ok()?;
+                let body = self.content.as_ref().and_then(|c| c.body(&h.path)).unwrap_or_default();
+                let snippet: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+                Some(Item {
+                    dir: p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+                    name,
+                    is_dir: false,
+                    cat: c,
+                    group: Group::Content,
+                    size: Some(meta.len()),
+                    modified: Some(crate::index::mtime_ms(&meta)).filter(|t| *t != 0),
+                    snippet: Some((format!("{}: {snippet}", crate::i18n::tr("Per significato")), Vec::new())),
+                    path: h.path.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// Reads new and changed files into the content index, in the background.
     pub fn refresh_content(self: &Arc<Self>) {
         let cfg = self.config();
@@ -236,7 +276,19 @@ impl Engine {
                 ocr: cfg.content_ocr,
             };
             c.refresh(&me.index, &limits);
+            me.refresh_semantic();
         });
+    }
+
+    /// Gives new documents a meaning vector (if search by meaning is on).
+    pub fn refresh_semantic(self: &Arc<Self>) {
+        let cfg = self.config();
+        let Some(c) = self.content.clone() else { return };
+        if !cfg.content || !cfg.semantic || c.is_busy() || self.semantic.is_busy() {
+            return;
+        }
+        let s = self.semantic.clone();
+        std::thread::spawn(move || s.refresh(&c));
     }
 
     /// (Re)builds the whole index in the background. `notify` is called

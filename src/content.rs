@@ -150,7 +150,7 @@ impl Content {
     }
 
     /// Paths and modification times already in the index.
-    fn known(&self) -> HashMap<String, i64> {
+    pub fn known(&self) -> HashMap<String, i64> {
         let searcher = self.reader.searcher();
         let Ok(all) = searcher.search(&AllQuery, &DocSetCollector) else { return HashMap::new() };
         all.into_iter()
@@ -269,6 +269,15 @@ impl Content {
         self.reader.reload()?;
         self.commits.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// The text stored for `path`, if it is in the index.
+    pub fn body(&self, path: &str) -> Option<String> {
+        let searcher = self.reader.searcher();
+        let q = tantivy::query::TermQuery::new(Term::from_field_text(self.fields.path, path), IndexRecordOption::Basic);
+        let (_, addr) = searcher.search(&q, &TopDocs::with_limit(1).order_by_score()).ok()?.into_iter().next()?;
+        let d: TantivyDocument = searcher.doc(addr).ok()?;
+        Some(d.get_first(self.fields.body)?.as_str()?.to_string())
     }
 
     /// Deletes the whole content index from disk.

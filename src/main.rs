@@ -21,6 +21,7 @@ mod platform;
 mod preview;
 mod query;
 mod search;
+mod semantic;
 mod theme;
 mod update;
 mod walk;
