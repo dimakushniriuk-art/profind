@@ -14,6 +14,7 @@ mod mft;
 #[cfg(windows)]
 mod os_ui;
 mod platform;
+mod preview;
 mod query;
 mod search;
 mod theme;

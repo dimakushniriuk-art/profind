@@ -112,6 +112,13 @@ pub struct App {
     new_exclude: String,
     custom_hotkey: String,
     hotkey_error: bool,
+    previewer: crate::preview::Previewer,
+    /// Texture of the preview on screen: (path, big, texture).
+    preview_tex: Option<(String, bool, egui::TextureHandle)>,
+    quicklook: bool,
+    /// True after arrow-key navigation: Space then opens Quick Look
+    /// instead of typing a space.
+    list_mode: bool,
     #[cfg(windows)]
     os: crate::os_ui::OsUi,
 }
@@ -178,6 +185,10 @@ impl App {
             new_exclude: String::new(),
             custom_hotkey,
             hotkey_error: false,
+            previewer: crate::preview::Previewer::new(cc.egui_ctx.clone()),
+            preview_tex: None,
+            quicklook: false,
+            list_mode: false,
         }
     }
 
@@ -331,6 +342,24 @@ impl App {
             return;
         }
         let n = self.results.as_ref().map_or(0, |r| r.items.len());
+        if self.view == View::Search && n > 0 {
+            let space = self.list_mode && ctx.input_mut(|i| {
+                // Drop the typed space so it does not reach the search box.
+                let hit = i.consume_key(Modifiers::NONE, Key::Space);
+                if hit {
+                    i.events.retain(|e| !matches!(e, Event::Text(t) if t == " "));
+                }
+                hit
+            });
+            let ctrl_y = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Y));
+            if space || ctrl_y {
+                self.quicklook = !self.quicklook;
+            }
+        }
+        if self.quicklook && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.quicklook = false;
+            return;
+        }
         let mut moved = None::<isize>;
         let mut action = None;
         let (mut esc, mut copy) = (false, false);
@@ -389,6 +418,7 @@ impl App {
         }
 
         if let Some(d) = moved {
+            self.list_mode = true;
             if n > 0 {
                 self.sel = (self.sel as isize + d).clamp(0, n as isize - 1) as usize;
                 self.scroll_to_sel = true;
@@ -585,6 +615,8 @@ impl App {
             edit.request_focus();
         }
         if edit.changed() {
+            self.list_mode = false;
+            self.quicklook = false;
             self.start_search();
         }
 
@@ -621,18 +653,26 @@ impl App {
         let sort_rect = Rect::from_min_size(pos2(full.left(), chips_rect.bottom()), vec2(full.width(), SORT_H));
         ui.painter().hline(full.x_range().shrink(1.0), sort_rect.top(), Stroke::new(1.0, p.line));
         let cfg = self.engine.config();
-        if let Some(k) = draw_sort_bar(ui, sort_rect, &cfg, p) {
-            match k {
-                Some(key) => self.set_sort(key),
-                None => {
-                    let _ = self.engine.update_config(|c| c.group = !c.group);
-                    self.start_search();
-                }
+        match draw_sort_bar(ui, sort_rect, &cfg, p) {
+            Some(BarClick::Sort(key)) => self.set_sort(key),
+            Some(BarClick::Group) => {
+                let _ = self.engine.update_config(|c| c.group = !c.group);
+                self.start_search();
             }
+            Some(BarClick::Preview) => {
+                let _ = self.engine.update_config(|c| c.preview = !c.preview);
+            }
+            None => {}
         }
 
         // ---------- results ----------
-        let list_rect = Rect::from_min_max(pos2(full.left() + 8.0, sort_rect.bottom() + 2.0), pos2(full.right() - 6.0, full.bottom() - FOOTER_H - 2.0));
+        let content = Rect::from_min_max(pos2(full.left() + 8.0, sort_rect.bottom() + 2.0), pos2(full.right() - 6.0, full.bottom() - FOOTER_H - 2.0));
+        let show_panel = cfg.preview && content.width() > 560.0;
+        let list_rect = if show_panel { Rect::from_min_max(content.min, pos2(content.right() - PANEL_W, content.bottom())) } else { content };
+        if show_panel {
+            let panel = Rect::from_min_max(pos2(list_rect.right() + 6.0, content.top() + 6.0), content.max - vec2(4.0, 6.0));
+            self.preview_panel(ui, panel, p);
+        }
         let terms = highlight_terms(&self.query);
         let mut action: Option<(usize, RowAction)> = None;
         let have_items = self.results.as_ref().is_some_and(|r| !r.items.is_empty());
@@ -674,12 +714,113 @@ impl App {
                 }
             }
         }
+        if self.quicklook {
+            self.quick_look(ui, full, p);
+        }
         if let Some((i, a)) = action {
             if self.renaming.as_ref().is_some_and(|(ri, _)| *ri != i) {
                 self.finish_rename(&ctx);
             }
             self.sel = i;
             self.act(&ctx, a);
+        }
+    }
+
+    /// Texture for the selected item's preview, created once per item.
+    fn preview_texture(&mut self, ctx: &egui::Context, path: &str, big: bool) -> (Option<egui::TextureHandle>, Option<Arc<crate::preview::Preview>>) {
+        let Some(pv) = self.previewer.get(path, big) else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            return (None, None);
+        };
+        if let Some((p, b, t)) = &self.preview_tex {
+            if p == path && *b == big {
+                return (Some(t.clone()), Some(pv));
+            }
+        }
+        let tex = pv.image.as_ref().map(|img| ctx.load_texture("preview", img.clone(), egui::TextureOptions::LINEAR));
+        self.preview_tex = tex.clone().map(|t| (path.to_string(), big, t));
+        (tex, Some(pv))
+    }
+
+    fn preview_panel(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        ui.painter().rect_filled(r, CornerRadius::same(12), p.chip);
+        let Some(it) = self.selected().map(|i| (i.path.clone(), i.name.clone(), i.dir.clone(), i.cat, i.is_dir)) else { return };
+        let (path, name, dir, c, is_dir) = it;
+        let (tex, pv) = self.preview_texture(&ctx, &path, false);
+        let inner = r.shrink(14.0);
+        let img_box = Rect::from_min_size(inner.min, vec2(inner.width(), inner.width() * 0.75));
+        let painter = ui.painter_at(r);
+        if let Some(t) = &tex {
+            let fit = fit_rect(t.resolution_vec2(), img_box);
+            painter.image(t.id(), fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        } else if let Some(text) = pv.as_ref().and_then(|p| p.text.as_ref()) {
+            painter.rect_filled(img_box, CornerRadius::same(8), p.chip);
+            let job = LayoutJob::simple(text.lines().take(14).collect::<Vec<_>>().join("\n"), FontId::monospace(10.5), p.text2, img_box.width() - 16.0);
+            let g = painter.layout_job(job);
+            painter.with_clip_rect(img_box.shrink(8.0)).galley(img_box.min + vec2(8.0, 8.0), g, p.text2);
+        } else {
+            let icon = Rect::from_center_size(img_box.center(), vec2(72.0, 72.0));
+            draw_icon(&painter, icon, c, if is_dir { "" } else { extension(&name) });
+        }
+        let mut y = img_box.bottom() + 14.0;
+        let mut job = LayoutJob::simple(name.clone(), FontId::new(14.5, theme::bold()), p.text, inner.width());
+        job.wrap.max_rows = 3;
+        let g = painter.layout_job(job);
+        let h = g.size().y;
+        painter.galley(pos2(inner.left(), y), g, p.text);
+        y += h + 10.0;
+        let mut line = |label: &str, value: String| {
+            if value.is_empty() {
+                return;
+            }
+            painter.text(pos2(inner.left(), y), Align2::LEFT_TOP, label, FontId::proportional(11.0), p.text3);
+            let mut job = LayoutJob::simple(value, FontId::proportional(12.0), p.text2, inner.width());
+            job.wrap.max_rows = 2;
+            let g = painter.layout_job(job);
+            let h = g.size().y;
+            painter.galley(pos2(inner.left(), y + 15.0), g, p.text2);
+            y += 15.0 + h + 8.0;
+        };
+        line(tr("Tipo"), tr(if is_dir { "Cartella" } else { cat::label(c) }).to_string());
+        if let Some(pv) = &pv {
+            line(tr("Dimensione"), pv.size.map(human_size).unwrap_or_default());
+            line(tr("Data modifica"), pv.modified.map(human_date_time).unwrap_or_default());
+            line(tr("Creato"), pv.created.map(human_date_time).unwrap_or_default());
+        }
+        line(tr("Cartella"), dir);
+    }
+
+    fn quick_look(&mut self, ui: &mut egui::Ui, full: Rect, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        let Some((path, name, c, is_dir)) = self.selected().map(|i| (i.path.clone(), i.name.clone(), i.cat, i.is_dir)) else {
+            self.quicklook = false;
+            return;
+        };
+        // Block clicks to the list below while Quick Look is open.
+        let shield = ui.interact(full, ui.scope_id().with("ql"), Sense::click());
+        if shield.clicked() {
+            self.quicklook = false;
+        }
+        let painter = ui.painter().clone();
+        painter.rect_filled(full, CornerRadius::same(12), Color32::from_black_alpha(150));
+        let card = full.shrink2(vec2(36.0, 30.0));
+        painter.rect_filled(card, CornerRadius::same(14), p.menu);
+        painter.rect_stroke(card, CornerRadius::same(14), Stroke::new(1.0, p.edge), StrokeKind::Inside);
+        painter.text(pos2(card.left() + 18.0, card.top() + 20.0), Align2::LEFT_CENTER, &name, FontId::new(14.5, theme::bold()), p.text);
+        painter.text(pos2(card.right() - 18.0, card.top() + 20.0), Align2::RIGHT_CENTER, tr("Spazio o Esc per chiudere"), FontId::proportional(11.5), p.text3);
+        let body = Rect::from_min_max(card.min + vec2(18.0, 40.0), card.max - vec2(18.0, 18.0));
+        let (tex, pv) = self.preview_texture(&ctx, &path, true);
+        if let Some(t) = &tex {
+            let fit = fit_rect(t.resolution_vec2(), body);
+            painter.image(t.id(), fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        } else if let Some(text) = pv.as_ref().and_then(|p| p.text.as_ref()) {
+            let job = LayoutJob::simple(text.clone(), FontId::monospace(12.0), p.text, body.width());
+            let g = painter.layout_job(job);
+            painter.with_clip_rect(body).galley(body.min, g, p.text);
+        } else {
+            let icon = Rect::from_center_size(body.center(), vec2(120.0, 120.0));
+            draw_icon(&painter, icon, c, if is_dir { "" } else { extension(&name) });
         }
     }
 
@@ -1166,9 +1307,35 @@ fn draw_chip_row(ui: &mut egui::Ui, area: Rect, chips: &[Option<u8>], active: &[
     clicked
 }
 
-/// Sort bar: returns Some(Some(key)) when a sort is clicked, Some(None) for
-/// the group toggle.
-fn draw_sort_bar(ui: &mut egui::Ui, r: Rect, cfg: &Config, p: &Palette) -> Option<Option<SortKey>> {
+enum BarClick {
+    Sort(SortKey),
+    Group,
+    Preview,
+}
+
+const PANEL_W: f32 = 290.0;
+
+/// Fits an image of `size` inside `area`, centred, never enlarged past 2x.
+fn fit_rect(size: egui::Vec2, area: Rect) -> Rect {
+    let scale = (area.width() / size.x).min(area.height() / size.y).min(2.0);
+    Rect::from_center_size(area.center(), size * scale)
+}
+
+/// Small on/off switch with a label; returns the clickable response.
+fn toggle(ui: &mut egui::Ui, painter: &egui::Painter, right: f32, cy: f32, label: &str, on: bool, id: &str, p: &Palette) -> (egui::Response, f32) {
+    let g = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.5), if on { p.text } else { p.text3 });
+    let sw = Rect::from_min_size(pos2(right - 26.0, cy - 7.0), vec2(26.0, 14.0));
+    let br = Rect::from_min_max(pos2(sw.left() - g.size().x - 8.0, cy - 10.0), pos2(sw.right(), cy + 10.0));
+    let resp = ui.interact(br, ui.scope_id().with(id), Sense::click());
+    painter.galley(pos2(br.left(), cy - g.size().y / 2.0), g, p.text);
+    painter.rect_filled(sw, CornerRadius::same(7), if on { p.accent } else { p.chip_hover });
+    let knob = if on { sw.right() - 7.0 } else { sw.left() + 7.0 };
+    painter.circle_filled(pos2(knob, cy), 5.0, Color32::WHITE);
+    (resp, br.left())
+}
+
+/// Sort buttons on the left, group and preview switches on the right.
+fn draw_sort_bar(ui: &mut egui::Ui, r: Rect, cfg: &Config, p: &Palette) -> Option<BarClick> {
     let mut x = r.left() + 18.0;
     let cy = r.center().y;
     let mut out = None;
@@ -1192,22 +1359,17 @@ fn draw_sort_bar(ui: &mut egui::Ui, r: Rect, cfg: &Config, p: &Palette) -> Optio
             painter.add(Shape::convex_polygon(vec![pos2(ax - 3.5, cy - a * 0.6), pos2(ax + 3.5, cy - a * 0.6), pos2(ax, cy - b * 0.6)], p.text2, Stroke::NONE));
         }
         if resp.clicked() {
-            out = Some(Some(key));
+            out = Some(BarClick::Sort(key));
         }
         x += w + 4.0;
     }
-    // group toggle on the right
-    let label = tr("Gruppi");
-    let g = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.5), if cfg.group { p.text } else { p.text3 });
-    let sw = Rect::from_min_size(pos2(r.right() - 18.0 - 26.0, cy - 7.0), vec2(26.0, 14.0));
-    let br = Rect::from_min_max(pos2(sw.left() - g.size().x - 8.0, cy - 10.0), pos2(sw.right(), cy + 10.0));
-    let resp = ui.interact(br, ui.scope_id().with("group"), Sense::click());
-    painter.galley(pos2(br.left(), cy - g.size().y / 2.0), g, p.text);
-    painter.rect_filled(sw, CornerRadius::same(7), if cfg.group { p.accent } else { p.chip_hover });
-    let knob = if cfg.group { sw.right() - 7.0 } else { sw.left() + 7.0 };
-    painter.circle_filled(pos2(knob, cy), 5.0, Color32::WHITE);
+    let (resp, left) = toggle(ui, &painter, r.right() - 18.0, cy, tr("Anteprima"), cfg.preview, "preview", p);
     if resp.clicked() {
-        out = Some(None);
+        out = Some(BarClick::Preview);
+    }
+    let (resp, _) = toggle(ui, &painter, left - 18.0, cy, tr("Gruppi"), cfg.group, "group", p);
+    if resp.clicked() {
+        out = Some(BarClick::Group);
     }
     out
 }
@@ -1324,12 +1486,23 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, st: &Status, p: &Palette, toast: Opti
             (&["Ctrl", "Invio"], "Cartella"),
             (&["Ctrl", "C"], "Copia percorso"),
             (&["F2"], "Rinomina"),
+            (&["Spazio"], "Anteprima"),
             (&["Tab"], "Filtro"),
             (&["Esc"], "Chiudi"),
         ];
+        // Leave room for the status text on the right.
+        let limit = r.right() - 300.0;
         for (keys, label) in hints {
+            let label_w = painter.layout_no_wrap(tr(label).to_string(), FontId::proportional(11.5), p.text3).size().x;
+            if x + label_w + 30.0 * keys.len() as f32 > limit {
+                break;
+            }
             for k in *keys {
-                let k = if crate::i18n::is_english() && *k == "Invio" { "Enter" } else { *k };
+                let k = match (*k, crate::i18n::is_english()) {
+                    ("Invio", true) => "Enter",
+                    ("Spazio", true) => "Space",
+                    (k, _) => k,
+                };
                 let g = painter.layout_no_wrap(k.to_string(), FontId::proportional(10.5), p.text2);
                 let kr = Rect::from_min_size(pos2(x, cy - 9.0), vec2(g.size().x.max(10.0) + 10.0, 18.0));
                 painter.rect_filled(kr, CornerRadius::same(5), p.chip_hover);
@@ -1469,6 +1642,15 @@ fn human_size(b: u64) -> String {
         if crate::i18n::is_english() { s } else { s.replace('.', ",") }
     } else {
         format!("{v:.0} {}", U[u])
+    }
+}
+
+fn human_date_time(ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    match Local.timestamp_millis_opt(ms).single() {
+        Some(t) if crate::i18n::is_english() => t.format("%Y-%m-%d %H:%M").to_string(),
+        Some(t) => t.format("%d/%m/%Y %H:%M").to_string(),
+        None => String::new(),
     }
 }
 

@@ -142,6 +142,8 @@ const EN: &[(&str, &str)] = &[
     ("Creato da Kushniriuk D.", "Created by Kushniriuk D."),
     ("Gratuito e open source, licenza MIT. Nessuna telemetria: tutto resta sul tuo PC.", "Free and open source, MIT license. No telemetry: everything stays on your PC."),
     ("Percorso copiato", "Path copied"),
+    ("Creato", "Created"),
+    ("Spazio o Esc per chiudere", "Space or Esc to close"),
     ("Spostato nel cestino", "Moved to Recycle Bin"),
     ("Riavvia come amministratore", "Restart as administrator"),
     ("Esci", "Quit"),
