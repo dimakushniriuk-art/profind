@@ -710,7 +710,11 @@ impl App {
             ui.painter().text(
                 pos2(bar.left() + 12.0, bar.center().y),
                 Align2::LEFT_CENTER,
-                tr("Vuoi che Scovo parta all'avvio di Windows?"),
+                if platform::exe_on_removable() {
+                    tr("Scovo è su una chiavetta: vuoi che parta all'avvio di Windows quando è inserita?")
+                } else {
+                    tr("Vuoi che Scovo parta all'avvio di Windows?")
+                },
                 FontId::proportional(13.0),
                 p.text,
             );
