@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
-PackageIdentifier: KushniriukD.ProFind
+PackageIdentifier: KushniriukD.Scovo
 PackageVersion: 0.2.0
 DefaultLocale: it-IT
 ManifestType: version

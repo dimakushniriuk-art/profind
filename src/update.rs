@@ -4,7 +4,7 @@
 
 use sha2::{Digest, Sha256};
 
-const API: &str = "https://api.github.com/repos/dimakushniriuk-art/profind/releases/latest";
+const API: &str = "https://api.github.com/repos/dimakushniriuk-art/scovo/releases/latest";
 
 #[derive(Clone, Debug)]
 pub struct Update {
@@ -16,9 +16,9 @@ pub struct Update {
 
 fn asset_name() -> &'static str {
     if cfg!(target_arch = "aarch64") {
-        "ProFind-arm64.exe"
+        "Scovo-arm64.exe"
     } else {
-        "ProFind-x64.exe"
+        "Scovo-x64.exe"
     }
 }
 
@@ -104,7 +104,7 @@ pub fn http_get(url: &str) -> Option<Vec<u8>> {
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
     unsafe {
         let session = WinHttpOpen(
-            &HSTRING::from(format!("ProFind/{}", env!("CARGO_PKG_VERSION"))),
+            &HSTRING::from(format!("Scovo/{}", env!("CARGO_PKG_VERSION"))),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
