@@ -259,7 +259,12 @@ fn category_named(v: &str) -> Option<u8> {
     Some(match v.to_lowercase().as_str() {
         "folder" | "cartella" | "cartelle" | "dir" => cat::FOLDER,
         "pdf" => cat::PDF,
-        "doc" | "docs" | "documento" | "documenti" | "document" => cat::DOCUMENT,
+        "doc" | "docx" | "word" => cat::WORD,
+        "testo" | "text" | "txt" | "documento" | "documenti" | "document" | "docs" => cat::DOCUMENT,
+        "xls" | "excel" | "foglio" | "fogli" | "sheet" => cat::SHEET,
+        "dat" => cat::DAT,
+        "csv" => cat::CSV,
+        "mdb" | "access" | "database" => cat::MDB,
         "image" | "immagine" | "immagini" | "foto" | "img" | "picture" => cat::IMAGE,
         "video" | "film" => cat::VIDEO,
         "audio" | "musica" | "music" => cat::AUDIO,

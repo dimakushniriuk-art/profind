@@ -57,10 +57,10 @@ fn main() -> eframe::Result {
         .with_title(app::TITLE)
         .with_app_id("scovo")
         .with_inner_size([app::WIDTH, app::HEIGHT])
-        .with_min_inner_size([640.0, 400.0])
+        .with_min_inner_size([300.0, 500.0])
         .with_decorations(false)
         .with_transparent(true)
-        .with_resizable(true)
+        .with_resizable(false)
         .with_always_on_top()
         .with_taskbar(false)
         .with_icon(egui::IconData { rgba, width, height });
