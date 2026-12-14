@@ -1,4 +1,4 @@
-//! The ProFind window, drawn with egui on a translucent system backdrop.
+//! The Scovo window, drawn with egui on a translucent system backdrop.
 
 use crate::category as cat;
 use crate::config::{Config, Group, Language, Location, Sort, SortKey, ThemeChoice};
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const TITLE: &str = "ProFind";
+pub const TITLE: &str = "Scovo";
 pub const WIDTH: f32 = 880.0;
 pub const HEIGHT: f32 = 560.0;
 
@@ -159,11 +159,11 @@ impl App {
 
         // Development aid: start with a query (used for screenshots).
         #[cfg(debug_assertions)]
-        let query = std::env::var("PROFIND_QUERY").unwrap_or_default();
+        let query = std::env::var("SCOVO_QUERY").unwrap_or_default();
         #[cfg(not(debug_assertions))]
         let query = String::new();
         #[cfg(debug_assertions)]
-        let view = if std::env::var("PROFIND_SETTINGS").is_ok() { View::Settings } else { View::Search };
+        let view = if std::env::var("SCOVO_SETTINGS").is_ok() { View::Settings } else { View::Search };
         #[cfg(not(debug_assertions))]
         let view = View::Search;
 
@@ -694,7 +694,7 @@ impl App {
             ui.painter().text(
                 pos2(bar.left() + 12.0, bar.center().y),
                 Align2::LEFT_CENTER,
-                tr("Vuoi che ProFind parta all'avvio di Windows?"),
+                tr("Vuoi che Scovo parta all'avvio di Windows?"),
                 FontId::proportional(13.0),
                 p.text,
             );
@@ -714,7 +714,7 @@ impl App {
             let bar = Rect::from_min_size(pos2(full.left() + 16.0, top), vec2(full.width() - 32.0, 34.0));
             ui.painter().rect_filled(bar, CornerRadius::same(9), p.accent_soft);
             let state = self.update_state.lock().clone();
-            let text = state.unwrap_or_else(|| format!("ProFind {} {}", u.version, tr("è disponibile")));
+            let text = state.unwrap_or_else(|| format!("Scovo {} {}", u.version, tr("è disponibile")));
             ui.painter().text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), p.text);
             let mut child = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 4.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
             if child.button(tr("Più tardi")).clicked() {
@@ -1118,7 +1118,7 @@ impl App {
             // ----- shortcut -----
             section(ui, tr("Scorciatoia"), p);
             ui.horizontal(|ui| {
-                ui.label(tr("Richiama ProFind con"));
+                ui.label(tr("Richiama Scovo con"));
                 for (v, label) in [("double-ctrl", "Doppio Ctrl"), ("double-shift", "Doppio Shift"), ("double-alt", "Doppio Alt")] {
                     if ui.selectable_label(cfg.hotkey == v, tr(label)).clicked() {
                         cfg.hotkey = v.into();
@@ -1146,7 +1146,7 @@ impl App {
             // ----- startup -----
             section(ui, tr("Avvio"), p);
             let mut auto = cfg.autostart.unwrap_or(false);
-            if ui.checkbox(&mut auto, tr("Avvia ProFind con Windows")).changed() {
+            if ui.checkbox(&mut auto, tr("Avvia Scovo con Windows")).changed() {
                 platform::set_autostart(auto);
                 cfg.autostart = Some(auto);
             }
@@ -1161,10 +1161,10 @@ impl App {
             }
             // ----- about -----
             section(ui, tr("Informazioni"), p);
-            ui.label(RichText::new(format!("ProFind {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
+            ui.label(RichText::new(format!("Scovo {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
             ui.label(RichText::new(tr("Creato da Kushniriuk D.")).color(p.text2));
             ui.label(RichText::new(tr("Gratuito e open source, licenza MIT. Nessuna telemetria: tutto resta sul tuo PC.")).color(p.text3));
-            ui.hyperlink_to("github.com/dimakushniriuk-art/profind", REPO_URL);
+            ui.hyperlink_to("github.com/dimakushniriuk-art/scovo", REPO_URL);
             ui.checkbox(&mut cfg.check_updates, tr("Controlla se ci sono nuove versioni (l'installazione chiede sempre conferma)"));
             ui.horizontal(|ui| {
                 if ui.button(tr("Segnala un problema")).clicked() {
@@ -1216,7 +1216,7 @@ impl App {
     }
 }
 
-pub const REPO_URL: &str = "https://github.com/dimakushniriuk-art/profind";
+pub const REPO_URL: &str = "https://github.com/dimakushniriuk-art/scovo";
 
 /// Pre-filled GitHub issue (opened in the browser; nothing is sent by the
 /// app). The log is not included: the user can attach it if they want.

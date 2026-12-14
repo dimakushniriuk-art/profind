@@ -1,5 +1,5 @@
-//! User settings, saved as `ProFind.toml` next to the executable (portable)
-//! or, if that folder is read-only, in %APPDATA%\ProFind.
+//! User settings, saved as `Scovo.toml` next to the executable (portable)
+//! or, if that folder is read-only, in %APPDATA%\Scovo.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -170,7 +170,7 @@ impl Default for Config {
 
 impl Config {
     pub fn path() -> PathBuf {
-        let name = "ProFind.toml";
+        let name = "Scovo.toml";
         if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
             let candidate = dir.join(name);
             if candidate.exists() || is_writable(&dir) {
@@ -178,7 +178,7 @@ impl Config {
             }
         }
         let base = std::env::var("APPDATA").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| ".".into());
-        PathBuf::from(base).join("ProFind").join(name)
+        PathBuf::from(base).join("Scovo").join(name)
     }
 
     pub fn load() -> Self {
@@ -228,7 +228,7 @@ impl Config {
 
     /// Where the content index lives (next to the settings).
     pub fn data_dir() -> PathBuf {
-        Self::path().with_file_name("ProFind-data")
+        Self::path().with_file_name("Scovo-data")
     }
 
     /// Folders to read for content search.
@@ -273,7 +273,7 @@ impl Config {
 }
 
 fn is_writable(dir: &std::path::Path) -> bool {
-    let probe = dir.join(".profind-write-test");
+    let probe = dir.join(".scovo-write-test");
     let ok = std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(probe);
     ok

@@ -45,7 +45,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/profind.exe dist/ProFind-${{ matrix.arch }}.exe
+          Copy-Item target/${{ matrix.target }}/release/scovo.exe dist/Scovo-${{ matrix.arch }}.exe
       # Firma con Azure Trusted Signing: si attiva da sola quando i segreti
       # AZURE_* sono configurati nel repository. Senza, l'exe resta non firmato.
       - name: Sign (Azure Trusted Signing)
@@ -68,12 +68,12 @@ jobs:
       - name: SHA-256
         shell: pwsh
         run: |
-          $f = "dist/ProFind-${{ matrix.arch }}.exe"
+          $f = "dist/Scovo-${{ matrix.arch }}.exe"
           (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() | Out-File -NoNewline -Encoding ascii "$f.sha256"
           Get-Content "$f.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: ProFind-${{ matrix.arch }}
+          name: Scovo-${{ matrix.arch }}
           path: dist/*
 
   release:

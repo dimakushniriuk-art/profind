@@ -53,7 +53,7 @@ fn main() -> eframe::Result {
 
     let viewport = egui::ViewportBuilder::default()
         .with_title(app::TITLE)
-        .with_app_id("profind")
+        .with_app_id("scovo")
         .with_inner_size([app::WIDTH, app::HEIGHT])
         .with_min_inner_size([640.0, 400.0])
         .with_decorations(false)

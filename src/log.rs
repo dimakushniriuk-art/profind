@@ -1,4 +1,4 @@
-//! Local error log: `ProFind.log` next to the settings. Nothing is sent
+//! Local error log: `Scovo.log` next to the settings. Nothing is sent
 //! anywhere; the "Report a problem" button only opens a pre-filled GitHub
 //! issue in the browser, and the user decides what to paste.
 
@@ -7,7 +7,7 @@ use std::io::Write;
 const MAX_BYTES: u64 = 512 * 1024;
 
 pub fn path() -> std::path::PathBuf {
-    crate::config::Config::path().with_file_name("ProFind.log")
+    crate::config::Config::path().with_file_name("Scovo.log")
 }
 
 pub fn error(msg: &str) {

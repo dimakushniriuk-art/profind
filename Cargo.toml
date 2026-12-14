@@ -1,10 +1,10 @@
 [package]
-name = "profind"
+name = "scovo"
 version = "0.2.0"
 description = "Ricerca istantanea di file per Windows, con interfaccia in vetro"
 authors = ["Kushniriuk D."]
 license = "MIT"
-repository = "https://github.com/dimakushniriuk-art/profind"
+repository = "https://github.com/dimakushniriuk-art/scovo"
 edition = "2021"
 rust-version = "1.85"
 build = "build.rs"

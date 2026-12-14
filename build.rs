@@ -7,8 +7,8 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("icons/icon.ico");
         res.set_manifest_file("app.manifest");
-        res.set("ProductName", "ProFind");
-        res.set("FileDescription", "ProFind");
+        res.set("ProductName", "Scovo");
+        res.set("FileDescription", "Scovo");
         res.set("CompanyName", "Kushniriuk D.");
         res.set("LegalCopyright", "© 2026 Kushniriuk D. · MIT");
         res.set("Comments", "Creato da Kushniriuk D.");
