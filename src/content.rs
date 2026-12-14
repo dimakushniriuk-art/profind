@@ -302,7 +302,7 @@ mod tests {
         let names = RwLock::new(ix);
 
         let c = Content::open(base.join("idx")).unwrap();
-        let limits = Limits { roots: vec![files.to_string_lossy().into_owned()], max_file_bytes: 1 << 20, max_total_bytes: 1 << 30 };
+        let limits = Limits { roots: vec![files.to_string_lossy().into_owned()], max_file_bytes: 1 << 20, max_total_bytes: 1 << 30, ocr: false };
         c.refresh(&names, &limits);
         c.reader.reload().unwrap();
         assert_eq!(c.doc_count(), 2);
