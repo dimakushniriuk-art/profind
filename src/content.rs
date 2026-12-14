@@ -16,7 +16,7 @@ use tantivy::snippet::SnippetGenerator;
 use tantivy::tokenizer::{AsciiFoldingFilter, LowerCaser, RemoveLongFilter, SimpleTokenizer, TextAnalyzer};
 use tantivy::{doc, Index, IndexReader, ReloadPolicy, TantivyDocument, Term};
 
-const TOKENIZER: &str = "profind";
+const TOKENIZER: &str = "scovo";
 
 pub struct Hit {
     pub path: String,

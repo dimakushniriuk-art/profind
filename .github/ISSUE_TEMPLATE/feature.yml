@@ -1,5 +1,5 @@
 name: Proponi una funzione
-description: Un'idea per migliorare ProFind
+description: Un'idea per migliorare Scovo
 labels: [enhancement]
 body:
   - type: textarea

@@ -305,6 +305,6 @@ fn wide(s: &str) -> Vec<u16> {
 
 mod log {
     pub fn warn(msg: &str) {
-        eprintln!("[profind] {msg}");
+        eprintln!("[scovo] {msg}");
     }
 }

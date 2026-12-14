@@ -50,7 +50,7 @@ impl OsUi {
 
 fn build_tray(shared: Arc<Shared>, engine: Arc<Engine>) -> Option<TrayIcon> {
     use crate::i18n::tr;
-    let show = MenuItem::new(tr("Apri ProFind"), true, None);
+    let show = MenuItem::new(tr("Apri Scovo"), true, None);
     let rescan = MenuItem::new(tr("Ricostruisci indice ora"), true, None);
     let admin = MenuItem::new(tr("Riavvia come amministratore"), !crate::platform::is_admin(), None);
     let quit = MenuItem::new(tr("Esci"), true, None);
@@ -86,10 +86,10 @@ fn build_tray(shared: Arc<Shared>, engine: Arc<Engine>) -> Option<TrayIcon> {
     let icon = tray_icon::Icon::from_rgba(rgba, w, h).ok()?;
     TrayIconBuilder::new()
         .with_icon(icon)
-        .with_tooltip("ProFind")
+        .with_tooltip("Scovo")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()
-        .map_err(|e| eprintln!("[profind] tray: {e}"))
+        .map_err(|e| eprintln!("[scovo] tray: {e}"))
         .ok()
 }

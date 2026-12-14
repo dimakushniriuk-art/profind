@@ -1,16 +1,18 @@
-# ProFind
+# Scovo
+
+Il nome viene da "scovare": trovare ciò che è nascosto.
 
 Ricerca istantanea di file e contenuti per Windows, con interfaccia in vetro. Scritto interamente in Rust. Gratuito e open source (licenza MIT).
 
 Creato da **Kushniriuk D.**
 
-![ProFind](docs/screenshot.png)
+![Scovo](docs/screenshot.png)
 
 ## Scaricare
 
-Dalla pagina [Releases](https://github.com/dimakushniriuk-art/profind/releases) scarica `ProFind-x64.exe` (PC normali) o `ProFind-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
+Dalla pagina [Releases](https://github.com/dimakushniriuk-art/scovo/releases) scarica `Scovo-x64.exe` (PC normali) o `Scovo-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
 
-ProFind chiede sempre i permessi di amministratore (UAC) all'avvio: servono per leggere l'indice NTFS e trovare milioni di file in pochi millisecondi.
+Scovo chiede sempre i permessi di amministratore (UAC) all'avvio: servono per leggere l'indice NTFS e trovare milioni di file in pochi millisecondi.
 
 ## Uso
 
@@ -37,22 +39,22 @@ ProFind chiede sempre i permessi di amministratore (UAC) all'avvio: servono per 
 | `path:progetti\clienti` | nel percorso |
 | `folder:` / `file:` | solo cartelle / solo file |
 
-Se non trova nulla, ProFind prova da solo a correggere gli errori di battitura.
+Se non trova nulla, Scovo prova da solo a correggere gli errori di battitura.
 
 ## Indice
 
 - **Nomi**: legge direttamente la tabella NTFS (MFT) di ogni disco e segue le modifiche in tempo reale tramite il journal USN. Dischi non NTFS, esterni e di rete vengono scansionati periodicamente.
 - **Contenuto**: testo e codice, PDF, Word/Excel/PowerPoint, OpenDocument. Cartelle, dimensione massima per file e spazio massimo dell'indice si scelgono nelle impostazioni.
-- Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\ProFind`.
+- Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\Scovo`.
 
 ## Privacy
 
-ProFind non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:
+Scovo non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:
 
 - il controllo degli aggiornamenti su GitHub Releases, al massimo una volta al giorno, disattivabile nelle impostazioni; l'aggiornamento si installa solo se lo confermi, e solo dopo la verifica SHA-256;
 - "Segnala un problema", che apre una segnalazione precompilata su GitHub nel tuo browser; non parte nulla senza di te.
 
-Gli errori vengono scritti solo nel file locale `ProFind.log`.
+Gli errori vengono scritti solo nel file locale `Scovo.log`.
 
 ## Requisiti
 
@@ -60,15 +62,15 @@ Windows 10 22H2 o Windows 11, x64 o ARM64. Schermi ad alta risoluzione e più mo
 
 ## Limiti noti
 
-- Poiché ProFind gira come amministratore, Windows non permette di trascinare i file dai risultati verso Esplora file (che non è amministratore). Usa **Ctrl+C** sul percorso o "Mostra nella cartella".
+- Poiché Scovo gira come amministratore, Windows non permette di trascinare i file dai risultati verso Esplora file (che non è amministratore). Usa **Ctrl+C** sul percorso o "Mostra nella cartella".
 - Gli exe non sono ancora firmati digitalmente: al primo avvio SmartScreen può mostrare un avviso.
 
 ## Sviluppo
 
 ```
 cargo test
-cargo build --release          # su Windows: target/release/profind.exe
-PROFIND_ROOT=~/cartella cargo run   # su Linux, solo per lo sviluppo dell'interfaccia
+cargo build --release          # su Windows: target/release/scovo.exe
+SCOVO_ROOT=~/cartella cargo run   # su Linux, solo per lo sviluppo dell'interfaccia
 ```
 
 Rilascio: crea un tag `vX.Y.Z`; la build pubblica una release in bozza con gli exe x64 e ARM64 e i loro hash. I modelli per winget sono in [packaging/winget](packaging/winget).

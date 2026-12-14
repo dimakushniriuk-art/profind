@@ -534,11 +534,11 @@ fn spawn_monitor(engine: Arc<Engine>, gen: u64, slot: u8, mut vol: crate::mft::V
     });
 }
 
-/// Development build on Linux/macOS: walk $PROFIND_ROOT (or $HOME) plus any
+/// Development build on Linux/macOS: walk $SCOVO_ROOT (or $HOME) plus any
 /// configured folders.
 #[cfg(not(windows))]
 fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
-    let home = std::env::var("PROFIND_ROOT").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| "/".into());
+    let home = std::env::var("SCOVO_ROOT").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| "/".into());
     let mut cfg = cfg.clone();
     cfg.locations.insert(0, crate::config::Location { path: home, enabled: true });
     let roots = plan_roots(&cfg, &[]);

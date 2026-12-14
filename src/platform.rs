@@ -89,7 +89,7 @@ mod imp {
         std::thread::spawn(|| unsafe {
             let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0);
             if h.is_null() {
-                eprintln!("[profind] keyboard hook failed");
+                eprintln!("[scovo] keyboard hook failed");
                 return;
             }
             // A low-level hook needs a message loop on its thread.
@@ -265,7 +265,7 @@ mod imp {
         unsafe { ShellExecuteExW(&mut info) != 0 }
     }
 
-    /// Starts ProFind at logon with full rights, through the Task Scheduler
+    /// Starts Scovo at logon with full rights, through the Task Scheduler
     /// (the Run registry key cannot start apps that need elevation).
     pub fn set_autostart(enable: bool) -> bool {
         use std::os::windows::process::CommandExt;
@@ -273,10 +273,10 @@ mod imp {
         let mut cmd = std::process::Command::new("schtasks.exe");
         if enable {
             let Ok(exe) = std::env::current_exe() else { return false };
-            cmd.args(["/Create", "/F", "/TN", "ProFind", "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR"])
+            cmd.args(["/Create", "/F", "/TN", "Scovo", "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR"])
                 .arg(format!("\"{}\" --background", exe.display()));
         } else {
-            cmd.args(["/Delete", "/F", "/TN", "ProFind"]);
+            cmd.args(["/Delete", "/F", "/TN", "Scovo"]);
         }
         cmd.creation_flags(CREATE_NO_WINDOW).status().map(|s| s.success()).unwrap_or(false)
     }
@@ -296,7 +296,7 @@ mod imp {
     pub fn single_instance() -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
         use windows_sys::Win32::System::Threading::CreateMutexW;
-        let name = wide("Local\\ProFind.SingleInstance");
+        let name = wide("Local\\Scovo.SingleInstance");
         let elevated = std::env::args().any(|a| a == "--elevated");
         for _ in 0..50 {
             unsafe {
