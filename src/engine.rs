@@ -43,11 +43,13 @@ pub struct Item {
     pub size: Option<u64>,
     /// Last modified, milliseconds since the Unix epoch.
     pub modified: Option<i64>,
+    /// For content matches: text around the match and highlighted ranges.
+    pub snippet: Option<(String, Vec<std::ops::Range<usize>>)>,
 }
 
 pub struct Results {
     pub total: usize,
-    pub group_counts: [usize; 3],
+    pub group_counts: [usize; 4],
     pub items: Vec<Item>,
     pub took_ms: f64,
     pub fuzzy: bool,
@@ -56,6 +58,7 @@ pub struct Results {
 
 pub struct Engine {
     pub index: RwLock<Index>,
+    pub content: Option<Arc<crate::content::Content>>,
     config: RwLock<Config>,
     status: Mutex<Status>,
     generation: AtomicU64,
@@ -63,8 +66,12 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(config: Config) -> Arc<Self> {
+        let content = crate::content::Content::open(Config::data_dir().join("content"))
+            .map_err(|e| crate::log::error(&format!("content index unavailable: {e}")))
+            .ok();
         let e = Arc::new(Engine {
             index: RwLock::new(Index::new()),
+            content,
             config: RwLock::new(config),
             status: Mutex::new(Status { indexing: true, ..Default::default() }),
             generation: AtomicU64::new(0),
@@ -89,10 +96,27 @@ impl Engine {
     pub fn set_config(self: &Arc<Self>, cfg: Config, notify: impl Fn() + Send + 'static) -> std::io::Result<()> {
         let old = std::mem::replace(&mut *self.config.write(), cfg.clone());
         let reindex = old.all_drives != cfg.all_drives || old.locations != cfg.locations || old.exclude != cfg.exclude;
+        let recontent = old.content != cfg.content
+            || old.content_roots != cfg.content_roots
+            || old.content_max_file_mb != cfg.content_max_file_mb
+            || old.content_max_total_mb != cfg.content_max_total_mb;
+        let saved = cfg.save();
         if reindex {
             self.rebuild(move |_| notify());
+        } else if recontent {
+            if let Some(c) = &self.content {
+                c.stop();
+            }
+            let me = self.clone();
+            std::thread::spawn(move || {
+                // Wait for a running pass to notice the stop request.
+                while me.content.as_ref().is_some_and(|c| c.is_busy()) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                me.refresh_content();
+            });
         }
-        cfg.save()
+        saved
     }
 
     /// Changes settings that do not affect the index (window size, sort…).
@@ -126,10 +150,17 @@ impl Engine {
                     group: Group::of(e.is_dir(), e.cat),
                     size: (!e.is_dir() && m.mtime != 0).then_some(m.size),
                     modified: (m.mtime != 0).then_some(m.mtime),
+                    snippet: None,
                 }
             })
             .collect();
         drop(ix);
+        let mut group_counts = [hits.group_counts[0], hits.group_counts[1], hits.group_counts[2], 0];
+        if cfg.content && !q.words.is_empty() {
+            let found = self.content_items(&q, &items, cats);
+            group_counts[3] = found.len();
+            items.extend(found);
+        }
         // Fill in size/date for the first rows if the background pass has
         // not reached them yet.
         items.par_iter_mut().take(120).filter(|it| it.modified.is_none()).for_each(|it| {
@@ -141,13 +172,62 @@ impl Engine {
             }
         });
         Results {
-            total: hits.total,
-            group_counts: hits.group_counts,
+            total: hits.total + group_counts[3],
+            group_counts,
             items,
             took_ms: t0.elapsed().as_secs_f64() * 1000.0,
             fuzzy: hits.fuzzy,
             errors: q.errors,
         }
+    }
+
+    /// Content matches not already listed among the name matches.
+    fn content_items(&self, q: &Query, shown: &[Item], cats: &[u8]) -> Vec<Item> {
+        let Some(c) = &self.content else { return Vec::new() };
+        let seen: std::collections::HashSet<&str> = shown.iter().map(|i| i.path.as_str()).collect();
+        c.search(&q.words, 60)
+            .into_iter()
+            .filter(|h| !seen.contains(h.path.as_str()))
+            .filter_map(|h| {
+                let p = std::path::Path::new(&h.path);
+                let name = p.file_name()?.to_string_lossy().into_owned();
+                let c = crate::category::of_name(&name);
+                if !cats.is_empty() && !cats.contains(&c) {
+                    return None;
+                }
+                let meta = std::fs::metadata(p).ok()?; // skip files deleted since indexing
+                Some(Item {
+                    dir: p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+                    name,
+                    is_dir: false,
+                    cat: c,
+                    group: Group::Content,
+                    size: Some(meta.len()),
+                    modified: Some(crate::index::mtime_ms(&meta)).filter(|t| *t != 0),
+                    snippet: Some((h.snippet.replace(['\n', '\r', '\t'], " "), h.highlights)),
+                    path: h.path,
+                })
+            })
+            .take(40)
+            .collect()
+    }
+
+    /// Reads new and changed files into the content index, in the background.
+    pub fn refresh_content(self: &Arc<Self>) {
+        let cfg = self.config();
+        let Some(c) = self.content.clone() else { return };
+        if !cfg.content || c.is_busy() {
+            return;
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let limits = crate::content::Limits {
+                roots: cfg.content_roots(),
+                max_file_bytes: cfg.content_max_file_mb as u64 * 1024 * 1024,
+                max_total_bytes: cfg.content_max_total_mb as u64 * 1024 * 1024,
+            };
+            c.refresh(&me.index, &limits);
+        });
     }
 
     /// (Re)builds the whole index in the background. `notify` is called
@@ -173,6 +253,9 @@ impl Engine {
             start_monitors(&me, gen, monitors);
             if !me.status.lock().meta_ready {
                 load_metadata(&me, gen);
+            }
+            if me.generation() == gen {
+                me.refresh_content();
             }
         });
     }
@@ -233,13 +316,15 @@ fn spawn_rescan_timer(engine: Arc<Engine>) {
             std::thread::sleep(Duration::from_secs(30));
             let minutes = engine.config.read().rescan_minutes;
             let st = engine.status.lock().clone();
-            if minutes == 0 || st.indexing || st.live {
-                last = Instant::now();
+            if minutes == 0 || st.indexing || last.elapsed() < Duration::from_secs(minutes as u64 * 60) {
                 continue;
             }
-            if last.elapsed() >= Duration::from_secs(minutes as u64 * 60) {
-                last = Instant::now();
-                engine.rebuild(|_| {});
+            last = Instant::now();
+            if st.live {
+                // Names are already current; just pick up changed contents.
+                engine.refresh_content();
+            } else {
+                engine.rebuild(|_| {}); // refreshes contents when done
             }
         }
     });

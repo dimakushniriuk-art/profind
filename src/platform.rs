@@ -374,6 +374,34 @@ mod imp {
 
 pub use imp::*;
 
+/// "Windows 10.0.26100 x64"-style text for problem reports.
+pub fn os_version() -> String {
+    let arch = if cfg!(target_arch = "aarch64") { "ARM64" } else { "x64" };
+    #[cfg(windows)]
+    {
+        // RtlGetVersion is not affected by compatibility shims, unlike GetVersionEx.
+        #[repr(C)]
+        struct OsVersionInfoW {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform: u32,
+            csd: [u16; 128],
+        }
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+        }
+        let mut v = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, csd: [0; 128] };
+        unsafe { RtlGetVersion(&mut v) };
+        let name = if v.build >= 22000 { "Windows 11" } else { "Windows 10" };
+        format!("{name} ({}.{}.{}) {arch}", v.major, v.minor, v.build)
+    }
+    #[cfg(not(windows))]
+    format!("{} {arch}", std::env::consts::OS)
+}
+
 pub fn on_double_ctrl(cb: impl Fn() + Send + Sync + 'static) {
     let _ = ON_DOUBLE_CTRL.set(Box::new(cb));
     start_double_ctrl();

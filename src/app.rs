@@ -110,6 +110,7 @@ pub struct App {
     // settings page drafts
     new_location: String,
     new_exclude: String,
+    new_content_root: String,
     custom_hotkey: String,
     hotkey_error: bool,
     previewer: crate::preview::Previewer,
@@ -119,6 +120,7 @@ pub struct App {
     /// True after arrow-key navigation: Space then opens Quick Look
     /// instead of typing a space.
     list_mode: bool,
+    content_commits: usize,
     #[cfg(windows)]
     os: crate::os_ui::OsUi,
 }
@@ -183,12 +185,14 @@ impl App {
             applied_theme: None,
             new_location: String::new(),
             new_exclude: String::new(),
+            new_content_root: String::new(),
             custom_hotkey,
             hotkey_error: false,
             previewer: crate::preview::Previewer::new(cc.egui_ctx.clone()),
             preview_tex: None,
             quicklook: false,
             list_mode: false,
+            content_commits: 0,
         }
     }
 
@@ -503,6 +507,19 @@ impl eframe::App for App {
             self.start_search();
         }
         self.indexing_seen = indexing;
+        // New file contents were indexed: refresh visible results.
+        if let Some(c) = self.engine.content.clone() {
+            let n = c.commits.load(Ordering::Relaxed);
+            if n != self.content_commits {
+                self.content_commits = n;
+                if !self.query.trim().is_empty() {
+                    self.start_search();
+                }
+            }
+            if c.is_busy() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
         if self.shared.just_shown.load(Ordering::Relaxed) && (!self.query.is_empty() || !self.cats.is_empty()) {
             self.start_search();
         }
@@ -568,7 +585,11 @@ impl eframe::App for App {
         ui.painter().hline(full.x_range().shrink(1.0), footer.top(), Stroke::new(1.0, p.line));
         let now = ctx.input(|i| i.time);
         let toast = self.toast.as_ref().filter(|(_, until)| *until > now).map(|(m, _)| m.clone());
-        if draw_footer(ui, footer, &status, &p, toast.as_deref()) && platform::relaunch_as_admin() {
+        let content = self.engine.content.as_ref().filter(|c| c.is_busy()).map(|c| (c.done.load(Ordering::Relaxed), c.todo.load(Ordering::Relaxed)));
+        if content.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if draw_footer(ui, footer, &status, &p, toast.as_deref(), content) && platform::relaunch_as_admin() {
             std::process::exit(0);
         }
         if toast.is_some() {
@@ -691,7 +712,7 @@ impl App {
                 }
                 let mut last_group: Option<Group> = None;
                 for (i, it) in res.items.iter().enumerate() {
-                    if grouped && last_group != Some(it.group) {
+                    if (grouped || it.group == Group::Content) && last_group != Some(it.group) {
                         last_group = Some(it.group);
                         let count = res.group_counts[it.group as usize];
                         draw_group_header(ui, it.group, count, p);
@@ -904,6 +925,60 @@ impl App {
                 rebuild_now = true;
             }
 
+            // ----- file contents -----
+            section(ui, tr("Contenuto dei file"), p);
+            ui.checkbox(&mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument)"));
+            if cfg.content {
+                let roots = cfg.content_roots();
+                let mut remove = None;
+                for (i, r) in roots.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        ui.label(RichText::new(r).strong());
+                        if !cfg.content_roots.is_empty() && ui.small_button(tr("Rimuovi")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    cfg.content_roots.remove(i);
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.new_content_root).desired_width(ui.available_width() - 110.0).hint_text(tr("Cartella in cui leggere i file")));
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_content_root.trim().is_empty() {
+                        if cfg.content_roots.is_empty() {
+                            cfg.content_roots = cfg.content_roots();
+                        }
+                        cfg.content_roots.push(self.new_content_root.trim().to_string());
+                        self.new_content_root.clear();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(tr("Salta i file più grandi di"));
+                    ui.add(egui::DragValue::new(&mut cfg.content_max_file_mb).range(1..=1024).suffix(" MB"));
+                    ui.label(tr("· dimensione massima dell'indice"));
+                    ui.add(egui::DragValue::new(&mut cfg.content_max_total_mb).range(64..=65536).suffix(" MB"));
+                });
+                if let Some(c) = &self.engine.content {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        let docs = c.doc_count();
+                        let text = if c.is_busy() {
+                            format!("{} {} · {} {}/{}", thousands(docs), tr("documenti"), tr("lettura in corso"), thousands(c.done.load(Ordering::Relaxed) as u64), thousands(c.todo.load(Ordering::Relaxed) as u64))
+                        } else {
+                            format!("{} {}", thousands(docs), tr("documenti nell'indice"))
+                        };
+                        ui.label(RichText::new(text).color(p.text3));
+                        if ui.small_button(tr("Svuota")).clicked() {
+                            let _ = c.clear();
+                        }
+                    });
+                }
+            }
+
             // ----- sorting and groups -----
             section(ui, tr("Ordinamento e gruppi"), p);
             ui.horizontal(|ui| {
@@ -1022,7 +1097,23 @@ impl App {
             ui.label(RichText::new(format!("ProFind {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
             ui.label(RichText::new(tr("Creato da Kushniriuk D.")).color(p.text2));
             ui.label(RichText::new(tr("Gratuito e open source, licenza MIT. Nessuna telemetria: tutto resta sul tuo PC.")).color(p.text3));
-            ui.hyperlink_to("github.com/dimakushniriuk-art/profind", "https://github.com/dimakushniriuk-art/profind");
+            ui.hyperlink_to("github.com/dimakushniriuk-art/profind", REPO_URL);
+            ui.checkbox(&mut cfg.check_updates, tr("Controlla se ci sono nuove versioni (l'installazione chiede sempre conferma)"));
+            ui.horizontal(|ui| {
+                if ui.button(tr("Segnala un problema")).clicked() {
+                    self.shared.hold_focus();
+                    platform::open(&report_url());
+                }
+                if ui.button(tr("Apri il log degli errori")).clicked() {
+                    self.shared.hold_focus();
+                    if crate::log::path().exists() {
+                        platform::open(&crate::log::path().to_string_lossy());
+                    } else {
+                        let c = self.shared.ctx.clone();
+                        self.toast(&c, tr("Nessun errore registrato"));
+                    }
+                }
+            });
             ui.add_space(8.0);
             ui.label(RichText::new(format!("{} {}", tr("Impostazioni salvate in"), Config::path().display())).small().color(p.text3));
         });
@@ -1056,6 +1147,26 @@ impl App {
             self.engine.rebuild(move |_| ctx.request_repaint());
         }
     }
+}
+
+pub const REPO_URL: &str = "https://github.com/dimakushniriuk-art/profind";
+
+/// Pre-filled GitHub issue (opened in the browser; nothing is sent by the
+/// app). The log is not included: the user can attach it if they want.
+fn report_url() -> String {
+    let enc = |s: &str| -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    format!(
+        "{REPO_URL}/issues/new?template=bug.yml&version={}&windows={}",
+        enc(env!("CARGO_PKG_VERSION")),
+        enc(&platform::os_version())
+    )
 }
 
 const SYNTAX: &[(&str, &str, &str)] = &[
@@ -1431,8 +1542,28 @@ fn draw_row(
         painter.galley(pos2(text_left, r.top() + 7.0), name, p.text);
     }
 
-    let path = elide_start(&painter, &it.dir, FontId::proportional(11.5), text_w);
-    painter.text(pos2(text_left, r.top() + 27.0), Align2::LEFT_TOP, path, FontId::proportional(11.5), p.text3);
+    if let Some((snip, marks)) = &it.snippet {
+        // Content match: show the text around the match instead of the folder.
+        let mut job = LayoutJob::default();
+        let normal = TextFormat { font_id: FontId::proportional(11.5), color: p.text2, ..Default::default() };
+        let marked = TextFormat { font_id: FontId::new(11.5, theme::bold()), color: p.mark, ..Default::default() };
+        let mut at = 0;
+        for m in marks.iter().filter(|m| m.end <= snip.len() && snip.is_char_boundary(m.start) && snip.is_char_boundary(m.end)) {
+            if m.start >= at {
+                job.append(&snip[at..m.start], 0.0, normal.clone());
+                job.append(&snip[m.start..m.end], 0.0, marked.clone());
+                at = m.end;
+            }
+        }
+        job.append(&snip[at..], 0.0, normal);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+        let g = painter.layout_job(job);
+        painter.galley(pos2(text_left, r.top() + 27.0), g, p.text2);
+    } else {
+        let path = elide_start(&painter, &it.dir, FontId::proportional(11.5), text_w);
+        painter.text(pos2(text_left, r.top() + 27.0), Align2::LEFT_TOP, path, FontId::proportional(11.5), p.text3);
+    }
+    let resp = if it.snippet.is_some() { resp.on_hover_text(&it.path) } else { resp };
 
     let mut action = None;
     if resp.clicked() {
@@ -1474,7 +1605,7 @@ fn draw_row(
     action
 }
 
-fn draw_footer(ui: &mut egui::Ui, r: Rect, st: &Status, p: &Palette, toast: Option<&str>) -> bool {
+fn draw_footer(ui: &mut egui::Ui, r: Rect, st: &Status, p: &Palette, toast: Option<&str>, content: Option<(usize, usize)>) -> bool {
     let painter = ui.painter().clone();
     let mut x = r.left() + 16.0;
     let cy = r.center().y;
@@ -1520,6 +1651,10 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, st: &Status, p: &Palette, toast: Opti
     } else {
         let mode = if st.live { tr("in tempo reale") } else { tr("scansione cartelle") };
         let meta = if st.meta_ready { String::new() } else { format!(" · {}", tr("metadati in caricamento")) };
+        let meta = match content {
+            Some((done, todo)) if todo > 0 => format!("{meta} · {} {}/{}", tr("contenuti"), thousands(done as u64), thousands(todo as u64)),
+            _ => meta,
+        };
         (p.ok, format!("{} {} · {mode}{meta}", thousands(st.count as u64), tr("elementi")))
     };
     let mut right = r.right() - 22.0;

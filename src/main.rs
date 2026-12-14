@@ -6,7 +6,10 @@
 mod app;
 mod category;
 mod config;
+mod content;
+mod log;
 mod engine;
+mod extract;
 mod i18n;
 mod index;
 #[cfg(windows)]
@@ -34,6 +37,7 @@ pub fn icon_rgba() -> (Vec<u8>, u32, u32) {
 }
 
 fn main() -> eframe::Result {
+    log::install_panic_hook();
     if !platform::single_instance() {
         platform::activate_existing(app::TITLE);
         return Ok(());

@@ -31,6 +31,14 @@ pub struct Config {
     /// Last window position and size (physical pixels).
     pub window: Option<[i32; 4]>,
     pub preview: bool,
+    /// Search inside files (text, code, PDF, Office, OpenDocument).
+    pub content: bool,
+    /// Folders whose files are read for content search; empty = user folder.
+    pub content_roots: Vec<String>,
+    pub content_max_file_mb: u32,
+    pub content_max_total_mb: u32,
+    /// Look for new versions on GitHub Releases (install only on request).
+    pub check_updates: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -88,6 +96,8 @@ pub enum Group {
     Folders,
     Files,
     Images,
+    /// Matches found inside files (always shown last).
+    Content,
 }
 
 impl Group {
@@ -96,6 +106,7 @@ impl Group {
             Group::Folders => "Cartelle",
             Group::Files => "File",
             Group::Images => "Immagini",
+            Group::Content => "Nel contenuto",
         }
     }
 
@@ -145,6 +156,11 @@ impl Default for Config {
             autostart: None,
             window: None,
             preview: false,
+            content: true,
+            content_roots: Vec::new(),
+            content_max_file_mb: 25,
+            content_max_total_mb: 4096,
+            check_updates: true,
         }
     }
 }
@@ -181,7 +197,7 @@ impl Config {
 
     /// Makes sure every group appears exactly once in `group_order`.
     fn normalized(mut self) -> Self {
-        let mut seen = Vec::new();
+        let mut seen = vec![Group::Content];
         self.group_order.retain(|g| {
             let fresh = !seen.contains(g);
             seen.push(*g);
@@ -205,6 +221,19 @@ impl Config {
             }
         }
         self
+    }
+
+    /// Where the content index lives (next to the settings).
+    pub fn data_dir() -> PathBuf {
+        Self::path().with_file_name("ProFind-data")
+    }
+
+    /// Folders to read for content search.
+    pub fn content_roots(&self) -> Vec<String> {
+        if !self.content_roots.is_empty() {
+            return self.content_roots.clone();
+        }
+        std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(|h| vec![h]).unwrap_or_default()
     }
 
     /// Rank of a group in the configured order (0 when grouping is off).
