@@ -192,7 +192,7 @@ impl App {
             new_content_root: String::new(),
             custom_hotkey,
             hotkey_error: false,
-            previewer: crate::preview::Previewer::new(cc.egui_ctx.clone()),
+            previewer: { crate::icons::init(cc.egui_ctx.clone()); crate::preview::Previewer::new(cc.egui_ctx.clone()) },
             preview_tex: None,
             quicklook: false,
             list_mode: false,
@@ -869,7 +869,7 @@ impl App {
             painter.with_clip_rect(img_box.shrink(8.0)).galley(img_box.min + vec2(8.0, 8.0), g, p.text2);
         } else {
             let icon = Rect::from_center_size(img_box.center(), vec2(72.0, 72.0));
-            draw_icon(&painter, icon, c, if is_dir { "" } else { extension(&name) });
+            draw_icon(&painter, icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
         }
         let mut y = img_box.bottom() + 14.0;
         let mut job = LayoutJob::simple(name.clone(), FontId::new(14.5, theme::bold()), p.text, inner.width());
@@ -928,7 +928,7 @@ impl App {
             painter.with_clip_rect(body).galley(body.min, g, p.text);
         } else {
             let icon = Rect::from_center_size(body.center(), vec2(120.0, 120.0));
-            draw_icon(&painter, icon, c, if is_dir { "" } else { extension(&name) });
+            draw_icon(&painter, icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
         }
     }
 
@@ -1408,7 +1408,14 @@ fn paint_folder_glyph(painter: &egui::Painter, c: Pos2, s: f32, color: Color32) 
     painter.rect_filled(body, CornerRadius::same((2.0 * s) as u8), color);
 }
 
-fn draw_icon(painter: &egui::Painter, r: Rect, c: u8, ext: &str) {
+/// The file's real Windows icon; a coloured tile until it is loaded (and on
+/// other systems, during development).
+fn draw_icon(painter: &egui::Painter, r: Rect, c: u8, ext: &str, path: &str, is_dir: bool) {
+    if let Some(t) = crate::icons::get(path, is_dir, r.width() > 48.0) {
+        let fit = fit_rect(t.resolution_vec2(), r);
+        painter.image(t.id(), fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        return;
+    }
     let (top, bottom) = theme::cat_colors(c);
     paint_tile(painter, r, top, bottom, (r.width() * 0.25) as u8);
     if c == cat::FOLDER {
@@ -1497,10 +1504,27 @@ fn draw_chip_row(ui: &mut egui::Ui, area: Rect, chips: &[Option<u8>], active: &[
         let mut tx = r.left() + 11.0;
         if let Some(c) = c {
             let ir = Rect::from_center_size(pos2(r.left() + 8.0 + 7.0, r.center().y), vec2(15.0, 15.0));
-            let (top, bottom) = theme::cat_colors(*c);
-            paint_tile(&painter, ir, top, bottom, 4);
-            if *c == cat::FOLDER {
-                paint_folder_glyph(&painter, ir.center(), 0.5, Color32::WHITE);
+            let sample = match *c {
+                cat::PDF => "x.pdf",
+                cat::DOCUMENT => "x.docx",
+                cat::SHEET => "x.xlsx",
+                cat::SLIDES => "x.pptx",
+                cat::IMAGE => "x.jpg",
+                cat::VIDEO => "x.mp4",
+                cat::AUDIO => "x.mp3",
+                cat::ARCHIVE => "x.zip",
+                cat::CODE => "x.json",
+                cat::APP => "x.exe",
+                _ => "",
+            };
+            if let Some(t) = crate::icons::get(sample, *c == cat::FOLDER, false) {
+                painter.image(t.id(), ir.expand(1.5), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            } else {
+                let (top, bottom) = theme::cat_colors(*c);
+                paint_tile(&painter, ir, top, bottom, 4);
+                if *c == cat::FOLDER {
+                    paint_folder_glyph(&painter, ir.center(), 0.5, Color32::WHITE);
+                }
             }
             tx += icon_w;
         }
@@ -1618,7 +1642,7 @@ fn draw_row(
 
     let icon = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 16.0), vec2(32.0, 32.0));
     let ext = if it.is_dir { "" } else { extension(&it.name) };
-    draw_icon(&painter, icon, it.cat, ext);
+    draw_icon(&painter, icon, it.cat, ext, &it.path, it.is_dir);
 
     let side_x = r.right() - 12.0;
     let size = it.size.map(human_size).unwrap_or_default();
