@@ -1,0 +1,11 @@
+name: Proponi una funzione
+description: Un'idea per migliorare ProFind
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: L'idea
+      description: Cosa vorresti poter fare e perché.
+    validations:
+      required: true

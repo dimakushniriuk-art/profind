@@ -1,0 +1,26 @@
+name: Segnala un problema
+description: Qualcosa non funziona come dovrebbe
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Cosa è successo
+      description: Cosa hai fatto, cosa ti aspettavi e cosa è successo invece.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versione di ProFind
+  - type: input
+    id: windows
+    attributes:
+      label: Versione di Windows
+      placeholder: es. Windows 11 24H2 x64
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (facoltativo)
+      description: Contenuto di ProFind.log, se presente accanto al .exe. Controlla che non contenga percorsi che non vuoi condividere.
+      render: text
