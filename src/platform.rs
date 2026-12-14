@@ -265,6 +265,20 @@ mod imp {
         unsafe { ShellExecuteExW(&mut info) != 0 }
     }
 
+    /// True if Scovo runs from a removable drive (USB stick, SD card).
+    pub fn exe_on_removable() -> bool {
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        const DRIVE_REMOVABLE: u32 = 2;
+        let Some(exe) = std::env::current_exe().ok() else { return false };
+        let s = exe.to_string_lossy();
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        if s.len() < 2 || s.as_bytes()[1] != b':' {
+            return false;
+        }
+        let root: Vec<u16> = format!("{}\\", &s[..2]).encode_utf16().chain([0]).collect();
+        unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOVABLE }
+    }
+
     /// Starts Scovo at logon with full rights, through the Task Scheduler
     /// (the Run registry key cannot start apps that need elevation).
     pub fn set_autostart(enable: bool) -> bool {
@@ -357,6 +371,9 @@ mod imp {
         false
     }
     pub fn properties(_: &str) -> bool {
+        false
+    }
+    pub fn exe_on_removable() -> bool {
         false
     }
     pub fn set_autostart(_: bool) -> bool {

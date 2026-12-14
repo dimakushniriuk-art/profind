@@ -133,6 +133,7 @@ const EN: &[(&str, &str)] = &[
     ("Avvio", "Startup"),
     ("Avvia Scovo con Windows", "Start Scovo with Windows"),
     ("Vuoi che Scovo parta all'avvio di Windows?", "Start Scovo when Windows starts?"),
+    ("Scovo è su una chiavetta: vuoi che parta all'avvio di Windows quando è inserita?", "Scovo is on a USB stick: start it with Windows when the stick is plugged in?"),
     ("Sì", "Yes"),
     ("No", "No"),
     ("Sintassi di ricerca", "Search syntax"),
