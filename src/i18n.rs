@@ -166,6 +166,8 @@ const EN: &[(&str, &str)] = &[
     ("Apri il log degli errori", "Open error log"),
     ("Nessun errore registrato", "No errors logged"),
     ("Spazio o Esc per chiudere", "Space or Esc to close"),
+    ("Leggi anche il testo nelle immagini e nei PDF scansionati (OCR, più lento)", "Also read text in images and scanned PDFs (OCR, slower)"),
+    ("Nessuna lingua OCR installata: aggiungila in Impostazioni di Windows → Lingua", "No OCR language installed: add one in Windows Settings → Language"),
     ("Spostato nel cestino", "Moved to Recycle Bin"),
     ("Riavvia come amministratore", "Restart as administrator"),
     ("Esci", "Quit"),

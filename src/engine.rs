@@ -99,7 +99,10 @@ impl Engine {
         let recontent = old.content != cfg.content
             || old.content_roots != cfg.content_roots
             || old.content_max_file_mb != cfg.content_max_file_mb
-            || old.content_max_total_mb != cfg.content_max_total_mb;
+            || old.content_max_total_mb != cfg.content_max_total_mb
+            || old.content_ocr != cfg.content_ocr;
+        // PDFs already read without OCR must be read again.
+        let clear_content = cfg.content_ocr && !old.content_ocr;
         let saved = cfg.save();
         if reindex {
             self.rebuild(move |_| notify());
@@ -112,6 +115,11 @@ impl Engine {
                 // Wait for a running pass to notice the stop request.
                 while me.content.as_ref().is_some_and(|c| c.is_busy()) {
                     std::thread::sleep(Duration::from_millis(100));
+                }
+                if clear_content {
+                    if let Some(c) = &me.content {
+                        let _ = c.clear();
+                    }
                 }
                 me.refresh_content();
             });
@@ -225,6 +233,7 @@ impl Engine {
                 roots: cfg.content_roots(),
                 max_file_bytes: cfg.content_max_file_mb as u64 * 1024 * 1024,
                 max_total_bytes: cfg.content_max_total_mb as u64 * 1024 * 1024,
+                ocr: cfg.content_ocr,
             };
             c.refresh(&me.index, &limits);
         });

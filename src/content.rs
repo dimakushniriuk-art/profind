@@ -53,6 +53,8 @@ pub struct Limits {
     pub roots: Vec<String>,
     pub max_file_bytes: u64,
     pub max_total_bytes: u64,
+    /// Read images and scanned PDFs with OCR.
+    pub ocr: bool,
 }
 
 fn schema() -> (Schema, Fields) {
@@ -191,10 +193,13 @@ impl Content {
                     }
                     let name = ix.name(e);
                     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
-                    if !extract::supported(&ext) {
+                    if !extract::supported(&ext, limits.ocr) {
                         return None;
                     }
                     let m = ix.meta[i as usize];
+                    if limits.ocr && crate::ocr::is_image(&ext) && m.mtime != 0 && m.size < crate::ocr::MIN_IMAGE_BYTES {
+                        return None;
+                    }
                     if m.mtime != 0 && m.size > limits.max_file_bytes {
                         return None;
                     }
@@ -240,7 +245,7 @@ impl Content {
             }
             writer.delete_term(Term::from_field_text(self.fields.path, path));
             self.read.fetch_add(1, Ordering::Relaxed);
-            if let Some(text) = extract::extract(p) {
+            if let Some(text) = extract::extract(p, limits.ocr) {
                 total += text.len() as u64;
                 if total > limits.max_total_bytes {
                     crate::log::error("content index: size limit reached, stopping");
@@ -297,7 +302,7 @@ mod tests {
         let names = RwLock::new(ix);
 
         let c = Content::open(base.join("idx")).unwrap();
-        let limits = Limits { roots: vec![files.to_string_lossy().into_owned()], max_file_bytes: 1 << 20, max_total_bytes: 1 << 30 };
+        let limits = Limits { roots: vec![files.to_string_lossy().into_owned()], max_file_bytes: 1 << 20, max_total_bytes: 1 << 30, ocr: false };
         c.refresh(&names, &limits);
         c.reader.reload().unwrap();
         assert_eq!(c.doc_count(), 2);
