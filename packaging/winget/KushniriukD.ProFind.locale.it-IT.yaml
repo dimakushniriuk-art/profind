@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: KushniriukD.ProFind
+PackageVersion: 0.2.0
+PackageLocale: it-IT
+Publisher: Kushniriuk D.
+Author: Kushniriuk D.
+PackageName: ProFind
+PackageUrl: https://github.com/dimakushniriuk-art/profind
+License: MIT
+LicenseUrl: https://github.com/dimakushniriuk-art/profind/blob/main/LICENSE
+Copyright: © 2026 Kushniriuk D.
+ShortDescription: Ricerca istantanea di file e contenuti per Windows, con interfaccia in vetro.
+Description: ProFind trova file e cartelle in pochi millisecondi leggendo l'indice NTFS, cerca anche dentro documenti, PDF e file Office, e si apre sopra ogni finestra con doppio Ctrl.
+Tags:
+  - search
+  - file-search
+  - everything
+  - rust
+ReleaseNotesUrl: https://github.com/dimakushniriuk-art/profind/releases/tag/v0.2.0
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0
