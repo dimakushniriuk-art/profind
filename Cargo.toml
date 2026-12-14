@@ -25,6 +25,8 @@ pdf-extract = "0.12"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.42"
 serde_json = "1"
+# Fast pure-Rust compression for the saved index.
+lz4_flex = "0.14"
 sha2 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
@@ -50,6 +52,9 @@ windows-sys = { version = "0.101", features = [
   "Win32_Graphics_Gdi",
   "Win32_Globalization",
   "Win32_System_Registry",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
 ] }
 
 # Development builds on Linux only.
