@@ -13,15 +13,24 @@ pub const TEXT_EXTS: &[&str] = &[
 ];
 pub const DOC_EXTS: &[&str] = &["pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp"];
 
-pub fn supported(ext: &str) -> bool {
-    TEXT_EXTS.contains(&ext) || DOC_EXTS.contains(&ext)
+pub fn supported(ext: &str, ocr: bool) -> bool {
+    TEXT_EXTS.contains(&ext) || DOC_EXTS.contains(&ext) || (ocr && crate::ocr::is_image(ext))
 }
 
-/// Extracts searchable text, or None if the file cannot be read.
-pub fn extract(path: &std::path::Path) -> Option<String> {
+/// Extracts searchable text, or None if the file cannot be read. With `ocr`,
+/// images and PDFs without a text layer (scans) are read with Windows OCR.
+pub fn extract(path: &std::path::Path, ocr: bool) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
     let text = match ext.as_str() {
-        "pdf" => pdf(path)?,
+        "pdf" => {
+            let text = pdf(path).unwrap_or_default();
+            if ocr && text.trim().len() < 32 {
+                crate::ocr::pdf(path).unwrap_or(text)
+            } else {
+                text
+            }
+        }
+        e if ocr && crate::ocr::is_image(e) => crate::ocr::image(path)?,
         "docx" | "docm" => zip_xml(path, |n| n == "word/document.xml" || n.starts_with("word/header") || n.starts_with("word/footer"))?,
         "xlsx" | "xlsm" => zip_xml(path, |n| n == "xl/sharedStrings.xml")?,
         "pptx" | "pptm" => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))?,
@@ -145,18 +154,18 @@ mod tests {
             z.write_all(br#"<w:document xmlns:w="x"><w:body><w:p><w:r><w:t>Contratto di locazione</w:t></w:r></w:p><w:p><w:r><w:t>Canone &amp; spese</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
             z.finish().unwrap();
         }
-        let t = extract(&docx).unwrap();
+        let t = extract(&docx, false).unwrap();
         assert!(t.contains("Contratto di locazione\n"), "{t}");
         assert!(t.contains("Canone & spese"), "{t}");
 
         let txt = dir.join("note.txt");
         std::fs::write(&txt, "ciao mondo").unwrap();
-        assert_eq!(extract(&txt).unwrap(), "ciao mondo");
+        assert_eq!(extract(&txt, false).unwrap(), "ciao mondo");
         let utf16 = dir.join("w.txt");
         let mut b = vec![0xFF, 0xFE];
         b.extend("òk".encode_utf16().flat_map(|u| u.to_le_bytes()));
         std::fs::write(&utf16, b).unwrap();
-        assert_eq!(extract(&utf16).unwrap(), "òk");
+        assert_eq!(extract(&utf16, false).unwrap(), "òk");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

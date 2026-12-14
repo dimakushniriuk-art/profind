@@ -1029,6 +1029,16 @@ impl App {
                     ui.label(tr("· dimensione massima dell'indice"));
                     ui.add(egui::DragValue::new(&mut cfg.content_max_total_mb).range(64..=65536).suffix(" MB"));
                 });
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.checkbox(&mut cfg.content_ocr, tr("Leggi anche il testo nelle immagini e nei PDF scansionati (OCR, più lento)"));
+                });
+                if cfg.content_ocr && !crate::ocr::available() && cfg!(windows) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        ui.label(egui::RichText::new(tr("Nessuna lingua OCR installata: aggiungila in Impostazioni di Windows → Lingua")).small().color(egui::Color32::from_rgb(230, 160, 60)));
+                    });
+                }
                 if let Some(c) = &self.engine.content {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);

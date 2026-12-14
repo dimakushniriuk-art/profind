@@ -14,6 +14,7 @@ mod i18n;
 mod index;
 #[cfg(windows)]
 mod mft;
+mod ocr;
 #[cfg(windows)]
 mod os_ui;
 mod platform;
