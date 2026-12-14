@@ -197,6 +197,49 @@ mod imp {
         present_centered(hwnd)
     }
 
+    /// Sizes the window to `w_pt` × `h_pt` (logical points, like the UI) and
+    /// centres it on the screen under the mouse (`show`) or on its own screen.
+    /// If the screen is too short, everything shrinks to 94% of its height.
+    pub fn place(hwnd: isize, w_pt: f32, h_pt: f32, show: bool) {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
+        unsafe {
+            let h = hwnd as HWND;
+            let mon = if show {
+                let mut pt = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+            } else {
+                MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
+            };
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) == 0 {
+                return;
+            }
+            let work: RECT = mi.rcWork;
+            let (ww, wh) = ((work.right - work.left) as f32, (work.bottom - work.top) as f32);
+            let dpi = GetDpiForWindow(h).max(96) as f32 / 96.0;
+            let mut scale = dpi;
+            if h_pt * scale > wh * 0.94 {
+                scale = wh * 0.94 / h_pt;
+            }
+            if w_pt * scale > ww * 0.96 {
+                scale = ww * 0.96 / w_pt;
+            }
+            let (w, hh) = ((w_pt * scale).round() as i32, (h_pt * scale).round() as i32);
+            let x = work.left + (ww as i32 - w) / 2;
+            let y = work.top + (wh as i32 - hh) / 2;
+            let flags = if show { SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
+            SetWindowPos(h, HWND_TOPMOST, x, y, w, hh, flags);
+        }
+        if show {
+            force_foreground(hwnd);
+        }
+    }
+
     fn present_centered(hwnd: isize) {
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Gdi::{
@@ -224,13 +267,6 @@ mod imp {
         force_foreground(hwnd);
     }
 
-    /// Current window position and size: [x, y, width, height].
-    pub fn window_rect(hwnd: isize) -> Option<[i32; 4]> {
-        use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
-        let mut r: RECT = unsafe { std::mem::zeroed() };
-        (unsafe { GetWindowRect(hwnd as HWND, &mut r) } != 0).then(|| [r.left, r.top, r.right - r.left, r.bottom - r.top])
-    }
 
     /// Moves files to the Recycle Bin (undoable).
     pub fn recycle(path: &str) -> bool {
@@ -359,10 +395,8 @@ mod imp {
         false
     }
     pub fn present(_: isize) {}
+    pub fn place(_: isize, _: f32, _: f32, _: bool) {}
     pub fn present_at(_: isize, _: Option<[i32; 4]>) {}
-    pub fn window_rect(_: isize) -> Option<[i32; 4]> {
-        None
-    }
     pub fn recycle(path: &str) -> bool {
         let _ = path;
         false
