@@ -51,6 +51,10 @@ pub struct Config {
     pub contrast: Contrast,
     /// Shorter result rows, so more fit.
     pub compact: bool,
+    /// Names under the file-type icons (off: icons only, name on hover).
+    pub tile_labels: bool,
+    /// Width of the window in points, set by dragging its sides.
+    pub window_width: f32,
     /// Images as a grid of thumbnails instead of a list.
     pub grid: bool,
     /// Read NTFS drives directly (instant index, live updates) through a small elevated helper.
@@ -220,6 +224,8 @@ impl Default for Config {
             glass: 50,
             contrast: Contrast::Auto,
             compact: false,
+            tile_labels: false,
+            window_width: crate::app::WIDTH,
             grid: false,
             fast_index: true,
             fast_index_task: true,

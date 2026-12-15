@@ -28,7 +28,8 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 
 - Richiama la finestra premendo **Ctrl due volte** (scorciatoia modificabile nelle impostazioni). Si chiude con **Esc** o cliccando altrove.
 - Scrivi una o più parole: compaiono i file e le cartelle che le contengono nel nome e, sotto, i file che le contengono nel testo.
-- Filtri in alto: Cartelle, PDF, Documenti, Fogli, Presentazioni, Immagini, Video, Audio, Archivi, Codice, Eseguibili. Clic = un filtro, **Ctrl+clic** ne aggiunge altri. Visibilità e ordine si scelgono nelle impostazioni.
+- Filtri in alto, in una riga di icone: **Tutti** per primo, poi i tipi scelti (Cartelle, PDF, Documenti, Fogli…) e **Altro** per gli altri. Clic = un filtro, **Ctrl+clic** ne aggiunge altri. Visibilità e ordine si scelgono nelle impostazioni; i nomi sotto le icone si attivano in Impostazioni › Generale (altrimenti compaiono passando col mouse).
+- La finestra si allarga o si stringe trascinando il bordo destro o sinistro (o da Impostazioni › Generale) e riapre con la stessa larghezza.
 - Ordinamento per nome, data, dimensione, tipo o percorso; raggruppamento predefinito cartelle, poi file, poi immagini.
 - **Doppio clic** o **Invio** apre, **Ctrl+Invio** mostra nella cartella, **Ctrl+C** copia il percorso, **F2** rinomina, **Canc** sposta nel cestino, tasto destro per il menu completo.
 - **Ctrl+Shift+C** copia il file e **Ctrl+Shift+X** lo taglia, da incollare in Esplora file, in una mail o in una chat; **Ctrl+Shift+K** lo copia e **Ctrl+Shift+M** lo sposta in una cartella a scelta.
