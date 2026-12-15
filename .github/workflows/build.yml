@@ -5,7 +5,14 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # "Run workflow" su main con una versione (es. 0.2.0) pubblica la release:
+  # crea l'etichetta vX.Y.Z e carica gli exe, senza usare git.
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Versione da pubblicare (es. 0.2.0), vuoto = solo build"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -132,18 +139,30 @@ jobs:
           path: dist/*
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
     needs: [build, arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: La versione corrisponde a Cargo.toml
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          WANTED: ${{ inputs.version }}
+        run: |
+          have=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$have" != "$WANTED" ]; then echo "::error::Cargo.toml dice $have, richiesta $WANTED"; exit 1; fi
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      # Da un'etichetta: bozza da rivedere. Dal pulsante: pubblicata subito.
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ github.event_name == 'workflow_dispatch' && format('Scovo {0}', inputs.version) || github.ref_name }}
+          draft: ${{ github.event_name != 'workflow_dispatch' }}
           generate_release_notes: true
           files: dist/*
