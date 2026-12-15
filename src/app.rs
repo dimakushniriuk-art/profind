@@ -276,6 +276,7 @@ pub struct App {
     /// Settings drafts: new private folder, new PIN.
     new_private: String,
     new_pin: String,
+    settings_query: String,
     /// Downloads clean-up: None = closed; the list arrives from a thread.
     cleanup: Option<Arc<Mutex<Option<Vec<crate::cleanup::Item>>>>>,
     /// Rule whose preview is shown in settings, and its moves.
@@ -416,7 +417,7 @@ impl App {
             width_drag: None,
             can_update: None,
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
-            settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0) } else { 0 },
+            settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(SETTINGS_HOME) } else { SETTINGS_HOME },
             welcome_step: 0,
             welcome_autostart: None,
             content_commits: 0,
@@ -432,6 +433,7 @@ impl App {
             alert: None,
             new_private: String::new(),
             new_pin: String::new(),
+            settings_query: String::new(),
             cleanup: None,
             rule_preview: None,
         };
@@ -961,13 +963,13 @@ impl App {
     /// Settings › Organizza: automatic rules, Downloads clean-up, collections.
     fn organize_ui(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &Palette) {
         section(ui, tr("Regole automatiche"), p);
-        ui.label(RichText::new(tr("Spostano o copiano i file che corrispondono, guardando solo dentro la cartella indicata. Nella destinazione puoi usare {anno}, {mese} e {ext}. Ogni esecuzione si annulla con Ctrl+Z.")).size(12.5).color(p.text2));
+        note(ui, tr("Spostano o copiano i file che corrispondono, guardando solo dentro la cartella indicata. Nella destinazione puoi usare {anno}, {mese} e {ext}. Ogni esecuzione si annulla con Ctrl+Z."), p);
         let mut remove = None;
         let mut run = None;
         let mut preview = None;
         for (k, r) in cfg.rules.iter_mut().enumerate() {
-            egui::Frame::new().fill(p.chip).corner_radius(10.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            card(ui, p, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut r.enabled, "");
                     ui.add(egui::TextEdit::singleline(&mut r.name).hint_text(tr("Nome della regola")).desired_width(ui.available_width() - 30.0));
@@ -976,28 +978,23 @@ impl App {
                     }
                 });
                 let row = |ui: &mut egui::Ui, label: &'static str, v: &mut String, hint: &'static str| {
-                    ui.horizontal(|ui| {
-                        ui.add_sized([86.0, 22.0], egui::Label::new(RichText::new(tr(label)).color(p.text2)));
-                        ui.add(egui::TextEdit::singleline(v).hint_text(tr(hint)).desired_width(f32::INFINITY));
-                    });
+                    ui.label(RichText::new(tr(label)).size(12.5).color(p.text2));
+                    ui.add(egui::TextEdit::singleline(v).hint_text(tr(hint)).desired_width(f32::INFINITY));
                 };
                 row(ui, "Nella cartella", &mut r.folder, "es. C:\\Users\\Io\\Downloads");
                 row(ui, "Con le parole", &mut r.words, "es. fattura");
                 row(ui, "Estensioni", &mut r.exts, "es. pdf, docx (vuoto = tutte)");
                 row(ui, "Destinazione", &mut r.dest, "es. D:\\Documenti\\Fatture\\{anno}");
-                ui.horizontal(|ui| {
-                    ui.add_space(90.0);
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(tr("Più vecchi di")).color(p.text2));
                     ui.add(egui::DragValue::new(&mut r.older_days).range(0..=3650).suffix(tr(" giorni")));
                 });
-                ui.horizontal(|ui| {
-                    ui.add_space(90.0);
+                ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut r.copy, false, tr("Sposta"));
                     ui.selectable_value(&mut r.copy, true, tr("Copia"));
                     ui.checkbox(&mut r.auto, tr("Da sola, ogni minuto"));
                 });
-                ui.horizontal(|ui| {
-                    ui.add_space(90.0);
+                ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(r.is_complete(), egui::Button::new(tr("Anteprima"))).clicked() {
                         preview = Some(k);
                     }
@@ -1045,36 +1042,39 @@ impl App {
             cfg.rules.push(r);
         }
 
-        section(ui, tr("Pulizia guidata"), p);
-        ui.label(RichText::new(tr("Trova nella cartella Download i download non finiti, i setup vecchi, gli archivi già estratti, le copie doppie e i file molto grandi o mai riaperti. Scegli tu cosa togliere; va nel cestino.")).size(12.5).color(p.text2));
-        if ui.button(tr("Pulisci i Download…")).clicked() {
+        let mut cleanup = false;
+        group(ui, tr("Pulizia guidata"), p, |ui| {
+            note(ui, tr("Trova nella cartella Download i download non finiti, i setup vecchi, gli archivi già estratti, le copie doppie e i file molto grandi o mai riaperti. Scegli tu cosa togliere; va nel cestino."), p);
+            cleanup = ui.button(tr("Pulisci i Download…")).clicked();
+        });
+        if cleanup {
             self.open_cleanup();
         }
 
-        section(ui, tr("Raccolte"), p);
-        let colls = crate::collections::get().names();
-        if colls.is_empty() {
-            ui.label(RichText::new(tr("Nessuna raccolta. Tasto destro su un file › Aggiungi a raccolta (Ctrl+Shift+A).")).size(12.5).color(p.text2));
-        }
         let mut open = None;
-        for (name, count) in colls {
-            ui.horizontal(|ui| {
-                if ui.link(format!("{name}")).clicked() {
-                    open = Some(name.clone());
-                }
-                ui.label(RichText::new(format!("{count} {}", tr("elementi"))).color(p.text3));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        group(ui, tr("Raccolte"), p, |ui| {
+            let colls = crate::collections::get().names();
+            if colls.is_empty() {
+                note(ui, tr("Nessuna raccolta. Tasto destro su un file › Aggiungi a raccolta (Ctrl+Shift+A)."), p);
+            }
+            for (name, count) in colls {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.link(format!("{name}")).clicked() {
+                        open = Some(name.clone());
+                    }
+                    ui.label(RichText::new(format!("{count} {}", tr("elementi"))).color(p.text3));
                     if ui.small_button("×").on_hover_text(tr("Elimina la raccolta (i file restano dove sono)")).clicked() {
                         crate::collections::remove_collection(&name);
                     }
                 });
-            });
-        }
-        section(ui, tr("Cronologia"), p);
-        ui.label(RichText::new(tr("I file aperti da Scovo, dal più recente: cerca recenti:")).size(12.5).color(p.text2));
-        if ui.button(tr("Mostra i file aperti di recente")).clicked() {
-            open = Some(String::new());
-        }
+            }
+        });
+        group(ui, tr("Cronologia"), p, |ui| {
+            note(ui, tr("I file aperti da Scovo, dal più recente: cerca recenti:"), p);
+            if ui.button(tr("Mostra i file aperti di recente")).clicked() {
+                open = Some(String::new());
+            }
+        });
         if let Some(name) = open {
             let c = self.shared.ctx.clone();
             self.view = View::Search;
@@ -1666,7 +1666,7 @@ impl App {
             ("Vista", &[("Ctrl (tenuto premuto)", "Mostra le scorciatoie con Ctrl"), ("Ctrl+G", "Griglia di miniature / elenco"), ("← → ↑ ↓", "Nella griglia: muove tra le miniature"), ("Ctrl+,", "Impostazioni")]),
         ];
         let mut open = true;
-        egui::Window::new(tr("Scorciatoie da tastiera"))
+        egui::Window::new(tr("Guida e scorciatoie"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1685,6 +1685,13 @@ impl App {
                             }
                         });
                         ui.add_space(6.0);
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr("Sintassi di ricerca")).strong().size(13.0).color(p.text2));
+                    for (code, it, en) in SYNTAX {
+                        ui.label(RichText::new(*code).monospace().size(12.5).color(p.accent));
+                        ui.add(egui::Label::new(RichText::new(if crate::i18n::is_english() { *en } else { *it }).size(13.0)).wrap());
+                        ui.add_space(2.0);
                     }
                 });
             });
@@ -2028,6 +2035,7 @@ impl App {
 
         if open_settings {
             self.view = if self.view == View::Settings { View::Search } else { View::Settings };
+            self.settings_tab = SETTINGS_HOME;
         }
         if toggle_grid {
             let _ = self.engine.update_config(|c| c.grid = !c.grid);
@@ -2060,7 +2068,9 @@ impl App {
             action = Some(RowAction::Copy);
         }
         if esc {
-            if self.view == View::Settings {
+            if self.view == View::Settings && self.settings_tab != SETTINGS_HOME {
+                self.settings_tab = SETTINGS_HOME;
+            } else if self.view == View::Settings {
                 self.view = View::Search;
             } else {
                 self.close();
@@ -2317,14 +2327,32 @@ impl eframe::App for App {
         let on = self.view == View::Settings;
         if gear_resp.clicked() {
             self.view = if on { View::Search } else { View::Settings };
+            self.settings_tab = SETTINGS_HOME;
         }
 
         if self.view == View::Settings {
             let header = Rect::from_min_size(col.min, vec2(col.width(), HEADER_H));
+            let sub = self.settings_tab != SETTINGS_HOME;
+            let mut x = header.left() + 24.0;
+            if sub {
+                // Back arrow: returns to the list of pages.
+                let back = Rect::from_center_size(pos2(header.left() + 28.0, header.center().y + 2.0), vec2(32.0, 32.0));
+                let resp = ui.interact(back, ui.scope_id().with("settings_back"), Sense::click()).on_hover_text(tr("Impostazioni"));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Indietro")));
+                if resp.hovered() {
+                    ui.painter().rect_filled(back, CornerRadius::same(8), p.chip_hover);
+                }
+                let c = back.center() + vec2(-2.0, 0.0);
+                ui.painter().line(vec![c + vec2(5.0, -8.0), c + vec2(-3.0, 0.0), c + vec2(5.0, 8.0)], Stroke::new(2.4, p.accent));
+                if resp.clicked() {
+                    self.settings_tab = SETTINGS_HOME;
+                }
+                x = back.right() + 6.0;
+            }
             ui.painter().text(
-                pos2(header.left() + 24.0, header.center().y + 2.0),
+                pos2(x, header.center().y + 2.0),
                 Align2::LEFT_CENTER,
-                tr("Impostazioni"),
+                settings_title(self.settings_tab),
                 FontId::new(22.0, theme::bold()),
                 p.text,
             );
@@ -3392,210 +3420,264 @@ impl App {
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         let mut rebuild_now = false;
         let mut browse = false;
-        // Tabs, so each page is short.
-        let tabs = [tr("Generale"), tr("Indice"), tr("Contenuto"), tr("Risultati"), tr("Organizza"), tr("Info")];
-        child.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.spacing_mut().button_padding.x = 7.0;
-            for (k, t) in tabs.iter().enumerate() {
-                if ui.selectable_label(self.settings_tab == k as u8, RichText::new(*t).size(13.0)).clicked() {
-                    self.settings_tab = k as u8;
-                }
-            }
-        });
-        child.add_space(4.0);
-        let tab = self.settings_tab;
-        egui::ScrollArea::vertical().id_salt(("settings", tab)).auto_shrink(false).show(&mut child, |ui| {
+        let page = self.settings_tab;
+        egui::ScrollArea::vertical().id_salt(("settings", page)).auto_shrink(false).show(&mut child, |ui| {
             ui.set_width(body.width() - 14.0);
             ui.spacing_mut().item_spacing.y = 8.0;
 
-            if tab == 1 {
-            // ----- where to search -----
-            section(ui, tr("Dove cercare"), p);
-            ui.checkbox(&mut cfg.all_drives, tr("Tutti i dischi del PC (interni e USB)"));
-            if cfg.all_drives {
-                for r in status.roots.iter().filter(|r| r.path.len() <= 3) {
-                    root_line(ui, &r.path, status, p, None);
-                }
+            if page == SETTINGS_HOME {
+                self.settings_home(ui, p);
+                return;
             }
-            let mut remove = None;
-            for (i, loc) in cfg.locations.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut loc.enabled, "");
-                    root_line(ui, &loc.path, status, p, Some(&mut || remove = Some(i)));
-                });
-            }
-            if let Some(i) = remove {
-                cfg.locations.remove(i);
-            }
-            ui.horizontal(|ui| {
-                let w = ui.available_width() - 200.0;
-                let r = ui.add(egui::TextEdit::singleline(&mut self.new_location).desired_width(w).hint_text(tr("Aggiungi cartella, disco o percorso di rete (\\\\server\\cartella)")));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_location.trim().is_empty() {
-                    cfg.locations.push(Location { path: self.new_location.trim().to_string(), enabled: true });
-                    self.new_location.clear();
-                }
-                if cfg!(windows) && ui.button(tr("Sfoglia…")).clicked() {
-                    browse = true;
-                }
-            });
 
-            // ----- cloud folders -----
-            if self.cloud.is_none() {
-                self.cloud = Some(crate::cloud::detect());
-            }
-            let found = self.cloud.clone().unwrap_or_default();
-            section(ui, tr("Cloud e rete"), p);
-            if found.is_empty() {
-                ui.label(RichText::new(tr("Nessuna cartella di OneDrive, Google Drive, Dropbox o iCloud trovata su questo PC.")).size(12.5).color(p.text2));
-            }
-            for f in &found {
-                let low = f.path.to_lowercase();
-                let covered = (cfg.all_drives && f.path.as_bytes().get(1) == Some(&b':'))
-                    || cfg.locations.iter().any(|l| l.enabled && is_under(&[l.path.to_lowercase()], &low));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(f.service).strong());
-                    ui.label(RichText::new(&f.path).color(p.text2));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if covered {
-                            ui.label(RichText::new(tr("già inclusa")).color(p.text3));
-                        } else if ui.small_button(tr("Aggiungi")).clicked() {
-                            cfg.locations.push(Location { path: f.path.clone(), enabled: true });
+            if page == 0 {
+                // ----- appearance -----
+                group(ui, tr("Tema e colori"), p, |ui| {
+                    pick(ui, tr("Tema"), &mut cfg.theme, &[(ThemeChoice::Auto, tr("Automatico (come Windows)")), (ThemeChoice::Light, tr("Chiaro")), (ThemeChoice::Dark, tr("Scuro"))]);
+                    {
+                        use crate::config::Contrast;
+                        pick(ui, tr("Contrasto elevato"), &mut cfg.contrast, &[(Contrast::Auto, tr("Come Windows")), (Contrast::On, tr("Sì")), (Contrast::Off, tr("No"))]);
+                    }
+                    ui.label(tr("Colore"));
+                    ui.horizontal_wrapped(|ui| {
+                        let sys = cfg.accent == "sistema" || cfg.accent.is_empty();
+                        if ui.selectable_label(sys, tr("Come Windows")).clicked() {
+                            cfg.accent = "sistema".into();
+                        }
+                        for (name, rgb) in theme::ACCENTS {
+                            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                            let on = cfg.accent == *name;
+                            ui.painter().circle_filled(r.center(), 8.5, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                            if on {
+                                ui.painter().circle_stroke(r.center(), 10.5, Stroke::new(2.0, p.text));
+                            } else if resp.hovered() {
+                                ui.painter().circle_stroke(r.center(), 10.5, Stroke::new(1.0, p.text3));
+                            }
+                            let resp = resp.on_hover_text(tr(name));
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, tr(name)));
+                            if resp.clicked() {
+                                cfg.accent = name.to_string();
+                            }
                         }
                     });
                 });
-            }
-            ui.label(RichText::new(tr("I file che sono solo online si trovano per nome, ma Scovo non ne legge il contenuto da solo, così non vengono scaricati. Per un NAS aggiungi il percorso di rete (\\\\server\\cartella). Dischi USB e cartelle di rete scollegati restano cercabili con l'elenco dell'ultima volta: i risultati sono segnati \"scollegato\".")).size(12.5).color(p.text2));
-
-            // ----- instant index -----
-            if cfg!(windows) {
-                section(ui, tr("Indice istantaneo"), p);
-                ui.checkbox(&mut cfg.fast_index, tr("Leggi i dischi NTFS direttamente (pochi secondi, aggiornato in tempo reale)"));
-                ui.add_enabled_ui(cfg.fast_index, |ui| {
-                    ui.checkbox(&mut cfg.fast_index_task, tr("Non chiedere il permesso a ogni avvio (attività pianificata su questo PC)"));
-                });
-                ui.label(RichText::new(tr("Scovo resta un programma normale: solo un piccolo aiutante legge i dischi con i permessi di amministratore. Togliendo la spunta, l'attività viene rimossa al prossimo avvio dell'indice.")).size(12.5).color(p.text2));
-            }
-
-            // ----- exclusions -----
-            section(ui, tr("Escludi"), p);
-            let mut remove = None;
-            ui.horizontal_wrapped(|ui| {
-                for (i, x) in cfg.exclude.iter().enumerate() {
-                    if ui.button(format!("{x}   ×")).on_hover_text(tr("Rimuovi")).clicked() {
-                        remove = Some(i);
-                    }
-                }
-            });
-            if let Some(i) = remove {
-                cfg.exclude.remove(i);
-            }
-            ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.new_exclude).desired_width(ui.available_width() - 110.0).hint_text(tr("Nome di cartella o percorso completo")));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_exclude.trim().is_empty() {
-                    cfg.exclude.push(self.new_exclude.trim().to_string());
-                    self.new_exclude.clear();
-                }
-            });
-            // ----- private folders -----
-            section(ui, tr("Cartelle private"), p);
-            ui.label(RichText::new(tr("I file dentro queste cartelle non compaiono nei risultati (né per nome, né per contenuto, né in anteprima) finché non le sblocchi con Windows Hello o con il PIN. Si richiudono dopo 5 minuti o quando chiudi Scovo.")).size(12.5).color(p.text2));
-            let mut remove = None;
-            for (i, f) in cfg.private_folders.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    paint_lock(ui.painter(), ui.cursor().min + vec2(8.0, 10.0), p.text2);
-                    ui.add_space(20.0);
-                    ui.label(f);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("×").on_hover_text(tr("Rimuovi")).clicked() {
-                            remove = Some(i);
-                        }
+                group(ui, tr("Vetro"), p, |ui| {
+                    ui.add_enabled_ui(!cfg.reduce_transparency, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(tr("pieno")).size(12.5).color(p.text3));
+                            ui.spacing_mut().slider_width = (ui.available_width() - 90.0).clamp(80.0, 260.0);
+                            ui.add(egui::Slider::new(&mut cfg.glass, 0..=100).show_value(false));
+                            ui.label(RichText::new(tr("trasparente")).size(12.5).color(p.text3));
+                        });
                     });
+                    switch(ui, &mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"), p);
                 });
-            }
-            if let Some(i) = remove {
-                cfg.private_folders.remove(i);
-            }
-            ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.new_private).desired_width(ui.available_width() - 190.0).hint_text(tr("Percorso della cartella")));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_private.trim().is_empty() {
-                    cfg.private_folders.push(self.new_private.trim().to_string());
-                    self.new_private.clear();
-                }
-                if cfg!(windows) && ui.button(tr("Sfoglia…")).clicked() {
-                    self.shared.hold_focus();
-                    if let Some(d) = platform::pick_folder(tr("Cartella privata"), None) {
-                        cfg.private_folders.push(d);
-                    }
-                    self.shared.hold_focus();
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(tr(if cfg.private_pin.is_empty() { "PIN (se Windows Hello non c'è)" } else { "Cambia PIN" }));
-                ui.add(egui::TextEdit::singleline(&mut self.new_pin).password(true).desired_width(90.0).hint_text("••••"));
-                let ok = self.new_pin.chars().count() >= 4;
-                if ui.add_enabled(ok, egui::Button::new(tr("Salva PIN"))).on_disabled_hover_text(tr("Almeno 4 caratteri")).clicked() {
-                    cfg.private_pin = crate::private::hash_pin(&self.new_pin);
-                    self.new_pin.clear();
-                }
-                if !cfg.private_pin.is_empty() && ui.small_button(tr("Togli PIN")).clicked() {
-                    cfg.private_pin.clear();
-                }
-            });
-
-            // ----- warnings -----
-            section(ui, tr("Avvisi"), p);
-            ui.checkbox(&mut cfg.guard, tr("Avvisami se molti file cambiano all'improvviso o sembrano cifrati (possibile ransomware)"));
-            ui.label(RichText::new(tr("Funziona con l'indice istantaneo NTFS. Scovo avvisa soltanto e non tocca i file.")).size(12.5).color(p.text3));
-
-            ui.horizontal(|ui| {
-                ui.label(tr("Riscansiona le posizioni non in tempo reale ogni"));
-                ui.add(egui::DragValue::new(&mut cfg.rescan_minutes).range(0..=1440));
-                ui.label(tr("minuti (0 = mai)"));
-            });
-            if ui.button(tr("Ricostruisci indice ora")).clicked() {
-                rebuild_now = true;
-            }
-            // Several PCs on one stick: settings are shared, each PC has its index.
-            let me = Config::machine_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            ui.label(RichText::new(format!("{} {me}", tr("Indice di questo PC:"))).size(12.5).color(p.text2));
-            for (name, size) in Config::other_machines() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} {name} · {}", tr("Indice di"), human_size(size))).size(12.5).color(p.text2));
-                    if ui.small_button(tr("Elimina")).clicked() {
-                        if let Err(e) = Config::remove_machine(&name) {
-                            crate::log::error(&format!("remove index of {name}: {e}"));
-                        }
-                    }
+                group(ui, tr("Testo e righe"), p, |ui| {
+                    let sizes = [(0u16, tr("Come Windows")), (100, "100%"), (115, "115%"), (130, "130%"), (150, "150%")];
+                    pick(ui, tr("Dimensione testo"), &mut cfg.text_size, &sizes);
+                    pick(ui, tr("Righe"), &mut cfg.compact, &[(false, tr("Comode")), (true, tr("Compatte"))]);
+                    switch(ui, &mut cfg.tile_labels, tr("Nomi sotto le icone dei tipi di file"), p);
                 });
-            }
-
-            }
-            if tab == 2 {
-            // ----- file contents -----
-            section(ui, tr("Contenuto dei file"), p);
-            ui.checkbox(&mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument, ZIP, 7z, e-mail eml/msg/pst)"));
-            if cfg.content {
-                let roots = cfg.content_roots();
-                let mut remove = None;
-                for (i, r) in roots.iter().enumerate() {
+                group(ui, tr("Finestra"), p, |ui| {
+                    ui.label(tr("Larghezza della finestra"));
                     ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        ui.label(RichText::new(r).strong());
-                        if !cfg.content_roots.is_empty() && ui.small_button(tr("Rimuovi")).clicked() {
-                            remove = Some(i);
+                        let mut w = self.shared.width();
+                        ui.spacing_mut().slider_width = (ui.available_width() - 170.0).clamp(80.0, 260.0);
+                        if ui.add(egui::Slider::new(&mut w, MIN_WIDTH..=MAX_WIDTH).step_by(10.0).suffix(" pt")).changed() {
+                            self.set_window_width(ui.ctx(), w, false);
+                            cfg.window_width = self.shared.width();
+                        }
+                        if ui.small_button(tr("Predefinita")).clicked() {
+                            self.set_window_width(ui.ctx(), WIDTH, false);
+                            cfg.window_width = WIDTH;
                         }
                     });
+                    note(ui, tr("Puoi anche trascinare i bordi destro e sinistro della finestra."), p);
+                });
+                group(ui, tr("Lingua"), p, |ui| {
+                    pick(ui, tr("Lingua"), &mut cfg.language, &[(Language::Auto, tr("Automatica (come Windows)")), (Language::It, "Italiano"), (Language::En, "English")]);
+                });
+            }
+
+            if page == 1 {
+                // ----- shortcut and startup -----
+                group(ui, tr("Scorciatoia"), p, |ui| {
+                    let opts = [("double-ctrl", tr("Doppio Ctrl")), ("double-shift", tr("Doppio Shift")), ("double-alt", tr("Doppio Alt")), ("custom", tr("Personalizzata"))];
+                    let custom = !cfg.hotkey.starts_with("double-");
+                    let cur = if custom { "custom" } else { cfg.hotkey.as_str() };
+                    let cur_label = opts.iter().find(|o| o.0 == cur).map(|o| o.1).unwrap_or("");
+                    let mut chosen = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Richiama Scovo con"));
+                        egui::ComboBox::from_id_salt("hotkey").selected_text(cur_label).show_ui(ui, |ui| {
+                            for (v, l) in opts {
+                                if ui.selectable_label(cur == v, l).clicked() {
+                                    chosen = Some(v);
+                                }
+                            }
+                        });
+                    });
+                    match chosen {
+                        Some("custom") if !custom => {
+                            cfg.hotkey = if self.custom_hotkey.is_empty() { "Alt+Space".into() } else { self.custom_hotkey.clone() };
+                            self.custom_hotkey = cfg.hotkey.clone();
+                        }
+                        Some(v) if v != "custom" => cfg.hotkey = v.into(),
+                        _ => {}
+                    }
+                    if !cfg.hotkey.starts_with("double-") {
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.custom_hotkey).desired_width(ui.available_width().min(260.0)).hint_text(tr("Combinazione, es. Ctrl+Shift+F")));
+                        if r.lost_focus() && !self.custom_hotkey.trim().is_empty() {
+                            cfg.hotkey = self.custom_hotkey.trim().to_string();
+                        }
+                        if self.hotkey_error {
+                            ui.label(RichText::new(tr("Combinazione non valida o già in uso")).color(p.busy));
+                        }
+                    }
+                    if cfg.hotkey.starts_with("double-") {
+                        note(ui, tr("Premi due volte di seguito il tasto scelto, da qualsiasi programma."), p);
+                    }
+                });
+                group(ui, tr("Avvio"), p, |ui| {
+                    let mut auto = cfg.autostart.unwrap_or(false);
+                    if switch(ui, &mut auto, tr("Avvia Scovo con Windows"), p).changed() {
+                        platform::set_autostart(auto);
+                        cfg.autostart = Some(auto);
+                    }
+                });
+            }
+
+            if page == 2 {
+                // ----- where to search -----
+                group(ui, tr("Dischi e cartelle"), p, |ui| {
+                    switch(ui, &mut cfg.all_drives, tr("Tutti i dischi del PC (interni e USB)"), p);
+                    if cfg.all_drives {
+                        for r in status.roots.iter().filter(|r| r.path.len() <= 3) {
+                            root_line(ui, &r.path, status, p, None);
+                        }
+                    }
+                    let mut remove = None;
+                    for (i, loc) in cfg.locations.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut loc.enabled, "");
+                            root_line(ui, &loc.path, status, p, Some(&mut || remove = Some(i)));
+                        });
+                    }
+                    if let Some(i) = remove {
+                        cfg.locations.remove(i);
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.new_location).desired_width(ui.available_width()).hint_text(tr("Cartella, disco o percorso di rete (\\\\server\\cartella)")));
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_location.trim().is_empty() {
+                            cfg.locations.push(Location { path: self.new_location.trim().to_string(), enabled: true });
+                            self.new_location.clear();
+                        }
+                        if cfg!(windows) && ui.button(tr("Sfoglia…")).clicked() {
+                            browse = true;
+                        }
+                    });
+                });
+
+                if self.cloud.is_none() {
+                    self.cloud = Some(crate::cloud::detect());
                 }
-                if let Some(i) = remove {
-                    cfg.content_roots.remove(i);
-                }
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.new_content_root).desired_width(ui.available_width() - 110.0).hint_text(tr("Cartella in cui leggere i file")));
+                let found = self.cloud.clone().unwrap_or_default();
+                group(ui, tr("Cloud e rete"), p, |ui| {
+                    if found.is_empty() {
+                        note(ui, tr("Nessuna cartella di OneDrive, Google Drive, Dropbox o iCloud trovata su questo PC."), p);
+                    }
+                    for f in &found {
+                        let low = f.path.to_lowercase();
+                        let covered = (cfg.all_drives && f.path.as_bytes().get(1) == Some(&b':'))
+                            || cfg.locations.iter().any(|l| l.enabled && is_under(&[l.path.to_lowercase()], &low));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(f.service).strong());
+                            if covered {
+                                ui.label(RichText::new(tr("già inclusa")).color(p.text3));
+                            } else if ui.small_button(tr("Aggiungi")).clicked() {
+                                cfg.locations.push(Location { path: f.path.clone(), enabled: true });
+                            }
+                        });
+                        note(ui, &f.path, p);
+                    }
+                    note(ui, tr("I file che sono solo online si trovano per nome, ma Scovo non ne legge il contenuto da solo, così non vengono scaricati. Per un NAS aggiungi il percorso di rete (\\\\server\\cartella). Dischi USB e cartelle di rete scollegati restano cercabili con l'elenco dell'ultima volta: i risultati sono segnati \"scollegato\"."), p);
+                });
+
+                group(ui, tr("Escludi"), p, |ui| {
+                    let mut remove = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, x) in cfg.exclude.iter().enumerate() {
+                            if ui.button(format!("{x}   ×")).on_hover_text(tr("Rimuovi")).clicked() {
+                                remove = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = remove {
+                        cfg.exclude.remove(i);
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.new_exclude).desired_width(ui.available_width()).hint_text(tr("Nome di cartella o percorso completo")));
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_exclude.trim().is_empty() {
+                        cfg.exclude.push(self.new_exclude.trim().to_string());
+                        self.new_exclude.clear();
+                    }
+                });
+
+                group(ui, tr("Indice"), p, |ui| {
+                    if cfg!(windows) {
+                        switch(ui, &mut cfg.fast_index, tr("Leggi i dischi NTFS direttamente (pochi secondi, aggiornato in tempo reale)"), p);
+                        ui.add_enabled_ui(cfg.fast_index, |ui| {
+                            switch(ui, &mut cfg.fast_index_task, tr("Non chiedere il permesso a ogni avvio (attività pianificata su questo PC)"), p);
+                        });
+                        note(ui, tr("Scovo resta un programma normale: solo un piccolo aiutante legge i dischi con i permessi di amministratore. Togliendo la spunta, l'attività viene rimossa al prossimo avvio dell'indice."), p);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Riscansiona le posizioni non in tempo reale ogni"));
+                        ui.add(egui::DragValue::new(&mut cfg.rescan_minutes).range(0..=1440));
+                        ui.label(tr("minuti (0 = mai)"));
+                    });
+                    if ui.button(tr("Ricostruisci indice ora")).clicked() {
+                        rebuild_now = true;
+                    }
+                    // Several PCs on one stick: settings are shared, each PC has its index.
+                    let me = Config::machine_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    note(ui, &format!("{} {me}", tr("Indice di questo PC:")), p);
+                    for (name, size) in Config::other_machines() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("{} {name} · {}", tr("Indice di"), human_size(size))).size(12.5).color(p.text2));
+                            if ui.small_button(tr("Elimina")).clicked() {
+                                if let Err(e) = Config::remove_machine(&name) {
+                                    crate::log::error(&format!("remove index of {name}: {e}"));
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+
+            if page == 3 {
+                // ----- file contents and AI -----
+                group(ui, tr("Contenuto dei file"), p, |ui| {
+                    switch(ui, &mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument, ZIP, 7z, e-mail eml/msg/pst)"), p);
+                    if !cfg.content {
+                        return;
+                    }
+                    ui.label(tr("Cartelle in cui leggere i file"));
+                    let roots = cfg.content_roots();
+                    let mut remove = None;
+                    for (i, r) in roots.iter().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(r).strong());
+                            if !cfg.content_roots.is_empty() && ui.small_button(tr("Rimuovi")).clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        cfg.content_roots.remove(i);
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.new_content_root).desired_width(ui.available_width()).hint_text(tr("Cartella in cui leggere i file")));
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_content_root.trim().is_empty() {
                         if cfg.content_roots.is_empty() {
@@ -3604,311 +3686,233 @@ impl App {
                         cfg.content_roots.push(self.new_content_root.trim().to_string());
                         self.new_content_root.clear();
                     }
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(tr("Salta i file più grandi di"));
-                    ui.add(egui::DragValue::new(&mut cfg.content_max_file_mb).range(1..=1024).suffix(" MB"));
-                    ui.label(tr("· dimensione massima dell'indice"));
-                    ui.add(egui::DragValue::new(&mut cfg.content_max_total_mb).range(64..=65536).suffix(" MB"));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.checkbox(&mut cfg.content_ocr, tr("Testo in immagini e PDF scansionati (OCR, più lento)"));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.checkbox(&mut cfg.pause_on_battery, tr("In pausa quando il PC va a batteria"));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.checkbox(&mut cfg.pause_when_busy, tr("In pausa quando il PC è occupato (CPU oltre il 70%)"));
-                });
-                if cfg.content_ocr && !crate::ocr::available() && cfg!(windows) {
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        ui.label(egui::RichText::new(tr("Nessuna lingua OCR installata: aggiungila in Impostazioni di Windows → Lingua")).size(12.5).color(egui::Color32::from_rgb(230, 160, 60)));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Salta i file più grandi di"));
+                        ui.add(egui::DragValue::new(&mut cfg.content_max_file_mb).range(1..=1024).suffix(" MB"));
                     });
-                }
-                if let Some(c) = &self.engine.content {
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        let docs = c.doc_count();
-                        let text = if c.is_busy() {
-                            format!("{} {} · {} {}/{}", thousands(docs), tr("documenti"), tr("lettura in corso"), thousands(c.done.load(Ordering::Relaxed) as u64), thousands(c.todo.load(Ordering::Relaxed) as u64))
-                        } else {
-                            format!("{} {}", thousands(docs), tr("documenti nell'indice"))
-                        };
-                        ui.label(RichText::new(text).color(p.text3));
-                        if ui.small_button(tr("Svuota")).clicked() {
-                            let _ = c.clear();
-                        }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Dimensione massima dell'indice"));
+                        ui.add(egui::DragValue::new(&mut cfg.content_max_total_mb).range(64..=65536).suffix(" MB"));
                     });
-                }
-                self.semantic_settings(ui, &mut cfg, p);
-                self.vision_settings(ui, &mut cfg, p);
-                self.plugin_settings(ui, &mut cfg, p);
-            }
-
-            }
-            if tab == 3 {
-            // ----- sorting and groups -----
-            section(ui, tr("Ordinamento e gruppi"), p);
-            ui.horizontal(|ui| {
-                ui.label(tr("Ordina per"));
-                egui::ComboBox::from_id_salt("sortkey").selected_text(tr(cfg.sort.key.label())).show_ui(ui, |ui| {
-                    for k in [SortKey::Relevance, SortKey::Name, SortKey::Modified, SortKey::Size, SortKey::Type] {
-                        ui.selectable_value(&mut cfg.sort.key, k, tr(k.label()));
+                    switch(ui, &mut cfg.content_ocr, tr("Testo in immagini e PDF scansionati (OCR, più lento)"), p);
+                    if cfg.content_ocr && !crate::ocr::available() && cfg!(windows) {
+                        ui.add(egui::Label::new(RichText::new(tr("Nessuna lingua OCR installata: aggiungila in Impostazioni di Windows → Lingua")).size(12.5).color(Color32::from_rgb(230, 160, 60))).wrap());
                     }
-                });
-                ui.checkbox(&mut cfg.sort.descending, tr("Decrescente"));
-            });
-            ui.checkbox(&mut cfg.group, tr("Raggruppa i risultati, in questo ordine:"));
-            let mut swap = None;
-            let n = cfg.group_order.len();
-            for (i, g) in cfg.group_order.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(format!("{}.  {}", i + 1, tr(g.label())));
-                    if arrow_button(ui, 0, i > 0) {
-                        swap = Some((i, i - 1));
-                    }
-                    if arrow_button(ui, 1, i + 1 < n) {
-                        swap = Some((i, i + 1));
-                    }
-                });
-            }
-            if let Some((a, b)) = swap {
-                cfg.group_order.swap(a, b);
-            }
-
-            // ----- filters -----
-            section(ui, tr("Filtri"), p);
-            ui.label(RichText::new(tr("Scegli quali filtri mostrare e in che ordine. Clic = un filtro, Ctrl+clic = più filtri.")).color(p.text3));
-            let mut swap = None;
-            let n = cfg.filters.len();
-            ui.horizontal_wrapped(|ui| {
-                for (i, f) in cfg.filters.iter_mut().enumerate() {
-                    egui::Frame::new().fill(p.chip).corner_radius(CornerRadius::same(9)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut f.visible, tr(cat::label(f.cat)));
-                            if arrow_button(ui, 2, i > 0) {
-                                swap = Some((i, i - 1));
-                            }
-                            if arrow_button(ui, 3, i + 1 < n) {
-                                swap = Some((i, i + 1));
+                    if let Some(c) = &self.engine.content {
+                        ui.horizontal_wrapped(|ui| {
+                            let docs = c.doc_count();
+                            let text = if c.is_busy() {
+                                format!("{} {} · {} {}/{}", thousands(docs), tr("documenti"), tr("lettura in corso"), thousands(c.done.load(Ordering::Relaxed) as u64), thousands(c.todo.load(Ordering::Relaxed) as u64))
+                            } else {
+                                format!("{} {}", thousands(docs), tr("documenti nell'indice"))
+                            };
+                            ui.label(RichText::new(text).color(p.text3));
+                            if ui.small_button(tr("Svuota")).clicked() {
+                                let _ = c.clear();
                             }
                         });
+                    }
+                });
+                if cfg.content {
+                    group(ui, tr("Quando leggere i file"), p, |ui| {
+                        switch(ui, &mut cfg.pause_on_battery, tr("In pausa quando il PC va a batteria"), p);
+                        switch(ui, &mut cfg.pause_when_busy, tr("In pausa quando il PC è occupato (CPU oltre il 70%)"), p);
                     });
+                    section(ui, tr("Intelligenza artificiale locale"), p);
+                    card(ui, p, |ui| self.semantic_settings(ui, &mut cfg, p));
+                    card(ui, p, |ui| self.vision_settings(ui, &mut cfg, p));
+                    note(ui, tr("I modelli girano sul tuo PC: nessun file viene inviato su internet."), p);
                 }
-            });
-            if let Some((a, b)) = swap {
-                cfg.filters.swap(a, b);
             }
 
-            }
-            if tab == 0 {
-            // ----- appearance -----
-            section(ui, tr("Aspetto"), p);
-            ui.horizontal(|ui| {
-                ui.label(tr("Tema"));
-                ui.selectable_value(&mut cfg.theme, ThemeChoice::Auto, tr("Automatico (come Windows)"));
-                ui.selectable_value(&mut cfg.theme, ThemeChoice::Light, tr("Chiaro"));
-                ui.selectable_value(&mut cfg.theme, ThemeChoice::Dark, tr("Scuro"));
-            });
-            ui.horizontal(|ui| {
-                ui.label(tr("Dimensione testo"));
-                ui.selectable_value(&mut cfg.text_size, 0, tr("Come Windows"));
-                for v in [100u16, 115, 130, 150] {
-                    ui.selectable_value(&mut cfg.text_size, v, format!("{v}%"));
-                }
-            });
-            // Accent: Windows' own, or one of the swatches.
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Colore"));
-                let sys = cfg.accent == "sistema" || cfg.accent.is_empty();
-                if ui.selectable_label(sys, tr("Come Windows")).clicked() {
-                    cfg.accent = "sistema".into();
-                }
-                for (name, rgb) in theme::ACCENTS {
-                    let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                    let on = cfg.accent == *name;
-                    ui.painter().circle_filled(r.center(), 8.5, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-                    if on {
-                        ui.painter().circle_stroke(r.center(), 10.5, Stroke::new(2.0, p.text));
-                    } else if resp.hovered() {
-                        ui.painter().circle_stroke(r.center(), 10.5, Stroke::new(1.0, p.text3));
-                    }
-                    let resp = resp.on_hover_text(tr(name));
-                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, tr(name)));
-                    if resp.clicked() {
-                        cfg.accent = name.to_string();
-                    }
-                }
-            });
-            ui.add_enabled_ui(!cfg.reduce_transparency, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr("Vetro"));
-                    ui.label(RichText::new(tr("pieno")).size(12.5).color(p.text3));
-                    ui.add(egui::Slider::new(&mut cfg.glass, 0..=100).show_value(false));
-                    ui.label(RichText::new(tr("trasparente")).size(12.5).color(p.text3));
+            if page == 4 {
+                // ----- results -----
+                group(ui, tr("Ordinamento"), p, |ui| {
+                    let keys: Vec<(SortKey, &str)> = [SortKey::Relevance, SortKey::Name, SortKey::Modified, SortKey::Size, SortKey::Type].into_iter().map(|k| (k, tr(k.label()))).collect();
+                    pick(ui, tr("Ordina per"), &mut cfg.sort.key, &keys);
+                    switch(ui, &mut cfg.sort.descending, tr("Decrescente"), p);
                 });
-            });
-            ui.checkbox(&mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"));
-            ui.horizontal(|ui| {
-                use crate::config::Contrast;
-                ui.label(tr("Contrasto elevato"));
-                ui.selectable_value(&mut cfg.contrast, Contrast::Auto, tr("Come Windows"));
-                ui.selectable_value(&mut cfg.contrast, Contrast::On, tr("Sì"));
-                ui.selectable_value(&mut cfg.contrast, Contrast::Off, tr("No"));
-            });
-            ui.horizontal(|ui| {
-                ui.label(tr("Righe"));
-                ui.selectable_value(&mut cfg.compact, false, tr("Comode"));
-                ui.selectable_value(&mut cfg.compact, true, tr("Compatte"));
-            });
-            ui.checkbox(&mut cfg.tile_labels, tr("Nomi sotto le icone dei tipi di file"));
-            ui.horizontal(|ui| {
-                ui.label(tr("Larghezza della finestra"));
-                let mut w = self.shared.width();
-                if ui.add(egui::Slider::new(&mut w, MIN_WIDTH..=MAX_WIDTH).step_by(10.0).suffix(" pt")).changed() {
-                    self.set_window_width(ui.ctx(), w, false);
-                    cfg.window_width = self.shared.width();
-                }
-                if ui.small_button(tr("Predefinita")).clicked() {
-                    self.set_window_width(ui.ctx(), WIDTH, false);
-                    cfg.window_width = WIDTH;
-                }
-            });
-            ui.label(RichText::new(tr("Puoi anche trascinare i bordi destro e sinistro della finestra.")).size(12.5).color(p.text3));
-            ui.horizontal(|ui| {
-                ui.label(tr("Lingua"));
-                ui.selectable_value(&mut cfg.language, Language::Auto, tr("Automatica (come Windows)"));
-                ui.selectable_value(&mut cfg.language, Language::It, "Italiano");
-                ui.selectable_value(&mut cfg.language, Language::En, "English");
-            });
-
-            // ----- shortcut -----
-            section(ui, tr("Scorciatoia"), p);
-            ui.horizontal(|ui| {
-                ui.label(tr("Richiama Scovo con"));
-                for (v, label) in [("double-ctrl", "Doppio Ctrl"), ("double-shift", "Doppio Shift"), ("double-alt", "Doppio Alt")] {
-                    if ui.selectable_label(cfg.hotkey == v, tr(label)).clicked() {
-                        cfg.hotkey = v.into();
-                    }
-                }
-                let custom = !cfg.hotkey.starts_with("double-");
-                if ui.selectable_label(custom, tr("Personalizzata")).clicked() && !custom {
-                    cfg.hotkey = if self.custom_hotkey.is_empty() { "Alt+Space".into() } else { self.custom_hotkey.clone() };
-                    self.custom_hotkey = cfg.hotkey.clone();
-                }
-            });
-            if !cfg.hotkey.starts_with("double-") {
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.custom_hotkey).desired_width(220.0).hint_text(tr("Combinazione, es. Ctrl+Shift+F")));
-                    if r.lost_focus() && !self.custom_hotkey.trim().is_empty() {
-                        cfg.hotkey = self.custom_hotkey.trim().to_string();
-                    }
-                    if self.hotkey_error {
-                        ui.label(RichText::new(tr("Combinazione non valida o già in uso")).color(p.busy));
+                group(ui, tr("Gruppi"), p, |ui| {
+                    switch(ui, &mut cfg.group, tr("Raggruppa i risultati, in questo ordine:"), p);
+                    let mut swap = None;
+                    let n = cfg.group_order.len();
+                    ui.add_enabled_ui(cfg.group, |ui| {
+                        for (i, g) in cfg.group_order.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if arrow_button(ui, 0, i > 0) {
+                                    swap = Some((i, i - 1));
+                                }
+                                if arrow_button(ui, 1, i + 1 < n) {
+                                    swap = Some((i, i + 1));
+                                }
+                                ui.label(format!("{}.  {}", i + 1, tr(g.label())));
+                            });
+                        }
+                    });
+                    if let Some((a, b)) = swap {
+                        cfg.group_order.swap(a, b);
                     }
                 });
-            }
-
-            // ----- startup -----
-            section(ui, tr("Avvio"), p);
-            let mut auto = cfg.autostart.unwrap_or(false);
-            if ui.checkbox(&mut auto, tr("Avvia Scovo con Windows")).changed() {
-                platform::set_autostart(auto);
-                cfg.autostart = Some(auto);
-            }
-
-            }
-            if tab == 3 {
-            // ----- syntax help -----
-            section(ui, tr("Sintassi di ricerca"), p);
-            for (code, it, en) in SYNTAX {
-                ui.horizontal(|ui| {
-                    ui.add_sized([210.0, 18.0], egui::Label::new(RichText::new(*code).monospace().color(p.accent)));
-                    ui.label(RichText::new(if crate::i18n::is_english() { *en } else { *it }).color(p.text2));
+                group(ui, tr("Filtri"), p, |ui| {
+                    note(ui, tr("Scegli quali filtri mostrare e in che ordine. Clic = un filtro, Ctrl+clic = più filtri."), p);
+                    let mut swap = None;
+                    let n = cfg.filters.len();
+                    for (i, f) in cfg.filters.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            if arrow_button(ui, 0, i > 0) {
+                                swap = Some((i, i - 1));
+                            }
+                            if arrow_button(ui, 1, i + 1 < n) {
+                                swap = Some((i, i + 1));
+                            }
+                            ui.checkbox(&mut f.visible, tr(cat::label(f.cat)));
+                        });
+                    }
+                    if let Some((a, b)) = swap {
+                        cfg.filters.swap(a, b);
+                    }
                 });
+                if ui.link(tr("Sintassi di ricerca e scorciatoie (F1)")).clicked() {
+                    self.help_open = true;
+                }
             }
-            }
-            if tab == 4 {
+
+            if page == 5 {
                 self.organize_ui(ui, &mut cfg, p);
             }
-            if tab == 5 {
-            // ----- about -----
-            section(ui, tr("Salute e memoria"), p);
-            let mem = platform::memory_used();
-            let ix_bytes = self.engine.index.read().mem_bytes();
-            ui.label(RichText::new(format!("{}: {} · {}: {}", tr("Memoria usata"), mem.map(human_size).unwrap_or_else(|| "?".into()), tr("di cui indice"), human_size(ix_bytes as u64))).color(p.text2));
-            let health = self.engine.health.lock().clone();
-            match &health {
-                Some(h) => {
-                    let when = human_date(h.at as i64 * 1000);
-                    let state = if h.repaired {
-                        tr("indice ricostruito perché non era più allineato al disco").to_string()
-                    } else if h.healthy() {
-                        format!("{} ({}/{} {})", tr("indice in ordine"), h.checked - h.missing, h.checked, tr("file controllati presenti"))
-                    } else {
-                        tr("indice da ricostruire").to_string()
-                    };
-                    ui.label(RichText::new(format!("{}: {state} · {when} · {} ms", tr("Ultimo controllo"), h.took_ms)).color(p.text2));
-                }
-                None => {
-                    ui.label(RichText::new(tr("Il primo controllo dell'indice parte 3 minuti dopo l'avvio, poi ogni 6 ore.")).color(p.text3));
-                }
-            }
-            if ui.button(tr("Controlla l'indice ora")).clicked() {
-                let e = self.engine.clone();
-                std::thread::spawn(move || {
-                    e.health_check();
+
+            if page == 6 {
+                // ----- privacy and security -----
+                group(ui, tr("Cartelle private"), p, |ui| {
+                    note(ui, tr("I file dentro queste cartelle non compaiono nei risultati (né per nome, né per contenuto, né in anteprima) finché non le sblocchi con Windows Hello o con il PIN. Si richiudono dopo 5 minuti o quando chiudi Scovo."), p);
+                    let mut remove = None;
+                    for (i, f) in cfg.private_folders.iter().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            paint_lock(ui.painter(), ui.cursor().min + vec2(8.0, 10.0), p.text2);
+                            ui.add_space(20.0);
+                            ui.label(f);
+                            if ui.small_button(tr("Rimuovi")).clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        cfg.private_folders.remove(i);
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.new_private).desired_width(ui.available_width()).hint_text(tr("Percorso della cartella")));
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_private.trim().is_empty() {
+                            cfg.private_folders.push(self.new_private.trim().to_string());
+                            self.new_private.clear();
+                        }
+                        if cfg!(windows) && ui.button(tr("Sfoglia…")).clicked() {
+                            self.shared.hold_focus();
+                            if let Some(d) = platform::pick_folder(tr("Cartella privata"), None) {
+                                cfg.private_folders.push(d);
+                            }
+                            self.shared.hold_focus();
+                        }
+                    });
                 });
+                group(ui, tr("PIN"), p, |ui| {
+                    note(ui, tr("Serve solo se sul PC non c'è Windows Hello."), p);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr(if cfg.private_pin.is_empty() { "Nuovo PIN" } else { "Cambia PIN" }));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_pin).password(true).desired_width(90.0).hint_text("••••"));
+                        let ok = self.new_pin.chars().count() >= 4;
+                        if ui.add_enabled(ok, egui::Button::new(tr("Salva PIN"))).on_disabled_hover_text(tr("Almeno 4 caratteri")).clicked() {
+                            cfg.private_pin = crate::private::hash_pin(&self.new_pin);
+                            self.new_pin.clear();
+                        }
+                    });
+                    if !cfg.private_pin.is_empty() && ui.small_button(tr("Togli PIN")).clicked() {
+                        cfg.private_pin.clear();
+                    }
+                });
+                group(ui, tr("Avvisi"), p, |ui| {
+                    switch(ui, &mut cfg.guard, tr("Avvisami se molti file cambiano all'improvviso o sembrano cifrati (possibile ransomware)"), p);
+                    note(ui, tr("Funziona con l'indice istantaneo NTFS. Scovo avvisa soltanto e non tocca i file."), p);
+                });
+                note(ui, tr("Nessuna telemetria: tutto resta sul tuo PC."), p);
             }
 
-            section(ui, tr("Informazioni"), p);
-            ui.label(RichText::new(format!("Scovo {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
-            ui.label(RichText::new(tr("Creato da Kushniriuk D.")).color(p.text2));
-            ui.label(RichText::new(tr("Gratuito e open source, licenza MIT. Nessuna telemetria: tutto resta sul tuo PC.")).color(p.text3));
-            ui.hyperlink_to("github.com/dimakushniriuk-art/profind", REPO_URL);
-            ui.checkbox(&mut cfg.check_updates, tr("Controlla se ci sono nuove versioni"));
-            ui.add_enabled_ui(cfg.check_updates, |ui| {
-                ui.checkbox(&mut cfg.auto_update, tr("Installale da sola quando Scovo non è in uso (anche sulla chiavetta)"));
-            });
-            if cfg.auto_update && !self.can_update.get_or_insert_with(crate::update::can_write_here).to_owned() {
-                ui.label(RichText::new(tr("La cartella di Scovo è di sola lettura: gli aggiornamenti vanno installati a mano.")).size(12.5).color(p.busy));
+            if page == 7 {
+                card(ui, p, |ui| self.plugin_settings(ui, &mut cfg, p));
             }
-            if crate::update::previous().is_some() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Qualcosa non va dopo l'aggiornamento?")).color(p.text2));
-                    if ui.small_button(tr("Torna alla versione precedente")).clicked() {
-                        match crate::update::rollback() {
-                            Ok(()) => std::process::exit(0),
-                            Err(e) => crate::log::error(&format!("rollback failed: {e}")),
+
+            if page == 8 {
+                // ----- updates and about -----
+                group(ui, tr("Informazioni"), p, |ui| {
+                    ui.label(RichText::new(format!("Scovo {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
+                    ui.label(RichText::new(tr("Creato da Kushniriuk D.")).color(p.text2));
+                    note(ui, tr("Gratuito e open source, licenza MIT. Nessuna telemetria: tutto resta sul tuo PC."), p);
+                    ui.hyperlink_to("github.com/dimakushniriuk-art/profind", REPO_URL);
+                });
+                group(ui, tr("Aggiornamenti"), p, |ui| {
+                    switch(ui, &mut cfg.check_updates, tr("Controlla se ci sono nuove versioni"), p);
+                    ui.add_enabled_ui(cfg.check_updates, |ui| {
+                        switch(ui, &mut cfg.auto_update, tr("Installale da sola quando Scovo non è in uso (anche sulla chiavetta)"), p);
+                    });
+                    if cfg.auto_update && !self.can_update.get_or_insert_with(crate::update::can_write_here).to_owned() {
+                        ui.add(egui::Label::new(RichText::new(tr("La cartella di Scovo è di sola lettura: gli aggiornamenti vanno installati a mano.")).size(12.5).color(p.busy)).wrap());
+                    }
+                    if crate::update::previous().is_some() {
+                        note(ui, tr("Qualcosa non va dopo l'aggiornamento?"), p);
+                        if ui.small_button(tr("Torna alla versione precedente")).clicked() {
+                            match crate::update::rollback() {
+                                Ok(()) => std::process::exit(0),
+                                Err(e) => crate::log::error(&format!("rollback failed: {e}")),
+                            }
                         }
                     }
                 });
-            }
-            ui.horizontal(|ui| {
-                if ui.button(tr("Segnala un problema")).clicked() {
-                    self.shared.hold_focus();
-                    platform::open(&report_url());
-                }
-                if ui.button(tr("Apri il log degli errori")).clicked() {
-                    self.shared.hold_focus();
-                    if crate::log::path().exists() {
-                        platform::open(&crate::log::path().to_string_lossy());
-                    } else {
-                        let c = self.shared.ctx.clone();
-                        self.toast(&c, tr("Nessun errore registrato"));
+                group(ui, tr("Salute e memoria"), p, |ui| {
+                    let mem = platform::memory_used();
+                    let ix_bytes = self.engine.index.read().mem_bytes();
+                    note(ui, &format!("{}: {} · {}: {}", tr("Memoria usata"), mem.map(human_size).unwrap_or_else(|| "?".into()), tr("di cui indice"), human_size(ix_bytes as u64)), p);
+                    let health = self.engine.health.lock().clone();
+                    match &health {
+                        Some(h) => {
+                            let when = human_date(h.at as i64 * 1000);
+                            let state = if h.repaired {
+                                tr("indice ricostruito perché non era più allineato al disco").to_string()
+                            } else if h.healthy() {
+                                format!("{} ({}/{} {})", tr("indice in ordine"), h.checked - h.missing, h.checked, tr("file controllati presenti"))
+                            } else {
+                                tr("indice da ricostruire").to_string()
+                            };
+                            note(ui, &format!("{}: {state} · {when} · {} ms", tr("Ultimo controllo"), h.took_ms), p);
+                        }
+                        None => note(ui, tr("Il primo controllo dell'indice parte 3 minuti dopo l'avvio, poi ogni 6 ore."), p),
                     }
-                }
-            });
-            ui.add_space(8.0);
-            ui.label(RichText::new(format!("{} {}", tr("Impostazioni salvate in"), Config::path().display())).size(12.5).color(p.text2));
+                    if ui.button(tr("Controlla l'indice ora")).clicked() {
+                        let e = self.engine.clone();
+                        std::thread::spawn(move || {
+                            e.health_check();
+                        });
+                    }
+                });
+                group(ui, tr("Problemi"), p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(tr("Segnala un problema")).clicked() {
+                            self.shared.hold_focus();
+                            platform::open(&report_url());
+                        }
+                        if ui.button(tr("Apri il log degli errori")).clicked() {
+                            self.shared.hold_focus();
+                            if crate::log::path().exists() {
+                                platform::open(&crate::log::path().to_string_lossy());
+                            } else {
+                                let c = self.shared.ctx.clone();
+                                self.toast(&c, tr("Nessun errore registrato"));
+                            }
+                        }
+                    });
+                    note(ui, &format!("{} {}", tr("Impostazioni salvate in"), Config::path().display()), p);
+                });
             }
+            ui.add_space(12.0);
         });
 
         #[cfg(windows)]
@@ -3938,6 +3942,58 @@ impl App {
         if rebuild_now {
             let ctx = self.shared.ctx.clone();
             self.engine.rebuild(move |_| ctx.request_repaint());
+        }
+    }
+
+    /// First settings page: a search box and the list of pages, like the
+    /// Settings app on a phone. Tapping a row opens that page.
+    fn settings_home(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let r = ui.add(egui::TextEdit::singleline(&mut self.settings_query).desired_width(ui.available_width()).hint_text(tr("Cerca nelle impostazioni")));
+        let q = self.settings_query.trim().to_lowercase();
+        let hits: Vec<usize> = (0..SETTINGS_PAGES.len())
+            .filter(|&k| {
+                let (title, _, _, keys) = SETTINGS_PAGES[k];
+                q.is_empty() || tr(title).to_lowercase().contains(&q) || keys.split(',').any(|w| tr(w.trim()).to_lowercase().contains(&q) || w.trim().to_lowercase().contains(&q))
+            })
+            .collect();
+        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some(&k) = hits.first() {
+                self.settings_tab = k as u8;
+            }
+        }
+        ui.add_space(6.0);
+        if hits.is_empty() {
+            note(ui, tr("Nessuna impostazione trovata"), p);
+            return;
+        }
+        card(ui, p, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let w = ui.available_width();
+            for (n, &k) in hits.iter().enumerate() {
+                let (title, icon, rgb, _) = SETTINGS_PAGES[k];
+                let (row, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, tr(title)));
+                if resp.hovered() || resp.has_focus() {
+                    ui.painter().rect_filled(row.expand2(vec2(6.0, 0.0)), CornerRadius::same(8), p.chip_hover);
+                }
+                let ic = Rect::from_min_size(pos2(row.left(), row.center().y - 14.0), vec2(28.0, 28.0));
+                ui.painter().rect_filled(ic, CornerRadius::same(7), Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                paint_settings_icon(ui.painter(), ic, icon);
+                ui.painter().text(pos2(ic.right() + 12.0, row.center().y), Align2::LEFT_CENTER, tr(title), FontId::proportional(15.0), p.text);
+                let c = pos2(row.right() - 8.0, row.center().y);
+                ui.painter().line(vec![c + vec2(-4.0, -5.0), c, c + vec2(-4.0, 5.0)], Stroke::new(1.8, p.text3));
+                if n + 1 < hits.len() {
+                    ui.painter().hline(ic.right() + 12.0..=row.right(), row.bottom(), Stroke::new(1.0, p.line));
+                }
+                if resp.clicked() {
+                    self.settings_tab = k as u8;
+                }
+            }
+        });
+        ui.add_space(10.0);
+        if ui.link(tr("Sintassi di ricerca e scorciatoie (F1)")).clicked() {
+            self.help_open = true;
         }
     }
 }
@@ -4005,15 +4061,166 @@ fn arrow_button(ui: &mut egui::Ui, dir: u8, enabled: bool) -> bool {
 }
 
 fn section(ui: &mut egui::Ui, title: &str, p: &Palette) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title.to_uppercase()).size(12.5).strong().color(p.text3));
-    let r = ui.available_rect_before_wrap();
-    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.line));
-    ui.add_space(4.0);
+    ui.add_space(12.0);
+    ui.label(RichText::new(title.to_uppercase()).size(12.0).strong().color(p.text3));
+}
+
+/// The settings list (title, icon, icon colour, search words). The index is
+/// the page number kept in `settings_tab`.
+pub const SETTINGS_HOME: u8 = 255;
+const SETTINGS_PAGES: &[(&str, u8, [u8; 3], &str)] = &[
+    ("Aspetto", 0, [10, 132, 255], "Tema, Colore, Vetro, Contrasto elevato, Dimensione testo, Righe, Larghezza della finestra, Lingua, scuro, chiaro"),
+    ("Tasti e avvio", 1, [142, 142, 147], "Scorciatoia, Avvio, Doppio Ctrl, Windows, hotkey"),
+    ("Dove cercare", 2, [52, 199, 89], "Dischi e cartelle, Cloud e rete, Escludi, Indice, NAS, OneDrive, USB, NTFS, Ricostruisci indice ora"),
+    ("Contenuto e IA", 3, [255, 149, 0], "Contenuto dei file, OCR, Intelligenza artificiale locale, PDF, Word, batteria, foto"),
+    ("Risultati", 4, [88, 86, 214], "Ordinamento, Gruppi, Filtri, Ordina per, Sintassi di ricerca"),
+    ("Organizza", 5, [255, 204, 0], "Regole automatiche, Pulizia guidata, Raccolte, Cronologia"),
+    ("Privacy e sicurezza", 6, [255, 59, 48], "Cartelle private, PIN, Windows Hello, Avvisi, ransomware"),
+    ("Plugin", 7, [175, 82, 222], "WebAssembly, wasm, Rust"),
+    ("Aggiornamenti e info", 8, [100, 100, 110], "Informazioni, Aggiornamenti, Salute e memoria, Segnala un problema, log, versione, licenza, Kushniriuk"),
+];
+
+/// Title shown in the header for a settings page.
+pub fn settings_title(page: u8) -> &'static str {
+    SETTINGS_PAGES.get(page as usize).map(|p| tr(p.0)).unwrap_or_else(|| tr("Impostazioni"))
+}
+
+/// White pictogram on a settings icon tile.
+fn paint_settings_icon(painter: &egui::Painter, r: Rect, icon: u8) {
+    let c = r.center();
+    let w = Color32::WHITE;
+    let s = Stroke::new(1.8, w);
+    match icon {
+        // appearance: half-filled circle
+        0 => {
+            painter.circle_stroke(c, 7.5, s);
+            let pts: Vec<Pos2> = (0..=16).map(|k| {
+                let a = std::f32::consts::PI * (0.5 + k as f32 / 16.0);
+                c + vec2(a.cos(), a.sin()) * 7.5
+            }).collect();
+            painter.add(Shape::convex_polygon(pts, w, Stroke::NONE));
+        }
+        // keys: a key cap with a power line
+        1 => {
+            painter.rect_stroke(Rect::from_center_size(c, vec2(16.0, 12.0)), CornerRadius::same(3), s, egui::StrokeKind::Middle);
+            painter.hline(c.x - 4.0..=c.x + 4.0, c.y + 2.0, s);
+        }
+        // where to search: drive
+        2 => {
+            painter.rect_stroke(Rect::from_center_size(c, vec2(16.0, 10.0)), CornerRadius::same(2), s, egui::StrokeKind::Middle);
+            painter.circle_filled(c + vec2(4.5, 0.0), 1.6, w);
+        }
+        // contents: page with lines
+        3 => {
+            painter.rect_stroke(Rect::from_center_size(c, vec2(12.0, 16.0)), CornerRadius::same(2), s, egui::StrokeKind::Middle);
+            for dy in [-3.0, 0.5, 4.0] {
+                painter.hline(c.x - 3.0..=c.x + 3.0, c.y + dy, Stroke::new(1.4, w));
+            }
+        }
+        // results: list
+        4 => {
+            for dy in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(c + vec2(-6.0, dy), 1.5, w);
+                painter.hline(c.x - 3.0..=c.x + 7.0, c.y + dy, s);
+            }
+        }
+        // organize: folder
+        5 => {
+            let body = Rect::from_center_size(c + vec2(0.0, 1.5), vec2(17.0, 11.0));
+            painter.rect_filled(Rect::from_min_size(body.min - vec2(0.0, 3.0), vec2(7.0, 4.0)), CornerRadius::same(1), w);
+            painter.rect_filled(body, CornerRadius::same(2), w);
+        }
+        // privacy: lock
+        6 => paint_lock(painter, c, w),
+        // plugins: four blocks
+        7 => {
+            for (dx, dy) in [(-4.0, -4.0), (4.0, -4.0), (-4.0, 4.0), (4.0, 4.0)] {
+                painter.rect_filled(Rect::from_center_size(c + vec2(dx, dy), vec2(6.0, 6.0)), CornerRadius::same(1), w);
+            }
+        }
+        // info: "i" in a circle
+        _ => {
+            painter.circle_stroke(c, 8.0, s);
+            painter.circle_filled(c + vec2(0.0, -4.0), 1.4, w);
+            painter.vline(c.x, c.y - 1.0..=c.y + 4.5, s);
+        }
+    }
+}
+
+/// Rounded block that holds a group of settings.
+fn card<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(p.chip)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.0;
+            add(ui)
+        })
+        .inner
+}
+
+/// Grey heading followed by a rounded block.
+fn group<R>(ui: &mut egui::Ui, title: &str, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    section(ui, title, p);
+    card(ui, p, add)
+}
+
+/// Small grey explanation that wraps to the width.
+fn note(ui: &mut egui::Ui, text: &str, p: &Palette) {
+    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.text3)).wrap());
+}
+
+/// On/off switch on the left with its label next to it (wraps).
+fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str, p: &Palette) -> egui::Response {
+    let sw = vec2(36.0, 20.0);
+    let gap = 10.0;
+    let w = ui.available_width();
+    let galley = egui::WidgetText::from(label).into_galley(ui, Some(egui::TextWrapMode::Wrap), w - sw.x - gap, egui::TextStyle::Body);
+    let h = galley.size().y.max(sw.y);
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, *on, label));
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let line_h = ui.text_style_height(&egui::TextStyle::Body);
+    let top = rect.top() + ((line_h.max(sw.y) - sw.y) / 2.0);
+    let s = Rect::from_min_size(pos2(rect.left(), top), sw);
+    let dim = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
+    let off = p.text3.gamma_multiply(0.45);
+    let fill = off.lerp_to_gamma(p.accent, t);
+    ui.painter().rect_filled(s, CornerRadius::same(10), dim(fill));
+    if resp.has_focus() {
+        ui.painter().rect_stroke(s.expand(2.0), CornerRadius::same(12), Stroke::new(1.5, p.accent), egui::StrokeKind::Outside);
+    }
+    let x = egui::lerp(s.left() + 10.0..=s.right() - 10.0, t);
+    ui.painter().circle_filled(pos2(x, s.center().y), 8.0, dim(Color32::WHITE));
+    let text_top = rect.top() + ((sw.y - line_h).max(0.0) / 2.0);
+    ui.painter().galley(pos2(s.right() + gap, text_top), galley, dim(p.text));
+    resp
+}
+
+/// Label followed by a drop-down list, both on the left.
+fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, val: &mut T, opts: &[(T, &str)]) -> bool {
+    let before = *val;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        let cur = opts.iter().find(|o| o.0 == *val).map(|o| o.1).unwrap_or("");
+        egui::ComboBox::from_id_salt(label).selected_text(cur).show_ui(ui, |ui| {
+            for (v, l) in opts {
+                ui.selectable_value(val, *v, *l);
+            }
+        });
+    });
+    *val != before
 }
 
 fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove: Option<&mut dyn FnMut()>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let info = status.roots.iter().find(|r| r.path.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(path.trim_end_matches(['\\', '/'])));
         let (dot, text) = match info {
             Some(r) if r.mode == "mft" => (p.ok, format!("{} · {} {}", tr("istantaneo"), thousands(r.count as u64), tr("elementi"))),
@@ -4025,13 +4232,11 @@ fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove
         let (r, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
         ui.painter().circle_filled(r.center(), 3.5, dot);
         ui.label(RichText::new(path).strong());
-        ui.label(RichText::new(text).color(p.text3));
+        ui.label(RichText::new(text).size(12.5).color(p.text3));
         if let Some(remove) = remove {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button(tr("Rimuovi")).clicked() {
-                    remove();
-                }
-            });
+            if ui.small_button(tr("Rimuovi")).clicked() {
+                remove();
+            }
         }
     });
 }
@@ -5000,16 +5205,12 @@ impl App {
     /// Settings for search by meaning: on/off, model download, progress.
     fn semantic_settings(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &crate::theme::Palette) {
         use crate::semantic::State;
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.checkbox(&mut cfg.semantic, tr("Cerca anche per significato (IA locale, funziona senza internet)"));
-        });
+        switch(ui, &mut cfg.semantic, tr("Cerca anche per significato (IA locale, funziona senza internet)"), p);
         if !cfg.semantic {
             return;
         }
         let s = self.engine.semantic.clone();
-        ui.horizontal(|ui| {
-            ui.add_space(48.0);
+        ui.horizontal_wrapped(|ui| {
             match s.state() {
                 State::Missing => {
                     ui.label(RichText::new(tr("Serve un modello da scaricare una volta sola")).color(p.text3));
@@ -5050,10 +5251,7 @@ impl App {
     fn vision_settings(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &crate::theme::Palette) {
         use crate::vision::State;
         let was = cfg.vision;
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.checkbox(&mut cfg.vision, tr("Cerca nelle foto per quello che mostrano (IA locale)"));
-        });
+        switch(ui, &mut cfg.vision, tr("Cerca nelle foto per quello che mostrano (IA locale)"), p);
         if !cfg.vision {
             return;
         }
@@ -5062,8 +5260,7 @@ impl App {
             let e = self.engine.clone();
             std::thread::spawn(move || e.refresh_vision());
         }
-        ui.horizontal(|ui| {
-            ui.add_space(48.0);
+        ui.horizontal_wrapped(|ui| {
             match v.state() {
                 State::Missing => {
                     ui.label(RichText::new(tr("Serve un modello da scaricare una volta sola")).color(p.text3));
@@ -5101,12 +5298,7 @@ impl App {
     }
 
     fn plugin_settings(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &crate::theme::Palette) {
-        section(ui, tr("Plugin"), p);
-        // Rows above can be wider than the panel: wrap to what is visible.
-        let w = (ui.clip_rect().right() - ui.cursor().left() - 10.0).max(120.0);
-        ui.allocate_ui(vec2(w, 0.0), |ui| {
-            ui.add(egui::Label::new(RichText::new(tr("Plugin scritti in Rust e compilati in WebAssembly (.wasm): leggono nuovi tipi di file o aggiungono comandi al menu. Girano isolati, senza accesso a file, rete o sistema.")).size(12.5).color(p.text3)).wrap());
-        });
+        note(ui, tr("Plugin scritti in Rust e compilati in WebAssembly (.wasm): leggono nuovi tipi di file o aggiungono comandi al menu. Girano isolati, senza accesso a file, rete o sistema."), p);
         let list = crate::plugins::list();
         let mut changed = false;
         if list.is_empty() {
@@ -5141,10 +5333,7 @@ impl App {
                 }
                 (None, None) => tr("spento").to_string(),
             };
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                ui.label(RichText::new(detail).size(12.5).color(if error.is_some() { Color32::from_rgb(230, 110, 90) } else { p.text3 }));
-            });
+            ui.add(egui::Label::new(RichText::new(detail).size(12.5).color(if error.is_some() { Color32::from_rgb(230, 110, 90) } else { p.text3 })).wrap());
         }
         ui.horizontal(|ui| {
             if ui.button(tr("Apri la cartella dei plugin")).clicked() {
