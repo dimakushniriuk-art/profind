@@ -10,7 +10,7 @@ Creato da **Kushniriuk D.**
 
 ## Scaricare
 
-Dalla pagina [Releases](https://github.com/dimakushniriuk-art/scovo/releases) scarica `Scovo-x64.exe` (PC normali) o `Scovo-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
+Dalla pagina [Releases](https://github.com/dimakushniriuk-art/profind/releases) scarica `Scovo-x64.exe` (PC normali) o `Scovo-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
 
 Scovo gira come un programma normale. Per l'**indice istantaneo** (lettura diretta della tabella NTFS, milioni di file in pochi secondi e aggiornamento in tempo reale) un piccolo aiutante di Scovo legge i dischi con i permessi di amministratore: Windows lo chiede **una volta sola** (UAC), poi Scovo registra un'attività pianificata su quel PC e non lo chiede più. Si può spegnere in Impostazioni › Indice; se dici di no, Scovo scorre le cartelle normalmente (più lento, senza aggiornamento in tempo reale). L'aiutante comunica solo con la finestra di Scovo dell'utente che l'ha avviato e si chiude con lei.
 
@@ -21,6 +21,7 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - La chiavetta deve avere spazio per l'indice del contenuto (al massimo quanto impostato, 4 GB di default) e, se la usi, per il modello della ricerca per significato (circa 470 MB).
 - L'avvio automatico funziona solo se la chiavetta è inserita quando accedi a Windows.
 - Se la chiavetta è in sola lettura, Scovo usa `%APPDATA%\Scovo` sul PC.
+- **Aggiornamenti sulla chiavetta**: con "Installale da sola" (Impostazioni › Info) la nuova versione si scarica, si verifica con SHA-256 e sostituisce l'exe sulla chiavetta quando Scovo non è in uso da 2 minuti. La versione precedente resta accanto (`scovo.old.exe`) e "Torna alla versione precedente" la ripristina. Spenta di default: senza, Scovo chiede prima di installare.
 - Usata su più PC, la chiavetta tiene **impostazioni, preferiti, etichette e ricerche salvate in comune**, e un **indice separato per ogni PC** (`Scovo-data\pc\NOME-PC`). Gli indici di altri PC si vedono ed eliminano nelle impostazioni.
 
 ## Uso
@@ -98,6 +99,21 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Ricerca per significato** (facoltativa, spenta di default): trova documenti che parlano di ciò che cerchi anche con parole diverse (es. "contratto affitto" trova "locazione"). Usa il modello [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (licenza MIT, circa 470 MB), scaricato una sola volta su richiesta e poi eseguito sul PC, senza internet.
 - Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\Scovo`.
 
+## Cloud, NAS e dischi scollegati
+
+- **OneDrive, Google Drive, Dropbox e iCloud**: Impostazioni › Indice › Cloud e rete mostra le cartelle trovate sul PC, con "Aggiungi" se non sono già nell'indice.
+- **File solo online**: si trovano per nome, ma Scovo non ne legge mai il contenuto da solo (contenuto, foto, duplicati), così il servizio cloud non li scarica.
+- **NAS e cartelle di rete**: aggiungi il percorso `\\server\cartella`; viene riscansionato a intervalli (Indice › Riscansiona).
+- **Dischi scollegati**: per dischi USB, altri dischi e cartelle di rete Scovo salva l'elenco dei file. Quando non sono collegati i loro file restano cercabili, segnati "scollegato"; aprirli dice che il disco non c'è.
+
+![Disco scollegato](docs/scollegati.png)
+
+## Plugin
+
+Plugin scritti in Rust e compilati in WebAssembly aggiungono nuovi tipi di file alla ricerca nel contenuto e comandi al menu del tasto destro. Girano isolati (nessun accesso a file, rete o sistema). Come scriverne uno: [PLUGINS.md](PLUGINS.md); esempio pronto in [plugins/esempio](plugins/esempio) (sottotitoli `.srt`/`.vtt` e "Conta parole").
+
+![Cloud e plugin](docs/cloud-plugin.png)
+
 ## Foto e file simili
 
 - **Cerca nelle foto per quello che mostrano**: `foto:"cane in spiaggia"`, oppure in italiano normale "foto con un cane al mare". Si attiva in Impostazioni › Contenuto e scarica una volta sola il modello CLIP (circa 610 MB, da huggingface.co). Tutto avviene sul PC, senza internet. Le foto vengono analizzate in background, ogni 20 minuti si aggiungono le nuove. Senza modello la ricerca cerca le parole nei nomi delle immagini.
@@ -115,7 +131,7 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 
 Scovo non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:
 
-- il controllo degli aggiornamenti su GitHub Releases, al massimo una volta al giorno, disattivabile nelle impostazioni; l'aggiornamento si installa solo se lo confermi, e solo dopo la verifica SHA-256;
+- il controllo degli aggiornamenti su GitHub Releases, al massimo una volta al giorno, disattivabile nelle impostazioni; l'aggiornamento si installa solo se lo confermi (o da solo, se attivi "Installale da sola"), e solo dopo la verifica SHA-256;
 - solo se attivi la ricerca per significato o nelle foto e premi "Scarica il modello", il download del modello da huggingface.co;
 - "Segnala un problema", che apre una segnalazione precompilata su GitHub nel tuo browser; non parte nulla senza di te.
 
@@ -128,17 +144,18 @@ Windows 10 22H2 o Windows 11, x64 o ARM64. Schermi ad alta risoluzione e più mo
 ## Limiti noti
 
 - Se avvii Scovo tu stesso "come amministratore", Windows non permette di trascinare i file verso Esplora file: avvialo normalmente.
-- Gli exe non sono ancora firmati digitalmente: al primo avvio SmartScreen può mostrare un avviso.
+- Gli exe non sono ancora firmati digitalmente: al primo avvio SmartScreen può mostrare un avviso. La build è pronta per Azure Trusted Signing: si attiva da sola quando nel repository ci sono i segreti `AZURE_*`.
 
 ## Sviluppo
 
 ```
 cargo test
 cargo build --release          # su Windows: target/release/scovo.exe
+scovo.exe --self-test          # prova rapida senza finestra (codice di uscita 0 = tutto a posto)
 SCOVO_ROOT=~/cartella cargo run   # su Linux, solo per lo sviluppo dell'interfaccia
 ```
 
-Rilascio: crea un tag `vX.Y.Z`; la build pubblica una release in bozza con gli exe x64 e ARM64 e i loro hash. I modelli per winget sono in [packaging/winget](packaging/winget).
+Ogni modifica viene provata su Windows x64 e su un vero PC Windows ARM64 (runner `windows-11-arm` di GitHub). Rilascio: crea un tag `vX.Y.Z`; la build pubblica una release in bozza con gli exe x64 e ARM64 e i loro hash. I modelli per winget sono in [packaging/winget](packaging/winget).
 
 ## Licenza
 

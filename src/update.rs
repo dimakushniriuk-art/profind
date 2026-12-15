@@ -1,10 +1,12 @@
-//! Update check against GitHub Releases. Nothing is installed without the
-//! user pressing "Install"; downloads are verified against the SHA-256
-//! published with the release before the executable is replaced.
+//! Update check against GitHub Releases. By default nothing is installed
+//! without the user pressing "Install"; with "install by itself" on, the
+//! update waits until Scovo is not in use. Downloads are verified against
+//! the SHA-256 published with the release before the executable is
+//! replaced, and the previous version stays next to it for a rollback.
 
 use sha2::{Digest, Sha256};
 
-const API: &str = "https://api.github.com/repos/dimakushniriuk-art/scovo/releases/latest";
+const API: &str = "https://api.github.com/repos/dimakushniriuk-art/profind/releases/latest";
 
 #[derive(Clone, Debug)]
 pub struct Update {
@@ -86,11 +88,42 @@ pub fn install(u: &Update) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Removes the previous executable left by an update.
+/// Removes what a rollback left behind. The previous version
+/// (`scovo.old.exe`) is kept, so the update can be undone.
 pub fn cleanup() {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_extension("old.exe"));
+        let _ = std::fs::remove_file(exe.with_extension("discarded.exe"));
     }
+}
+
+/// The version before the last update, if it is still next to Scovo.
+pub fn previous() -> Option<std::path::PathBuf> {
+    let old = std::env::current_exe().ok()?.with_extension("old.exe");
+    old.is_file().then_some(old)
+}
+
+/// Can Scovo replace itself here? False on a read-only stick or folder.
+pub fn can_write_here() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let probe = exe.with_extension("write-test");
+    let ok = std::fs::write(&probe, b"x").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// Goes back to the version before the last update and restarts it.
+pub fn rollback() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let old = exe.with_extension("old.exe");
+    let discarded = exe.with_extension("discarded.exe");
+    let _ = std::fs::remove_file(&discarded);
+    std::fs::rename(&exe, &discarded)?;
+    if let Err(e) = std::fs::rename(&old, &exe) {
+        let _ = std::fs::rename(&discarded, &exe);
+        return Err(e);
+    }
+    std::process::Command::new(&exe).arg("--rolled-back").spawn()?;
+    Ok(())
 }
 
 /// HTTPS GET through the Windows HTTP stack (WinHTTP): system proxy and

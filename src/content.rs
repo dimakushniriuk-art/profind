@@ -319,8 +319,11 @@ impl Content {
             writer.delete_term(Term::from_field_text(self.fields.path, path));
             self.read.fetch_add(1, Ordering::Relaxed);
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let text = if extract::supported(&ext, limits.ocr) { extract::extract(p, limits.ocr) } else { None };
-            let meta = if crate::metadata::supported(&ext) { crate::metadata::read(p) } else { None };
+            // Online-only cloud files stay findable by name; reading them
+            // would download them.
+            let online = crate::cloud::online_only(p);
+            let text = if !online && extract::supported(&ext, limits.ocr) { extract::extract(p, limits.ocr) } else { None };
+            let meta = if !online && crate::metadata::supported(&ext) { crate::metadata::read(p) } else { None };
             if text.is_some() || meta.is_some() {
                 let mut body = text.unwrap_or_default();
                 if let Some(m) = &meta {

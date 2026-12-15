@@ -1,0 +1,16 @@
+[package]
+name = "scovo-plugin-sottotitoli"
+version = "1.0.0"
+edition = "2021"
+description = "Plugin di esempio per Scovo: cerca dentro i sottotitoli .srt e .vtt e conta le parole di un file"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

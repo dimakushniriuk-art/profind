@@ -100,6 +100,12 @@ impl Engine {
         e
     }
 
+    /// Roots that are not connected now (lower case), whose files come from
+    /// the list saved last time.
+    pub fn offline_roots(&self) -> Vec<String> {
+        self.status.lock().roots.iter().filter(|r| r.mode == "offline").map(|r| r.path.to_lowercase()).collect()
+    }
+
     pub fn status(&self) -> Status {
         let mut s = self.status.lock().clone();
         if !s.indexing {
@@ -580,7 +586,11 @@ impl Engine {
                 .collect()
         };
         let v = self.vision.clone();
-        std::thread::spawn(move || v.refresh(images));
+        std::thread::spawn(move || {
+            // Cloud files that are only online would be downloaded: skip them.
+            let images = images.into_iter().filter(|(p, _)| !crate::cloud::online_only(std::path::Path::new(p))).collect();
+            v.refresh(images)
+        });
     }
 
     pub fn refresh_semantic(self: &Arc<Self>) {
@@ -920,16 +930,28 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
         let slot = ix.add_root(path.clone());
         let mode = match src {
             Source::Mft(v, recs) => {
+                if crate::offline::worth_keeping(&path) {
+                    crate::offline::save(&path, root_id, recs.clone());
+                }
                 ix.add_records(slot, root_id, recs);
                 volumes.push((slot, v));
                 "mft"
             }
             Source::Walk(recs) => {
                 all_live = false;
+                if crate::offline::worth_keeping(&path) {
+                    crate::offline::save(&path, root_id, recs.clone());
+                }
                 ix.add_records(slot, root_id, recs);
                 "scan"
             }
-            Source::Offline => "offline",
+            Source::Offline => {
+                // Not connected: the list from last time, marked offline.
+                if let Some((rid, recs)) = crate::offline::load(&path) {
+                    ix.add_records(slot, rid, recs);
+                }
+                "offline"
+            }
         };
         st.roots.push(RootInfo { path, mode, count: ix.len() - before });
     }
@@ -1013,9 +1035,16 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
         let slot = ix.add_root(path.clone());
         let tag = folder_tag(n);
         let mode = if std::path::Path::new(path).is_dir() {
-            ix.add_records(slot, tag, walk_records(path, tag, &cfg));
+            let recs = walk_records(path, tag, &cfg);
+            if n > 0 {
+                crate::offline::save(path, tag, recs.clone());
+            }
+            ix.add_records(slot, tag, recs);
             "scan"
         } else {
+            if let Some((rid, recs)) = crate::offline::load(path) {
+                ix.add_records(slot, rid, recs);
+            }
             "offline"
         };
         st.roots.push(RootInfo { path: path.clone(), mode, count: ix.len() - before });

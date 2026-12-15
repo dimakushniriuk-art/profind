@@ -65,8 +65,13 @@ pub struct Config {
     pub semantic: bool,
     /// Search inside photos with a local AI model (downloaded on request).
     pub vision: bool,
+    /// Plugin files (`*.wasm`) the user turned off.
+    pub plugins_off: Vec<String>,
     /// Look for new versions on GitHub Releases (install only on request).
     pub check_updates: bool,
+    /// Install updates without asking, while Scovo is hidden (the previous
+    /// version is kept and can be restored).
+    pub auto_update: bool,
     /// Last update check, ms since epoch (checks at most once a day).
     pub last_update_check: i64,
     /// Automatic rules (move or copy matching files).
@@ -222,7 +227,9 @@ impl Default for Config {
             pause_when_busy: true,
             semantic: false,
             vision: false,
+            plugins_off: Vec::new(),
             check_updates: true,
+            auto_update: false,
             last_update_check: 0,
             rules: Vec::new(),
             private_folders: Vec::new(),

@@ -42,6 +42,7 @@ candle-transformers = "0.11"
 tokenizers = { version = "0.23", default-features = false, features = ["unstable_wasm"] }
 # Fast pure-Rust compression for the saved index.
 lz4_flex = "0.14"
+wasmi = "2"
 # Content of e-mails (.eml), Outlook messages (.msg) and mailboxes (.pst), 7-Zip archives: all pure Rust.
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 cfb = "0.17"
@@ -99,3 +100,6 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+[dev-dependencies]
+wat = "1"

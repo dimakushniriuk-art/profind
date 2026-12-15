@@ -133,6 +133,8 @@ enum RowAction {
     Shred,
     /// Files that look like this one (photos, documents, names).
     Similar,
+    /// A command from a plugin, by its place in `plugins::commands()`.
+    Plugin(usize),
 }
 
 /// "Copia percorso come": label and how to write the path.
@@ -263,6 +265,12 @@ pub struct App {
     rule_preview: Option<(usize, Vec<(String, String)>)>,
     /// Message from a background job (ZIP), shown as a toast.
     bg_toast: Arc<Mutex<Option<String>>>,
+    /// What a plugin command answered: (title, text, still running).
+    plugin_out: Arc<Mutex<Option<(String, String, bool)>>>,
+    /// Cloud folders found on this PC (looked up when settings open).
+    cloud: Option<Vec<crate::cloud::Folder>>,
+    /// Can the executable be replaced (not a read-only folder)? Checked once.
+    can_update: Option<bool>,
     /// The keyboard shortcuts page (F1 or "?").
     help_open: bool,
     /// Settings page shown: 0 general, 1 index, 2 contents, 3 results, 4 about.
@@ -383,6 +391,9 @@ impl App {
                 (v.split('|').map(String::from).collect(), r)
             }),
             bg_toast: Default::default(),
+            plugin_out: Default::default(),
+            cloud: None,
+            can_update: None,
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
             settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0) } else { 0 },
             welcome_step: 0,
@@ -404,6 +415,12 @@ impl App {
             rule_preview: None,
         };
         app.check_updates_later();
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|a| a == "--updated") {
+            *app.bg_toast.lock() = Some(format!("{} {}", tr("Scovo aggiornato alla versione"), env!("CARGO_PKG_VERSION")));
+        } else if args.iter().any(|a| a == "--rolled-back") {
+            *app.bg_toast.lock() = Some(format!("{} {}", tr("Tornato alla versione"), env!("CARGO_PKG_VERSION")));
+        }
         if cfg!(debug_assertions) && std::env::var("SCOVO_CLEANUP").is_ok() {
             app.open_cleanup();
         }
@@ -419,14 +436,32 @@ impl App {
         if !cfg.check_updates || now - cfg.last_update_check < 86_400_000 {
             return;
         }
-        let (slot, engine, ctx) = (self.update.clone(), self.engine.clone(), self.shared.ctx.clone());
+        let (slot, engine, ctx, shared) = (self.update.clone(), self.engine.clone(), self.shared.ctx.clone(), self.shared.clone());
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(15));
             let found = crate::update::check();
             let _ = engine.update_config(|c| c.last_update_check = now);
-            if found.is_some() {
-                *slot.lock() = found;
+            let Some(u) = found else { return };
+            if !(engine.config().auto_update && crate::update::can_write_here()) {
+                *slot.lock() = Some(u);
                 ctx.request_repaint();
+                return;
+            }
+            // Automatic: wait until Scovo has been out of the way for 2 minutes.
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                let idle = !platform::is_foreground(shared.hwnd) && now_ms().saturating_sub(shared.shown_at.load(Ordering::Relaxed)) > 120_000;
+                if idle {
+                    break;
+                }
+            }
+            match crate::update::install(&u) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    crate::log::error(&format!("automatic update failed: {e:?}"));
+                    *slot.lock() = Some(u); // offer it by hand instead
+                    ctx.request_repaint();
+                }
             }
         });
     }
@@ -547,6 +582,9 @@ impl App {
                 // Windows took the mouse-up during the drag: forget the press.
                 ctx.input_mut(|i| i.pointer = Default::default());
             }
+            RowAction::Open if !std::path::Path::new(&path).exists() && is_under(&self.engine.offline_roots(), &path) => {
+                self.toast(ctx, tr("Il disco o la cartella di rete di questo file non è collegato").to_string());
+            }
             RowAction::Open => {
                 crate::recent::record(&path);
                 crate::assist::remember(&self.query);
@@ -564,6 +602,19 @@ impl App {
             RowAction::Rename if many => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Rename => self.renaming = Some((self.sel, name)),
             RowAction::Shred => self.shred_confirm = Some(targets),
+            RowAction::Plugin(k) => {
+                if let Some((plugin, cmd)) = crate::plugins::commands().into_iter().nth(k) {
+                    let out = self.plugin_out.clone();
+                    let title = format!("{} · {}", cmd.label, file_name(&path));
+                    *out.lock() = Some((title.clone(), String::new(), true));
+                    let c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let text = crate::plugins::run(&plugin, &cmd.id, &path).unwrap_or_else(|e| format!("{}: {e}", tr("Errore")));
+                        *out.lock() = Some((title, text, false));
+                        c.request_repaint();
+                    });
+                }
+            }
             RowAction::Similar => {
                 let q = format!("simili:\"{path}\" ");
                 self.set_query(ctx, &q);
@@ -1201,6 +1252,40 @@ impl App {
                 self.shred_confirm = Some(paths);
             }
         }
+        // Answer of a plugin command.
+        let shown = self.plugin_out.lock().clone();
+        if let Some((title, text, running)) = shown {
+            let mut open = true;
+            egui::Window::new(title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 120.0))
+                .default_width(340.0)
+                .show(ctx, |ui| {
+                    if running {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(tr("Il plugin sta lavorando…")).color(p.text2));
+                        });
+                    } else {
+                        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&text).color(p.text)).selectable(true));
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if !running && ui.button(tr("Copia")).clicked() {
+                            ctx.copy_text(text.clone());
+                        }
+                        if ui.button(tr("Chiudi")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            open = false;
+                        }
+                    });
+                });
+            if !open {
+                *self.plugin_out.lock() = None;
+            }
+        }
         // Suspicious activity.
         if self.alert.is_none() {
             if let Some(a) = crate::guard::take().into_iter().next() {
@@ -1711,7 +1796,7 @@ impl App {
                 self.zoom = 1.0;
             }
         }
-        if self.tag_edit.is_some() || self.bulk.is_some() || self.coll_edit.is_some() || self.cleanup.is_some() || self.pin_prompt.is_some() || self.shred_confirm.is_some() || self.alert.is_some() {
+        if self.tag_edit.is_some() || self.bulk.is_some() || self.coll_edit.is_some() || self.cleanup.is_some() || self.pin_prompt.is_some() || self.shred_confirm.is_some() || self.alert.is_some() || self.plugin_out.lock().is_some() {
             return; // the label editor / bulk rename has the keyboard
         }
         // Ctrl+Z undoes the last file operation; with nothing to undo it
@@ -1925,6 +2010,20 @@ struct RowLook {
     tags: Vec<String>,
     /// Shorter rows (setting "Righe compatte").
     compact: bool,
+    /// On a drive or share that is not connected now.
+    offline: bool,
+}
+
+/// Is `path` inside one of `roots` (lower case)?
+fn is_under(roots: &[String], path: &str) -> bool {
+    if roots.is_empty() {
+        return false;
+    }
+    let p = path.to_lowercase();
+    roots.iter().any(|r| {
+        let r = r.trim_end_matches(['\\', '/']);
+        p.strip_prefix(r).is_some_and(|rest| rest.is_empty() || rest.starts_with(['\\', '/']))
+    })
 }
 
 /// A calculator result or a Windows command shown above the results.
@@ -2445,6 +2544,7 @@ impl App {
             let mut renaming = self.renaming.take();
             let marked = self.marked.clone();
             let tags = crate::tags::get();
+            let offline = self.engine.offline_roots();
             // New results ease in instead of popping.
             let t = if self.anim_off { 1.0 } else { (self.results_at.elapsed().as_secs_f32() / 0.12).min(1.0) };
             if t < 1.0 {
@@ -2465,7 +2565,7 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             for (k, it) in chunk.iter().enumerate() {
                                 let i = row * cols + k;
-                                let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: false };
+                                let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: false, offline: is_under(&offline, &it.path) };
                                 if let Some(a) = draw_tile(ui, it, tile, i == sel, scroll && i == sel, &look, thumbs, p) {
                                     action = Some((i, a));
                                 }
@@ -2488,7 +2588,7 @@ impl App {
                         draw_group_header(ui, it.group, count, p);
                     }
                     let rename = renaming.as_mut().filter(|(ri, _)| *ri == i).map(|(_, s)| s);
-                    let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: cfg.compact };
+                    let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: cfg.compact, offline: is_under(&offline, &it.path) };
                     if let Some(a) = draw_row(ui, it, i == sel, scroll && i == sel, &terms, p, rename, &look) {
                         action = Some((i, a));
                     }
@@ -3262,6 +3362,33 @@ impl App {
                 }
             });
 
+            // ----- cloud folders -----
+            if self.cloud.is_none() {
+                self.cloud = Some(crate::cloud::detect());
+            }
+            let found = self.cloud.clone().unwrap_or_default();
+            section(ui, tr("Cloud e rete"), p);
+            if found.is_empty() {
+                ui.label(RichText::new(tr("Nessuna cartella di OneDrive, Google Drive, Dropbox o iCloud trovata su questo PC.")).size(12.5).color(p.text2));
+            }
+            for f in &found {
+                let low = f.path.to_lowercase();
+                let covered = (cfg.all_drives && f.path.as_bytes().get(1) == Some(&b':'))
+                    || cfg.locations.iter().any(|l| l.enabled && is_under(&[l.path.to_lowercase()], &low));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(f.service).strong());
+                    ui.label(RichText::new(&f.path).color(p.text2));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if covered {
+                            ui.label(RichText::new(tr("già inclusa")).color(p.text3));
+                        } else if ui.small_button(tr("Aggiungi")).clicked() {
+                            cfg.locations.push(Location { path: f.path.clone(), enabled: true });
+                        }
+                    });
+                });
+            }
+            ui.label(RichText::new(tr("I file che sono solo online si trovano per nome, ma Scovo non ne legge il contenuto da solo, così non vengono scaricati. Per un NAS aggiungi il percorso di rete (\\\\server\\cartella). Dischi USB e cartelle di rete scollegati restano cercabili con l'elenco dell'ultima volta: i risultati sono segnati \"scollegato\".")).size(12.5).color(p.text2));
+
             // ----- instant index -----
             if cfg!(windows) {
                 section(ui, tr("Indice istantaneo"), p);
@@ -3408,7 +3535,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
-                    ui.checkbox(&mut cfg.content_ocr, tr("Leggi anche il testo nelle immagini e nei PDF scansionati (OCR, più lento)"));
+                    ui.checkbox(&mut cfg.content_ocr, tr("Testo in immagini e PDF scansionati (OCR, più lento)"));
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
@@ -3441,6 +3568,7 @@ impl App {
                 }
                 self.semantic_settings(ui, &mut cfg, p);
                 self.vision_settings(ui, &mut cfg, p);
+                self.plugin_settings(ui, &mut cfg, p);
             }
 
             }
@@ -3651,8 +3779,25 @@ impl App {
             ui.label(RichText::new(format!("Scovo {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
             ui.label(RichText::new(tr("Creato da Kushniriuk D.")).color(p.text2));
             ui.label(RichText::new(tr("Gratuito e open source, licenza MIT. Nessuna telemetria: tutto resta sul tuo PC.")).color(p.text3));
-            ui.hyperlink_to("github.com/dimakushniriuk-art/scovo", REPO_URL);
-            ui.checkbox(&mut cfg.check_updates, tr("Controlla se ci sono nuove versioni (l'installazione chiede sempre conferma)"));
+            ui.hyperlink_to("github.com/dimakushniriuk-art/profind", REPO_URL);
+            ui.checkbox(&mut cfg.check_updates, tr("Controlla se ci sono nuove versioni"));
+            ui.add_enabled_ui(cfg.check_updates, |ui| {
+                ui.checkbox(&mut cfg.auto_update, tr("Installale da sola quando Scovo non è in uso (anche sulla chiavetta)"));
+            });
+            if cfg.auto_update && !self.can_update.get_or_insert_with(crate::update::can_write_here).to_owned() {
+                ui.label(RichText::new(tr("La cartella di Scovo è di sola lettura: gli aggiornamenti vanno installati a mano.")).size(12.5).color(p.busy));
+            }
+            if crate::update::previous().is_some() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Qualcosa non va dopo l'aggiornamento?")).color(p.text2));
+                    if ui.small_button(tr("Torna alla versione precedente")).clicked() {
+                        match crate::update::rollback() {
+                            Ok(()) => std::process::exit(0),
+                            Err(e) => crate::log::error(&format!("rollback failed: {e}")),
+                        }
+                    }
+                });
+            }
             ui.horizontal(|ui| {
                 if ui.button(tr("Segnala un problema")).clicked() {
                     self.shared.hold_focus();
@@ -3704,7 +3849,7 @@ impl App {
     }
 }
 
-pub const REPO_URL: &str = "https://github.com/dimakushniriuk-art/scovo";
+pub const REPO_URL: &str = "https://github.com/dimakushniriuk-art/profind";
 
 /// Pre-filled GitHub issue (opened in the browser; nothing is sent by the
 /// app). The log is not included: the user can attach it if they want.
@@ -3780,6 +3925,7 @@ fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove
         let (dot, text) = match info {
             Some(r) if r.mode == "mft" => (p.ok, format!("{} · {} {}", tr("istantaneo"), thousands(r.count as u64), tr("elementi"))),
             Some(r) if r.mode == "scan" => (p.busy, format!("{} · {} {}", tr("scansione"), thousands(r.count as u64), tr("elementi"))),
+            Some(r) if r.count > 0 => (Color32::from_rgb(255, 159, 10), format!("{} · {} {}", tr("scollegato"), thousands(r.count as u64), tr("elementi"))),
             Some(_) => (Color32::from_rgb(255, 69, 58), tr("non raggiungibile").to_string()),
             None => (p.text3, if status.indexing { tr("Indicizzazione…").to_string() } else { String::new() }),
         };
@@ -4317,6 +4463,11 @@ fn draw_row(
             x += g.size().x + 2.0;
             painter.galley(pos2(text_left, r.top() + line_y), g, p.accent);
         }
+        if look.offline {
+            let g = painter.layout_no_wrap(format!("{} ", tr("scollegato")), FontId::new(12.5, theme::bold()), p.busy);
+            x += g.size().x + 2.0;
+            painter.galley(pos2(x - g.size().x - 2.0, r.top() + line_y), g, p.busy);
+        }
         let path = elide_start(&painter, &it.dir, FontId::proportional(12.5), (text_w - (x - text_left)).max(30.0));
         painter.text(pos2(x, r.top() + line_y), Align2::LEFT_TOP, path, FontId::proportional(small), p.text3);
     }
@@ -4388,6 +4539,16 @@ fn row_menu(resp: &egui::Response, it: &Item, look: &RowLook) -> Option<RowActio
         }
         if item(ui, tr("Trova simili"), "Ctrl+Shift+S") {
             action = Some(RowAction::Similar);
+        }
+        let cmds = crate::plugins::commands();
+        if !cmds.is_empty() {
+            ui.menu_button(tr("Plugin"), |ui| {
+                for (k, (p, c)) in cmds.iter().enumerate() {
+                    if ui.add(egui::Button::new(&c.label).shortcut_text(&p.info.name)).clicked() {
+                        action = Some(RowAction::Plugin(k));
+                    }
+                }
+            });
         }
         ui.separator();
         let fav = look.tags.iter().any(|t| t == crate::tags::FAVORITE);
@@ -4820,6 +4981,67 @@ impl App {
                 }
             }
         });
+    }
+
+    fn plugin_settings(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &crate::theme::Palette) {
+        section(ui, tr("Plugin"), p);
+        // Rows above can be wider than the panel: wrap to what is visible.
+        let w = (ui.clip_rect().right() - ui.cursor().left() - 10.0).max(120.0);
+        ui.allocate_ui(vec2(w, 0.0), |ui| {
+            ui.add(egui::Label::new(RichText::new(tr("Plugin scritti in Rust e compilati in WebAssembly (.wasm): leggono nuovi tipi di file o aggiungono comandi al menu. Girano isolati, senza accesso a file, rete o sistema.")).size(12.5).color(p.text3)).wrap());
+        });
+        let list = crate::plugins::list();
+        let mut changed = false;
+        if list.is_empty() {
+            ui.label(RichText::new(tr("Nessun plugin installato")).color(p.text2));
+        }
+        for (file, info, error) in &list {
+            let mut on = !cfg.plugins_off.iter().any(|o| o.eq_ignore_ascii_case(file));
+            ui.horizontal(|ui| {
+                let label = match info {
+                    Some(i) => format!("{} {}", i.name, i.version),
+                    None => file.clone(),
+                };
+                if ui.checkbox(&mut on, label).changed() {
+                    cfg.plugins_off.retain(|o| !o.eq_ignore_ascii_case(file));
+                    if !on {
+                        cfg.plugins_off.push(file.clone());
+                    }
+                    changed = true;
+                }
+            });
+            let detail = match (info, error) {
+                (_, Some(e)) => format!("{}: {e}", tr("Errore")),
+                (Some(i), _) => {
+                    let mut parts = Vec::new();
+                    if !i.extensions.is_empty() {
+                        parts.push(format!("{} {}", tr("legge"), i.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ")));
+                    }
+                    if !i.commands.is_empty() {
+                        parts.push(format!("{} {}", tr("comandi:"), i.commands.iter().map(|c| c.label.as_str()).collect::<Vec<_>>().join(", ")));
+                    }
+                    parts.join(" · ")
+                }
+                (None, None) => tr("spento").to_string(),
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                ui.label(RichText::new(detail).size(12.5).color(if error.is_some() { Color32::from_rgb(230, 110, 90) } else { p.text3 }));
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.button(tr("Apri la cartella dei plugin")).clicked() {
+                let d = crate::plugins::dir();
+                let _ = std::fs::create_dir_all(&d);
+                platform::open(&d.to_string_lossy());
+            }
+            if ui.button(tr("Ricarica")).clicked() {
+                changed = true;
+            }
+        });
+        if changed {
+            crate::plugins::reload(&cfg.plugins_off);
+        }
     }
 
     fn download_vision(&self) {
