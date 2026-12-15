@@ -89,13 +89,13 @@ impl Model {
 /// One vector per document, quantised to i8 (components of a unit vector
 /// fit in [-1, 1]); 384 bytes per document.
 #[derive(Default)]
-struct Store {
-    dim: usize,
-    entries: HashMap<String, (i64, Vec<i8>)>,
+pub(crate) struct Store {
+    pub(crate) dim: usize,
+    pub(crate) entries: HashMap<String, (i64, Vec<i8>)>,
 }
 
 impl Store {
-    fn load(path: &Path) -> Store {
+    pub(crate) fn load(path: &Path) -> Store {
         let mut buf = Vec::new();
         if std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut buf)).is_err() || buf.len() < 12 || &buf[..4] != b"SCV1" {
             return Store::default();
@@ -125,7 +125,7 @@ impl Store {
         Store { dim, entries }
     }
 
-    fn save(&self, path: &Path) -> std::io::Result<()> {
+    pub(crate) fn save(&self, path: &Path) -> std::io::Result<()> {
         let tmp = path.with_extension("tmp");
         let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
         f.write_all(b"SCV1")?;
@@ -143,7 +143,7 @@ impl Store {
     }
 }
 
-fn quantize(v: &[f32]) -> Vec<i8> {
+pub(crate) fn quantize(v: &[f32]) -> Vec<i8> {
     v.iter().map(|x| (x * 127.0).round().clamp(-127.0, 127.0) as i8).collect()
 }
 
@@ -402,6 +402,12 @@ impl Semantic {
             drop(results);
             self.generation.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Documents whose meaning is close to `path`, if it has a vector.
+    pub fn similar(&self, path: &str) -> Option<Vec<Hit>> {
+        let v = self.store.read().entries.get(path).map(|e| e.1.clone())?;
+        Some(self.nearest(&v).into_iter().filter(|h| h.path != path).collect())
     }
 
     fn nearest(&self, q: &[i8]) -> Vec<Hit> {

@@ -29,6 +29,8 @@ const KEYS: &[(&str, &str)] = &[
     ("gps:", "foto con posizione"),
     ("raccolta:", "file di una raccolta"),
     ("recenti:", "file aperti di recente"),
+    ("foto:", "foto per quello che mostrano"),
+    ("simili:", "file simili a un percorso"),
 ];
 
 fn values(key: &str) -> &'static [&'static str] {

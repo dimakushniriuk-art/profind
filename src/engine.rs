@@ -66,6 +66,7 @@ pub struct Engine {
     pub index: RwLock<Index>,
     pub content: Option<Arc<crate::content::Content>>,
     pub semantic: Arc<crate::semantic::Semantic>,
+    pub vision: Arc<crate::vision::Vision>,
     config: RwLock<Config>,
     status: Mutex<Status>,
     generation: AtomicU64,
@@ -87,6 +88,7 @@ impl Engine {
             index: RwLock::new(Index::new()),
             content,
             semantic: crate::semantic::Semantic::new(Config::data_dir().join("semantic"), Config::machine_dir().join("vectors.bin")),
+            vision: crate::vision::Vision::new(Config::data_dir().join("vision"), Config::machine_dir().join("images.bin")),
             config: RwLock::new(config),
             status: Mutex::new(Status { indexing: true, ..Default::default() }),
             generation: AtomicU64::new(0),
@@ -204,6 +206,38 @@ impl Engine {
                 .collect();
             q.only = Some((names, paths));
         }
+        // Inside photos (local AI) and "similar to": a ranked list of paths.
+        let mut ranked: Option<std::collections::HashMap<String, f32>> = None;
+        if let Some(text) = q.photo.clone() {
+            let ready = cfg.vision && self.vision.state() == crate::vision::State::Ready;
+            if ready {
+                match self.vision.search(&text) {
+                    Some(hits) => ranked = Some(hits.iter().map(|h| (h.path.to_lowercase(), h.score)).collect()),
+                    None => {
+                        meta_note = Some(crate::i18n::tr("Cerco nelle foto…").to_string());
+                        ranked = Some(Default::default());
+                    }
+                }
+            } else {
+                // No model: look for the words in the names of pictures.
+                meta_note = Some(crate::i18n::tr("Per cercare dentro le foto attiva \"Cerca nelle foto\" in Impostazioni › Contenuto").to_string());
+                let more = Query::parse(&format!("type:immagine {text}"), cats);
+                q.words = more.words;
+                q.terms = more.terms;
+                q.cat_mask |= more.cat_mask;
+            }
+        }
+        if let Some(target) = q.similar.clone() {
+            let hits = self.similar_to(&target, &cfg);
+            let name = target.rsplit(['\\', '/']).next().unwrap_or(&target).to_string();
+            meta_note = Some(format!("{} {name}", crate::i18n::tr("Simili a")));
+            ranked = Some(hits.into_iter().map(|(p, s)| (p.to_lowercase(), s)).collect());
+        }
+        if let Some(r) = &ranked {
+            let paths: std::collections::HashSet<String> = r.keys().cloned().collect();
+            let names = paths.iter().filter_map(|p| p.rsplit(['\\', '/']).next().map(|n| n.as_bytes().to_vec())).collect();
+            q.only = Some((names, paths));
+        }
         // Collections and recently opened files: a fixed list of paths.
         let fixed: Option<Vec<String>> = if !q.collections.is_empty() {
             let c = crate::collections::get();
@@ -263,6 +297,9 @@ impl Engine {
             }
             group_counts[3] = found.len();
             items.extend(found);
+        }
+        if let Some(r) = &ranked {
+            items.sort_by(|a, b| r.get(&b.path.to_lowercase()).unwrap_or(&0.0).total_cmp(r.get(&a.path.to_lowercase()).unwrap_or(&0.0)));
         }
         if q.mode == crate::query::Mode::Recent {
             let r = crate::recent::get();
@@ -440,6 +477,112 @@ impl Engine {
     }
 
     /// Gives new documents a meaning vector (if search by meaning is on).
+    /// Files like `target`, best first, with a score 0..1: pictures by
+    /// look (AI vectors, or a perceptual hash nearby), documents by content
+    /// (shared rare words, and meaning if that is on), anything by a name
+    /// that differs only in numbers or dates.
+    pub fn similar_to(&self, target: &str, cfg: &Config) -> Vec<(String, f32)> {
+        use rayon::prelude::*;
+        let mut out: std::collections::HashMap<String, f32> = Default::default();
+        let mut add = |p: String, s: f32| {
+            if !p.eq_ignore_ascii_case(target) {
+                let e = out.entry(p).or_insert(0.0);
+                *e = e.max(s);
+            }
+        };
+        let ext = std::path::Path::new(target).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let is_image = crate::category::of_name(&format!("x.{ext}")) == crate::category::IMAGE;
+        let ix = self.index.read();
+        // Name pattern: "fattura-2026-03.pdf" ~ "Fattura 2025 11.pdf".
+        let key = |name: &str| -> String { name.to_lowercase().chars().filter(|c| c.is_alphabetic()).collect() };
+        let tname = target.rsplit(['\\', '/']).next().unwrap_or(target);
+        let tkey = key(tname);
+        let tdir = target.rsplit_once(['\\', '/']).map(|(d, _)| d.to_string()).unwrap_or_default();
+        let mut pics_near = Vec::new();
+        if tkey.len() >= 4 {
+            for (i, e) in ix.entries.iter().enumerate() {
+                if e.is_deleted() || e.is_dir() {
+                    continue;
+                }
+                let name = ix.name(e);
+                if key(name) == tkey {
+                    add(ix.full_path(i as u32), 0.6);
+                }
+            }
+        }
+        if is_image {
+            if let Some(h) = self.vision.similar(target) {
+                for hit in h {
+                    add(hit.path, hit.score);
+                }
+            } else {
+                // Perceptual hash of the pictures in the same folder tree.
+                for (i, e) in ix.entries.iter().enumerate() {
+                    if pics_near.len() >= 3000 {
+                        break;
+                    }
+                    if !e.is_deleted() && e.cat == crate::category::IMAGE {
+                        let p = ix.full_path(i as u32);
+                        if p.len() > tdir.len() && p[..tdir.len()].eq_ignore_ascii_case(&tdir) {
+                            pics_near.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        drop(ix);
+        if !pics_near.is_empty() {
+            if let Some(th) = crate::vision::dhash(target) {
+                let found: Vec<(String, u32)> = pics_near.into_par_iter().filter_map(|p| crate::vision::dhash(&p).map(|h| (p, (h ^ th).count_ones()))).collect();
+                for (p, d) in found.into_iter().filter(|(_, d)| *d <= 10) {
+                    add(p, 1.0 - d as f32 / 64.0);
+                }
+            }
+        }
+        if cfg.content {
+            if let Some(c) = &self.content {
+                for (k, p) in c.similar(target, 40).into_iter().enumerate() {
+                    add(p, 0.9 - k as f32 * 0.01);
+                }
+            }
+            if cfg.semantic {
+                for h in self.semantic.similar(target).unwrap_or_default() {
+                    add(h.path, h.score);
+                }
+            }
+        }
+        let mut v: Vec<(String, f32)> = out.into_iter().collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v.truncate(200);
+        v
+    }
+
+    /// Gives new and changed pictures a vector for "foto:" searches.
+    pub fn refresh_vision(self: &Arc<Self>) {
+        let cfg = self.config();
+        if !cfg.vision || self.vision.is_busy() || self.vision.state() != crate::vision::State::Ready {
+            return;
+        }
+        let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("SCOVO_ROOT")).or_else(|_| std::env::var("HOME")).unwrap_or_default();
+        let roots: Vec<String> = if cfg.content_roots.is_empty() { vec![home] } else { cfg.content_roots.clone() };
+        let roots: Vec<String> = roots.into_iter().filter(|r| !r.is_empty()).map(|r| r.to_lowercase()).collect();
+        let images: Vec<(String, i64)> = {
+            let ix = self.index.read();
+            ix.entries
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| !e.is_deleted() && e.cat == crate::category::IMAGE && ix.meta[*i].size >= 20_000)
+                .map(|(i, _)| (ix.full_path(i as u32), ix.meta[i].mtime))
+                .filter(|(p, _)| {
+                    let low = p.to_lowercase();
+                    roots.iter().any(|r| low.starts_with(r.as_str())) && !["\\appdata\\", "\\windows\\", "\\program files", "\\node_modules\\", "\\.git\\", "$recycle.bin"].iter().any(|x| low.contains(x))
+                })
+                .collect()
+        };
+        let v = self.vision.clone();
+        std::thread::spawn(move || v.refresh(images));
+    }
+
     pub fn refresh_semantic(self: &Arc<Self>) {
         let cfg = self.config();
         let Some(c) = self.content.clone() else { return };
@@ -602,8 +745,14 @@ fn spawn_rescan_timer(engine: Arc<Engine>) {
         let mut last_save = Instant::now();
         let started = Instant::now();
         let mut last_health: Option<Instant> = None;
+        let mut last_vision: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_secs(30));
+            // Pictures for "foto:": new ones every 20 minutes.
+            if last_vision.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(1200)) && !engine.status.lock().indexing && engine.status.lock().count > 0 {
+                last_vision = Some(Instant::now());
+                engine.refresh_vision();
+            }
             // Health: 3 minutes after start, then every 6 hours.
             let due = match last_health {
                 None => started.elapsed() > Duration::from_secs(180),
