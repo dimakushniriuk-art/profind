@@ -33,10 +33,6 @@ impl Tags {
         self.items.get(&path.to_lowercase()).map(|(_, t)| t.iter().cloned().collect()).unwrap_or_default()
     }
 
-    pub fn is_favorite(&self, path: &str) -> bool {
-        self.items.get(&path.to_lowercase()).is_some_and(|(_, t)| t.contains(FAVORITE))
-    }
-
     /// Every label with how many items carry it, favourites first.
     pub fn all(&self) -> Vec<(String, usize)> {
         let mut m: BTreeMap<String, usize> = BTreeMap::new();
@@ -153,7 +149,7 @@ mod tests {
     #[test]
     fn roundtrip() {
         let t = Tags::from_text("C:\\Doc\\Fattura.pdf\tlavoro,preferiti\nC:\\Foto\tvacanze\n");
-        assert!(t.is_favorite("c:\\doc\\fattura.pdf"));
+        assert!(t.of("C:\\DOC\\fattura.pdf").contains(&FAVORITE.to_string()));
         assert!(t.has_name(b"fattura.pdf"));
         assert!(t.has_all("c:\\doc\\fattura.pdf", &["lavoro".into()]));
         assert!(!t.has_all("c:\\foto", &["lavoro".into()]));
