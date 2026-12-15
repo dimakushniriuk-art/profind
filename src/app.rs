@@ -157,6 +157,13 @@ pub struct App {
     sugg_off: Option<String>,
     /// The text preview already scrolled to the first searched word.
     pv_scrolled: Option<String>,
+    /// Which match of the searched words the text preview shows.
+    pv_hit: usize,
+    /// For the fade-in of the window and of new results.
+    shown_at: std::time::Instant,
+    results_at: std::time::Instant,
+    anim_off: bool,
+    pv_jump: bool,
     /// Results picked with Ctrl+click / Shift+click / Ctrl+A.
     marked: std::collections::BTreeSet<usize>,
     /// Label editor: the items and the text being typed.
@@ -250,6 +257,11 @@ impl App {
             list_mode: false,
             sugg_off: None,
             pv_scrolled: None,
+            pv_hit: 0,
+            shown_at: std::time::Instant::now(),
+            results_at: std::time::Instant::now(),
+            anim_off: platform::animations_off(),
+            pv_jump: false,
             marked: Default::default(),
             tag_edit: None,
             bg_toast: Default::default(),
@@ -603,7 +615,7 @@ impl App {
         const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Finestra", &[("Ctrl Ctrl", "Mostra o nasconde Scovo"), ("Esc", "Chiude (o annulla la selezione)"), ("F1  ·  ?", "Questa pagina")]),
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
-            ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima")]),
+            ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
             ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette")]),
         ];
@@ -1008,6 +1020,9 @@ impl eframe::App for App {
                 let same_first = self.results.as_ref().and_then(|r| r.items.first().map(|i| i.path.clone()))
                     == res.items.first().map(|i| i.path.clone());
                 self.sel = if same_first { self.sel.min(res.items.len().saturating_sub(1)) } else { 0 };
+                if !same_first {
+                    self.results_at = std::time::Instant::now();
+                }
                 self.results = Some(res);
             }
         }
@@ -1084,6 +1099,16 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let p = self.palette(&ctx);
         self.handle_keys(&ctx);
+        // A short fade-in each time the window appears, unless Windows has animations off.
+        if self.shared.just_shown.load(Ordering::Relaxed) {
+            self.shown_at = std::time::Instant::now();
+            self.anim_off = platform::animations_off();
+        }
+        let fade = if self.anim_off { 1.0 } else { (self.shown_at.elapsed().as_secs_f32() / 0.14).min(1.0) };
+        if fade < 1.0 {
+            ui.set_opacity(0.15 + 0.85 * fade);
+            ctx.request_repaint();
+        }
 
         let full = ui.max_rect();
         paint_backdrop(ui.painter(), full, &p);
@@ -1242,7 +1267,7 @@ impl App {
 
         // ---------- file type tiles: 4 + 4 ----------
         let typing = !self.query.trim().is_empty();
-        let anim = if platform::animations_off() { 0.0 } else { 0.18 };
+        let anim = if self.anim_off { 0.0 } else { 0.18 };
         let tiles_h = ctx.animate_value_with_time(egui::Id::unique("tiles-h"), if typing { TILES_COMPACT_H } else { TILES_H }, anim);
         let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), tiles_h));
         let filters: Vec<u8> = self.engine.config().filters.iter().filter(|f| f.visible).map(|f| f.cat).collect();
@@ -1370,6 +1395,12 @@ impl App {
             let mut renaming = self.renaming.take();
             let marked = self.marked.clone();
             let tags = crate::tags::get();
+            // New results ease in instead of popping.
+            let t = if self.anim_off { 1.0 } else { (self.results_at.elapsed().as_secs_f32() / 0.12).min(1.0) };
+            if t < 1.0 {
+                child.multiply_opacity(0.4 + 0.6 * t);
+                ctx.request_repaint();
+            }
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
                 if fuzzy {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP_H), Sense::hover());
@@ -1678,7 +1709,11 @@ impl App {
         let g = ui.painter().layout_job(job);
         ui.painter().galley(pos2(bar.left(), bar.center().y - g.size().y / 2.0), g, p.text);
 
-        let body = Rect::from_min_max(pos2(r.left(), bar.bottom() + 6.0), r.max);
+        // Second row: open / show in folder on the left, page or match counter on the right.
+        let tools = Rect::from_min_size(pos2(r.left(), bar.bottom() + 2.0), vec2(r.width(), 28.0));
+        let body = Rect::from_min_max(pos2(r.left(), tools.bottom() + 6.0), r.max);
+        let mut counter: Option<String> = None;
+        let mut hits_n = 0usize;
         // Ctrl + mouse wheel (or a pinch) zooms, as in every viewer.
         if ui.rect_contains_pointer(body) {
             let z = ctx.input(|i| i.zoom_delta());
@@ -1707,9 +1742,12 @@ impl App {
         let inner_w = body.width() - 12.0;
         if !tex.is_empty() {
             let truncated = pv.as_ref().is_some_and(|v| v.truncated);
-            egui::ScrollArea::both().id_salt(("pv", &path)).auto_shrink(false).show(&mut child, |ui| {
+            let mut tops = Vec::with_capacity(tex.len());
+            let out = egui::ScrollArea::both().id_salt(("pv", &path)).auto_shrink(false).show(&mut child, |ui| {
                 let w = (inner_w - 10.0) * zoom;
+                let origin = ui.min_rect().top();
                 for t in &tex {
+                    tops.push(ui.cursor().top() - origin);
                     let size = t.resolution_vec2();
                     let h = w * size.y / size.x.max(1.0);
                     // A single picture smaller than the pane is not blown up at 100%.
@@ -1721,20 +1759,32 @@ impl App {
                     ui.label(RichText::new(tr("Doppio clic per aprire")).color(p.text3).size(13.0));
                 }
             });
+            if tex.len() > 1 {
+                let y = out.state.clamped_offset().y + out.inner_rect.height() * 0.3;
+                let page = tops.iter().rposition(|&t| t <= y).unwrap_or(0) + 1;
+                let total = if truncated { format!("{}+", tex.len()) } else { tex.len().to_string() };
+                counter = Some(format!("{} {page} {} {total}", tr("Pagina"), tr("di")));
+            }
         } else if let Some(pv) = pv.as_ref().filter(|v| v.text.is_some()) {
             let text = pv.text.as_deref().unwrap_or_default();
             let font = if pv.mono { FontId::monospace(12.0 * zoom) } else { FontId::proportional(14.0 * zoom) };
             let terms = highlight_terms(&self.query);
             let scroll_key = format!("{path}\n{}", self.query);
             let first_time = self.pv_scrolled.as_deref() != Some(scroll_key.as_str());
+            if first_time {
+                self.pv_hit = 0;
+            }
+            let jump = std::mem::take(&mut self.pv_jump);
+            let want = self.pv_hit;
             let mut scrolled = false;
             egui::ScrollArea::both().id_salt(("pvt", &path)).auto_shrink(false).show(&mut child, |ui| {
                 let wrap = if pv.mono { f32::INFINITY } else { inner_w - 16.0 };
                 // The searched words are marked; the first one is scrolled into view.
-                let (job, first) = marked_text(text, &terms, font, wrap, p);
+                let (job, hits) = marked_text(text, &terms, font, wrap, p);
+                hits_n = hits.len();
                 let galley = ui.painter().layout_job(job);
                 let resp = ui.add(egui::Label::new(galley.clone()));
-                if let (true, Some(ch)) = (first_time, first) {
+                if let (true, Some(&ch)) = (first_time || jump, hits.get(want.min(hits.len().saturating_sub(1)))) {
                     let at = galley.pos_from_cursor(egui::text::CCursor::new(ch)).translate(resp.rect.min.to_vec2());
                     ui.scroll_to_rect(at.expand(4.0), Some(egui::Align::Center));
                     scrolled = true;
@@ -1743,6 +1793,10 @@ impl App {
             if first_time && (scrolled || terms.is_empty()) {
                 self.pv_scrolled = Some(scroll_key);
             }
+            if hits_n > 0 {
+                self.pv_hit = self.pv_hit.min(hits_n - 1);
+                counter = Some(format!("{} / {hits_n}", self.pv_hit + 1));
+            }
         } else {
             let icon = Rect::from_center_size(body.center() - vec2(0.0, 20.0), vec2(128.0, 128.0));
             draw_icon(&ui.painter_at(body), icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
@@ -1750,6 +1804,60 @@ impl App {
                 ui.painter().text(icon.center_bottom() + vec2(0.0, 30.0), Align2::CENTER_CENTER, tr("Nessuna anteprima per questo file"), FontId::proportional(13.0), p.text3);
                 ui.painter().text(icon.center_bottom() + vec2(0.0, 50.0), Align2::CENTER_CENTER, tr("Doppio clic per aprire"), FontId::proportional(13.0), p.text3);
             }
+        }
+        self.preview_tools(ui, tools, counter, hits_n, p);
+    }
+
+    /// Buttons under the preview title: open, show in folder, page or match counter.
+    fn preview_tools(&mut self, ui: &mut egui::Ui, r: Rect, counter: Option<String>, hits: usize, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        let pill = |ui: &mut egui::Ui, x: f32, label: &str, id: &str, right: bool, enabled: bool| -> (bool, f32) {
+            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), p.text);
+            let w = g.size().x + 20.0;
+            let left = if right { x - w } else { x };
+            let br = Rect::from_min_size(pos2(left, r.top()), vec2(w, r.height()));
+            let resp = ui.interact(br, ui.scope_id().with(("pvtool", id)), if enabled { Sense::click() } else { Sense::hover() });
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+            let fill = if resp.hovered() && enabled { p.chip_hover } else { p.chip };
+            ui.painter().rect_filled(br, CornerRadius::same(8), fill);
+            ui.painter().galley(br.center() - g.size() / 2.0, g, if enabled { p.text } else { p.text3 });
+            (resp.clicked(), if right { left - 6.0 } else { br.right() + 6.0 })
+        };
+        let (open, x) = pill(ui, r.left(), tr("Apri"), "open", false, true);
+        let (reveal, _) = pill(ui, x, tr("Mostra nella cartella"), "reveal", false, true);
+        if open {
+            self.act(&ctx, RowAction::Open);
+            return;
+        }
+        if reveal {
+            self.act(&ctx, RowAction::Reveal);
+            return;
+        }
+        let mut x = r.right();
+        let (next, prev) = if hits > 1 {
+            let (n, nx) = pill(ui, x, "›", "next", true, true);
+            x = nx;
+            if let Some(c) = &counter {
+                let g = ui.painter().layout_no_wrap(c.clone(), FontId::proportional(13.0), p.text2);
+                let gx = x - g.size().x;
+                ui.painter().galley(pos2(gx, r.center().y - g.size().y / 2.0), g, p.text2);
+                x = gx - 6.0;
+            }
+            let (pr, _) = pill(ui, x, "‹", "prev", true, true);
+            (n, pr)
+        } else {
+            if let Some(c) = &counter {
+                let g = ui.painter().layout_no_wrap(c.clone(), FontId::proportional(13.0), p.text2);
+                ui.painter().galley(pos2(x - g.size().x, r.center().y - g.size().y / 2.0), g, p.text2);
+            }
+            (false, false)
+        };
+        let (f3, shift) = ctx.input(|i| (i.key_pressed(Key::F3), i.modifiers.shift));
+        if hits > 1 && (next || prev || f3) {
+            let back = prev || (f3 && shift);
+            self.pv_hit = if back { (self.pv_hit + hits - 1) % hits } else { (self.pv_hit + 1) % hits };
+            self.pv_jump = true;
+            ctx.request_repaint();
         }
     }
 
@@ -2776,7 +2884,7 @@ fn highlight_terms(query: &str) -> Vec<String> {
 
 /// Preview text with the searched words marked. Also returns the character
 /// index of the first match.
-fn marked_text(text: &str, terms: &[String], font: FontId, wrap: f32, p: &Palette) -> (LayoutJob, Option<usize>) {
+fn marked_text(text: &str, terms: &[String], font: FontId, wrap: f32, p: &Palette) -> (LayoutJob, Vec<usize>) {
     let normal = TextFormat { font_id: font.clone(), color: p.text, ..Default::default() };
     let marked = TextFormat { font_id: font, color: p.text, background: p.mark.gamma_multiply(0.35), ..Default::default() };
     let mut job = LayoutJob::default();
@@ -2792,18 +2900,22 @@ fn marked_text(text: &str, terms: &[String], font: FontId, wrap: f32, p: &Palett
     }
     spans.sort_unstable();
     let mut at = 0;
-    let mut first = None;
+    let mut hits = Vec::new();
+    // Char index of each match, counted incrementally.
+    let (mut chars, mut counted) = (0usize, 0usize);
     for (a, b) in spans {
         if a < at || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
             continue;
         }
-        first.get_or_insert_with(|| text[..a].chars().count());
+        chars += text[counted..a].chars().count();
+        counted = a;
+        hits.push(chars);
         job.append(&text[at..a], 0.0, normal.clone());
         job.append(&text[a..b], 0.0, marked.clone());
         at = b;
     }
     job.append(&text[at..], 0.0, normal);
-    (job, first)
+    (job, hits)
 }
 
 fn highlight(name: &str, terms: &[String], p: &Palette) -> LayoutJob {
