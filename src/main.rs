@@ -9,6 +9,8 @@ mod category;
 mod config;
 mod content;
 mod log;
+mod metadata;
+mod natural;
 mod engine;
 mod extract;
 mod i18n;

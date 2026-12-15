@@ -160,8 +160,24 @@ impl Engine {
 
     pub fn search(&self, text: &str, cats: &[u8], limit: usize) -> Results {
         let t0 = Instant::now();
-        let q = Query::parse(text, cats);
+        let mut q = Query::parse(text, cats);
         let mut cfg = self.config.read().clone();
+        // Author, camera, duration, GPS: files whose properties match.
+        let mut meta_note = None;
+        if !q.meta.is_empty() {
+            let paths: std::collections::HashSet<String> = match &self.content {
+                Some(c) if cfg.content => c.meta_paths(&q.meta, 200_000).into_iter().map(|p| p.to_lowercase()).collect(),
+                _ => {
+                    meta_note = Some(crate::i18n::tr("Per cercare per autore, fotocamera o durata attiva la ricerca nel contenuto").to_string());
+                    Default::default()
+                }
+            };
+            let names = paths
+                .iter()
+                .filter_map(|p| p.rsplit(['\\', '/']).next().map(|n| n.as_bytes().to_vec()))
+                .collect();
+            q.only = Some((names, paths));
+        }
         if q.mode == crate::query::Mode::Dupes {
             return self.duplicates(&q, &cfg, t0);
         }
@@ -218,8 +234,8 @@ impl Engine {
             took_ms: t0.elapsed().as_secs_f64() * 1000.0,
             fuzzy: hits.fuzzy,
             exact: hits.exact,
+            note: meta_note.or_else(|| q.understood.as_ref().map(|u| format!("{} {u}", crate::i18n::tr("Inteso come:")))),
             errors: q.errors,
-            note: None,
         }
     }
 
@@ -293,6 +309,7 @@ impl Engine {
         c.search(&q.words, 60)
             .into_iter()
             .filter(|h| !seen.contains(h.path.as_str()))
+            .filter(|h| q.only.as_ref().is_none_or(|(_, paths)| paths.contains(&h.path.to_lowercase())))
             .filter_map(|h| {
                 let p = std::path::Path::new(&h.path);
                 let name = p.file_name()?.to_string_lossy().into_owned();

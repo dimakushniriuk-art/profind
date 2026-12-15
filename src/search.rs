@@ -81,6 +81,11 @@ fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) 
                     }
                 }
             }
+            if let Some((names, paths)) = &q.only {
+                if !names.contains(name) || !paths.contains(&ix.full_path(i as u32).to_lowercase()) {
+                    return None;
+                }
+            }
             if !q.tags.is_empty() && !(tags.has_name(name) && tags.has_all(&ix.full_path(i as u32).to_lowercase(), &q.tags)) {
                 return None;
             }

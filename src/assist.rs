@@ -22,6 +22,11 @@ const KEYS: &[(&str, &str)] = &[
     ("folder:", "solo cartelle"),
     ("file:", "solo file"),
     ("regex:", "espressione regolare"),
+    ("autore:", "autore o artista"),
+    ("titolo:", "titolo del documento o del brano"),
+    ("fotocamera:", "fotocamera della foto"),
+    ("durata:", "durata di audio e video"),
+    ("gps:", "foto con posizione"),
 ];
 
 fn values(key: &str) -> &'static [&'static str] {
@@ -29,7 +34,8 @@ fn values(key: &str) -> &'static [&'static str] {
         "ext" | "estensione" => &["pdf", "docx", "xlsx", "csv", "txt", "jpg", "png", "mp4", "zip", "dat", "mdb"],
         "type" | "tipo" => &["cartella", "pdf", "doc", "xls", "immagine", "video", "audio", "archivio", "codice", "app"],
         "size" | "dim" | "dimensione" => &[">1mb", ">10mb", ">100mb", ">1gb", "<100kb", "1mb..50mb"],
-        "date" | "data" | "dm" | "modified" | "modificato" => &["oggi", "ieri", "settimana", "mese", "anno"],
+        "date" | "data" | "dm" | "modified" | "modificato" => &["oggi", "ieri", "settimana", "settimana-scorsa", "mese", "mese-scorso", "anno", "anno-scorso"],
+        "durata" | "duration" => &[">1m", ">10m", ">1h", "<30s", "1m..5m"],
         _ => &[],
     }
 }
