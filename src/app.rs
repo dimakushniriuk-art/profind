@@ -20,14 +20,21 @@ pub const TITLE: &str = "Scovo";
 /// The window is the size of an iPhone 18 Pro Max screen (6.9", 1320×2868
 /// px at 3×, i.e. 440×956 points), shrunk if the monitor is shorter.
 pub const WIDTH: f32 = 440.0;
+/// The width can be dragged between these (points).
+pub const MIN_WIDTH: f32 = 340.0;
+pub const MAX_WIDTH: f32 = 1000.0;
+
+pub fn clamp_width(w: f32) -> f32 {
+    if w.is_finite() { w.clamp(MIN_WIDTH, MAX_WIDTH) } else { WIDTH }
+}
 pub const HEIGHT: f32 = 956.0;
 /// The preview opens to the right, this many times the phone width.
 const PREVIEW_RATIO: f32 = 1.45;
 
 const HEADER_H: f32 = 64.0;
-const TILES_H: f32 = 196.0;
-/// The tiles as one small row while results are shown.
-const TILES_COMPACT_H: f32 = 68.0;
+/// One row of small file-type tiles: icons only, or icons with names.
+const TILES_H: f32 = 52.0;
+const TILES_LABELS_H: f32 = 66.0;
 const SORT_H: f32 = 30.0;
 const FOOTER_H: f32 = 34.0;
 const ROW_H: f32 = 48.0;
@@ -55,6 +62,8 @@ pub struct Shared {
     pub hwnd: isize,
     just_shown: AtomicBool,
     shown_at: AtomicU64,
+    /// Window width in points (f32 bits), as the user left it.
+    width: AtomicU64,
 }
 
 impl Shared {
@@ -62,7 +71,7 @@ impl Shared {
         self.shown_at.store(now_ms(), Ordering::Relaxed);
         self.just_shown.store(true, Ordering::Relaxed);
         let z = zoom();
-        platform::place(self.hwnd, WIDTH * z, HEIGHT * z, true);
+        platform::place(self.hwnd, self.width() * z, HEIGHT * z, true);
         self.ctx.request_repaint();
     }
 
@@ -75,8 +84,16 @@ impl Shared {
     fn show_if_visible(&self) {
         if platform::is_foreground(self.hwnd) {
             let z = zoom();
-            platform::place(self.hwnd, WIDTH * z, HEIGHT * z, false);
+            platform::place(self.hwnd, self.width() * z, HEIGHT * z, false);
         }
+    }
+
+    pub fn width(&self) -> f32 {
+        f64::from_bits(self.width.load(Ordering::Relaxed)) as f32
+    }
+
+    fn set_width(&self, w: f32) {
+        self.width.store((clamp_width(w) as f64).to_bits(), Ordering::Relaxed);
     }
 
     pub fn toggle(&self) {
@@ -269,6 +286,8 @@ pub struct App {
     plugin_out: Arc<Mutex<Option<(String, String, bool)>>>,
     /// Cloud folders found on this PC (looked up when settings open).
     cloud: Option<Vec<crate::cloud::Folder>>,
+    /// While a side is dragged: (pointer x on the screen, width) at the start.
+    width_drag: Option<(f32, f32)>,
     /// Can the executable be replaced (not a read-only folder)? Checked once.
     can_update: Option<bool>,
     /// The keyboard shortcuts page (F1 or "?").
@@ -301,6 +320,7 @@ impl App {
             hwnd,
             just_shown: AtomicBool::new(true),
             shown_at: AtomicU64::new(now_ms()),
+            width: AtomicU64::new((clamp_width(cfg.window_width) as f64).to_bits()),
         });
 
         let ctx = cc.egui_ctx.clone();
@@ -393,6 +413,7 @@ impl App {
             bg_toast: Default::default(),
             plugin_out: Default::default(),
             cloud: None,
+            width_drag: None,
             can_update: None,
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
             settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0) } else { 0 },
@@ -1468,6 +1489,55 @@ impl App {
     }
 
     /// Click = only this filter; Ctrl+click = add/remove it.
+    /// Applies a new width now; with `save`, also writes it to the settings.
+    fn set_window_width(&mut self, ctx: &egui::Context, w: f32, save: bool) {
+        self.shared.set_width(w);
+        let w = self.shared.width();
+        if cfg!(windows) {
+            let z = zoom();
+            platform::place(self.shared.hwnd, w * z, HEIGHT * z, false);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, HEIGHT)));
+        }
+        if save {
+            let _ = self.engine.update_config(|c| c.window_width = w);
+        }
+    }
+
+    /// Thin grips on the left and right edges. The window stays centred, so
+    /// it grows on both sides by what the mouse moved.
+    fn resize_handles(&mut self, ui: &mut egui::Ui, col: Rect) {
+        for (k, x, sign) in [(0, col.left(), -1.0f32), (1, col.right(), 1.0)] {
+            let grip = Rect::from_center_size(pos2(x + if k == 0 { 3.0 } else { -3.0 }, col.center().y), vec2(6.0, col.height() - 140.0));
+            let resp = ui.interact(grip, ui.scope_id().with(("width-grip", k)), Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            // Measured on the screen: the window itself moves while it is
+            // re-centred, so positions inside it would drift.
+            let screen_x = ui.ctx().input(|i| {
+                let origin = i.viewport().outer_rect.map(|r| r.left()).unwrap_or(0.0);
+                i.pointer.latest_pos().map(|p| origin + p.x)
+            });
+            if resp.drag_started() {
+                self.width_drag = screen_x.map(|x| (x, self.shared.width()));
+            }
+            if resp.dragged() {
+                if let (Some((x0, w0)), Some(x)) = (self.width_drag, screen_x) {
+                    let w = (w0 + (x - x0) * sign * 2.0).round();
+                    if (w - self.shared.width()).abs() >= 1.0 {
+                        self.set_window_width(ui.ctx(), w, false);
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                self.width_drag = None;
+                let w = self.shared.width();
+                self.set_window_width(ui.ctx(), w, true);
+            }
+        }
+    }
+
     fn click_chip(&mut self, cat: Option<u8>, ctrl: bool) {
         match cat {
             None => self.cats.clear(),
@@ -2147,7 +2217,8 @@ impl eframe::App for App {
         let want = self.view == View::Search && self.preview_open && self.selected().is_some();
         if self.layout != Some(want) {
             self.layout = Some(want);
-            let w = if want { WIDTH * (1.0 + PREVIEW_RATIO) } else { WIDTH };
+            let base = self.shared.width();
+            let w = if want { base * (1.0 + PREVIEW_RATIO) } else { base };
             if cfg!(windows) {
                 let z = zoom();
                 platform::place(self.shared.hwnd, w * z, HEIGHT * z, false);
@@ -2210,8 +2281,12 @@ impl eframe::App for App {
         let status = self.engine.status();
 
         // The phone-sized column on the left; the preview fills the rest.
-        let col_w = (full.height() * WIDTH / HEIGHT).min(full.width());
+        let col_w = (full.height() * self.shared.width() / HEIGHT).min(full.width());
         let col = Rect::from_min_size(full.min, vec2(col_w, full.height()));
+        // Drag either side to change the width; it is kept for next time.
+        if self.layout != Some(true) {
+            self.resize_handles(ui, col);
+        }
 
         // ---------- header ----------
         let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
@@ -2381,15 +2456,19 @@ impl App {
             top = bar.bottom() + 4.0;
         }
 
-        // ---------- file type tiles: 4 + 4 ----------
-        let typing = !self.query.trim().is_empty();
-        let anim = if self.anim_off { 0.0 } else { 0.18 };
-        let tiles_h = ctx.animate_value_with_time(egui::Id::unique("tiles-h"), if typing { TILES_COMPACT_H } else { TILES_H }, anim);
-        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), tiles_h));
+        // ---------- file type tiles: "Tutti", seven types, "Altro" ----------
+        let labels = self.engine.config().tile_labels;
+        let tiles_h = if labels { TILES_LABELS_H } else { TILES_H };
+        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(col.width(), tiles_h));
         let filters: Vec<u8> = self.engine.config().filters.iter().filter(|f| f.visible).map(|f| f.cat).collect();
         let (main, others) = filters.split_at(filters.len().min(7));
         let (main, others) = (main.to_vec(), others.to_vec());
-        let more_tile = match draw_tiles(ui, tiles_rect, &main, &others, &self.cats, self.more_open, p) {
+        let more_tile = match draw_tiles(ui, tiles_rect, &main, &others, &self.cats, self.more_open, labels, p) {
+            TileClick::All => {
+                self.more_open = false;
+                self.click_chip(None, false);
+                None
+            }
             TileClick::Cat(c, ctrl) => {
                 self.more_open = false;
                 self.click_chip(Some(c), ctrl);
@@ -3688,6 +3767,20 @@ impl App {
                 ui.selectable_value(&mut cfg.compact, false, tr("Comode"));
                 ui.selectable_value(&mut cfg.compact, true, tr("Compatte"));
             });
+            ui.checkbox(&mut cfg.tile_labels, tr("Nomi sotto le icone dei tipi di file"));
+            ui.horizontal(|ui| {
+                ui.label(tr("Larghezza della finestra"));
+                let mut w = self.shared.width();
+                if ui.add(egui::Slider::new(&mut w, MIN_WIDTH..=MAX_WIDTH).step_by(10.0).suffix(" pt")).changed() {
+                    self.set_window_width(ui.ctx(), w, false);
+                    cfg.window_width = self.shared.width();
+                }
+                if ui.small_button(tr("Predefinita")).clicked() {
+                    self.set_window_width(ui.ctx(), WIDTH, false);
+                    cfg.window_width = WIDTH;
+                }
+            });
+            ui.label(RichText::new(tr("Puoi anche trascinare i bordi destro e sinistro della finestra.")).size(12.5).color(p.text3));
             ui.horizontal(|ui| {
                 ui.label(tr("Lingua"));
                 ui.selectable_value(&mut cfg.language, Language::Auto, tr("Automatica (come Windows)"));
@@ -4078,59 +4171,47 @@ fn draw_icon(painter: &egui::Painter, r: Rect, c: u8, ext: &str, path: &str, is_
 
 enum TileClick {
     None(Rect),
+    /// "Tutti": no type filter.
+    All,
     Cat(u8, bool),
     /// The "Altro" tile, with its rectangle (the list opens under it).
     More(Rect),
 }
 
-/// Big file-type tiles under the search box, four per row: the real Windows
-/// icon and a short label. The eighth tile, "Altro", lists the other types.
-fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active: &[u8], more_open: bool, p: &Palette) -> TileClick {
-    // Big 4+4 tiles on the empty screen; one row of small ones while
-    // results are shown, so the list gets the room.
-    let compact = area.height() < 120.0;
+/// One row of small file-type tiles under the search box: "Tutti" first,
+/// then up to seven types with their real Windows icons, then "Altro" for
+/// the other types. Names under the icons only if `labels`; otherwise the
+/// name shows on hover.
+#[allow(clippy::too_many_arguments)]
+fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active: &[u8], more_open: bool, labels: bool, p: &Palette) -> TileClick {
+    // Slots: 0 = Tutti, 1..=n = types, last = Altro.
+    let n = main.len().min(7);
+    let slots = n + 2;
     let pad = 14.0;
-    let gap = if compact { 6.0 } else { 10.0 };
-    let (cols, rows) = if compact { (8usize, 1.0) } else { (4usize, 2.0) };
-    let tw = (area.width() - 2.0 * pad - (cols as f32 - 1.0) * gap) / cols as f32;
-    let th = (area.height() - 16.0 - (rows - 1.0) * gap) / rows;
+    let gap = 6.0;
+    let th = area.height() - 12.0;
+    // As wide as the row allows, but never wider than tall plus a bit.
+    let tw = ((area.width() - 2.0 * pad - (slots as f32 - 1.0) * gap) / slots as f32).min(th * 1.25);
+    let row_w = slots as f32 * tw + (slots as f32 - 1.0) * gap;
+    let left = area.center().x - row_w / 2.0;
     let mut out = TileClick::None(Rect::NOTHING);
     let mut more_rect = Rect::NOTHING;
     let painter = ui.painter().clone();
-    for i in 0..8 {
-        let (row, colm) = ((i / cols) as f32, (i % cols) as f32);
-        let r = Rect::from_min_size(pos2(area.left() + pad + colm * (tw + gap), area.top() + 8.0 + row * (th + gap)), vec2(tw, th));
-        let cat = main.get(i).copied();
-        let is_more = i == 7 || cat.is_none();
-        if is_more && i != 7 {
-            continue; // fewer than seven types chosen in the settings
-        }
-        let on = match cat {
-            Some(c) if !is_more => active.contains(&c),
-            _ => more_open || active.iter().any(|c| others.contains(c)),
-        };
-        let resp = ui.interact(r, ui.scope_id().with(("tile", i)), Sense::click());
-        // Screen readers: the tile's name and whether its filter is on.
-        let spoken = match cat {
-            Some(c) if !is_more => crate::category::label(c).to_string(),
-            _ => tr("Altro").to_string(),
-        };
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &spoken));
-        let fill = if on {
-            p.accent_soft
-        } else if resp.hovered() {
-            p.chip_hover
+    for i in 0..slots {
+        let r = Rect::from_min_size(pos2(left + i as f32 * (tw + gap), area.top() + 6.0), vec2(tw, th));
+        let is_all = i == 0;
+        let is_more = i == slots - 1;
+        let cat = (!is_all && !is_more).then(|| main[i - 1]);
+        let on = if is_all {
+            active.is_empty() && !more_open
+        } else if is_more {
+            more_open || active.iter().any(|c| others.contains(c))
         } else {
-            p.chip
+            active.contains(&cat.unwrap())
         };
-        let radius = if compact { 10 } else { 16 };
-        painter.rect_filled(r, CornerRadius::same(radius), fill);
-        if on {
-            painter.rect_stroke(r, CornerRadius::same(radius), Stroke::new(1.2, p.accent.gamma_multiply(0.7)), StrokeKind::Inside);
-        }
-        let side = if compact { (th * 0.5).min(tw * 0.6) } else { th * 0.46 };
-        let icon = Rect::from_center_size(pos2(r.center().x, r.top() + th * 0.40), vec2(side, side));
-        let label = if is_more {
+        let name = if is_all {
+            tr("Tutti").to_string()
+        } else if is_more {
             // Show which other type is active, if one is.
             match active.iter().find(|c| others.contains(c)) {
                 Some(c) => tr(cat::label(*c)).to_string(),
@@ -4139,7 +4220,32 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
         } else {
             tr(cat::label(cat.unwrap())).to_string()
         };
-        if is_more {
+        let resp = ui.interact(r, ui.scope_id().with(("tile", i)), Sense::click());
+        // Screen readers: the tile's name and whether its filter is on.
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
+        let fill = if on {
+            p.accent_soft
+        } else if resp.hovered() {
+            p.chip_hover
+        } else {
+            p.chip
+        };
+        painter.rect_filled(r, CornerRadius::same(10), fill);
+        if on {
+            painter.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.2, p.accent.gamma_multiply(0.7)), StrokeKind::Inside);
+        }
+        let side = if labels { (th * 0.5).min(tw * 0.62) } else { (th * 0.6).min(tw * 0.66) };
+        let cy = if labels { r.top() + th * 0.40 } else { r.center().y };
+        let icon = Rect::from_center_size(pos2(r.center().x, cy), vec2(side, side));
+        if is_all {
+            // Four small squares: everything.
+            let q = side * 0.42;
+            let g = side * 0.12;
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let c = icon.center() + vec2(dx * (q + g) / 2.0, dy * (q + g) / 2.0);
+                painter.rect_filled(Rect::from_center_size(c, vec2(q, q)), CornerRadius::same(3), if on { p.accent } else { p.text2 });
+            }
+        } else if is_more {
             // Three dots in a circle, like "more" on iPhone.
             painter.circle_filled(icon.center(), icon.width() * 0.48, p.chip_hover);
             for k in -1..=1 {
@@ -4151,13 +4257,24 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
             let sample = sample_name(c);
             draw_icon(&painter, icon, c, extension(sample), sample, c == cat::FOLDER);
         }
-        let font = FontId::new(if compact { 10.5 } else { 12.5 }, if on { theme::bold() } else { FontFamily::Proportional });
-        painter.text(pos2(r.center().x, r.bottom() - th * 0.17), Align2::CENTER_CENTER, label, font, if on { p.text } else { p.text2 });
+        let resp = if labels {
+            let font = FontId::new(10.5, if on { theme::bold() } else { FontFamily::Proportional });
+            painter.text(pos2(r.center().x, r.bottom() - th * 0.16), Align2::CENTER_CENTER, &name, font, if on { p.text } else { p.text2 });
+            resp
+        } else {
+            resp.on_hover_text(&name)
+        };
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() {
-            out = if is_more { TileClick::More(r) } else { TileClick::Cat(cat.unwrap(), ui.input(|i| i.modifiers.command)) };
+            out = if is_all {
+                TileClick::All
+            } else if is_more {
+                TileClick::More(r)
+            } else {
+                TileClick::Cat(cat.unwrap(), ui.input(|i| i.modifiers.command))
+            };
         }
     }
     match out {

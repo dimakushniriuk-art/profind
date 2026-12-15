@@ -146,6 +146,7 @@ fn main() -> eframe::Result {
     let cfg = config::Config::load();
     plugins::reload(&cfg.plugins_off);
     let geom = cfg.window;
+    let win_w = app::clamp_width(cfg.window_width);
     let start_hidden = std::env::args().any(|a| a == "--background");
     let engine = engine::Engine::new(cfg);
     let (rgba, width, height) = icon_rgba();
@@ -153,7 +154,7 @@ fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title(app::TITLE)
         .with_app_id("scovo")
-        .with_inner_size([app::WIDTH, app::HEIGHT])
+        .with_inner_size([win_w, app::HEIGHT])
         .with_min_inner_size([300.0, 500.0])
         .with_decorations(false)
         .with_transparent(true)

@@ -560,6 +560,11 @@ const EN: &[(&str, &str)] = &[
     ("Torna alla versione precedente", "Go back to the previous version"),
     ("Scovo aggiornato alla versione", "Scovo updated to version"),
     ("Tornato alla versione", "Back to version"),
+    ("Tutti", "All"),
+    ("Nomi sotto le icone dei tipi di file", "Names under the file type icons"),
+    ("Larghezza della finestra", "Window width"),
+    ("Predefinita", "Default"),
+    ("Puoi anche trascinare i bordi destro e sinistro della finestra.", "You can also drag the left and right edges of the window."),
 ];
 
 #[cfg(test)]
