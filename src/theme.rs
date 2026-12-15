@@ -66,15 +66,94 @@ pub const LIGHT: Palette = Palette {
     menu: rgba(250, 250, 252, 248),
 };
 
-/// The palette in use. `solid` ("reduce transparency") replaces the glass
-/// with an opaque surface, for readability.
-pub fn palette(dark: bool, solid: bool) -> Palette {
+/// Accent colours to pick from (Apple's system colours), name and RGB.
+pub const ACCENTS: &[(&str, [u8; 3])] = &[
+    ("blu", [10, 132, 255]),
+    ("viola", [191, 90, 242]),
+    ("rosa", [255, 55, 95]),
+    ("rosso", [255, 69, 58]),
+    ("arancione", [255, 159, 10]),
+    ("giallo", [255, 214, 10]),
+    ("verde", [48, 209, 88]),
+    ("menta", [99, 230, 226]),
+    ("grafite", [142, 142, 147]),
+];
+
+/// How the window should look, from the settings.
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub dark: bool,
+    /// Opaque surface instead of glass ("reduce transparency").
+    pub solid: bool,
+    /// Accent RGB; None = the default blue.
+    pub accent: Option<[u8; 3]>,
+    /// 0 (almost solid) to 100 (very clear).
+    pub glass: u8,
+    pub contrast: bool,
+}
+
+/// Keeps an accent readable on the background: on light glass very light
+/// colours (yellow, mint) are darkened, on dark glass very dark ones lifted.
+fn readable(rgb: [u8; 3], dark: bool) -> [u8; 3] {
+    let lum = (0.2126 * rgb[0] as f32 + 0.7152 * rgb[1] as f32 + 0.0722 * rgb[2] as f32) / 255.0;
+    let k = if !dark && lum > 0.55 { 0.55 / lum } else if dark && lum < 0.35 { 1.0 + (0.35 - lum) } else { 1.0 };
+    rgb.map(|c| (c as f32 * k).clamp(0.0, 255.0) as u8)
+}
+
+/// The palette in use.
+pub fn palette(l: Look) -> Palette {
+    let dark = l.dark;
     let mut p = if dark { DARK } else { LIGHT };
-    if solid {
+    if let Some(rgb) = l.accent {
+        let [r, g, b] = readable(rgb, dark);
+        p.accent = rgba(r, g, b, 255);
+        p.accent_soft = rgba(r, g, b, if dark { 80 } else { 46 });
+    }
+    // Glass: 50 is the default look; lower is more solid, higher clearer.
+    let base = p.glass.a() as f32;
+    let a = if l.glass >= 50 { base * (1.0 - (l.glass as f32 - 50.0) / 50.0 * 0.6) } else { base + (235.0 - base) * (50.0 - l.glass as f32) / 50.0 };
+    let [r, g, b, _] = p.glass.to_srgba_unmultiplied();
+    p.glass = rgba(r, g, b, a.clamp(20.0, 250.0) as u8);
+    if l.solid {
         p.glass = if dark { rgba(30, 30, 36, 250) } else { rgba(246, 246, 248, 250) };
         p.sheen = Color32::TRANSPARENT;
     }
+    if l.contrast {
+        // Strong contrast: solid background, full-strength text, visible lines.
+        p.glass = if dark { rgba(0, 0, 0, 255) } else { rgba(255, 255, 255, 255) };
+        p.sheen = Color32::TRANSPARENT;
+        let fg = if dark { 255 } else { 0 };
+        p.text = rgba(fg, fg, fg, 255);
+        p.text2 = rgba(fg, fg, fg, 255);
+        p.text3 = rgba(fg, fg, fg, 220);
+        p.line = rgba(fg, fg, fg, 160);
+        p.edge = rgba(fg, fg, fg, 255);
+        p.chip = rgba(fg, fg, fg, 30);
+        p.chip_hover = rgba(fg, fg, fg, 60);
+        p.sel = rgba(fg, fg, fg, 50);
+        p.menu = if dark { rgba(0, 0, 0, 255) } else { rgba(255, 255, 255, 255) };
+        if l.accent.is_none() {
+            p.accent = if dark { rgba(255, 255, 0, 255) } else { rgba(0, 0, 200, 255) };
+            p.accent_soft = p.accent.gamma_multiply(0.35);
+        }
+    }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looks() {
+        let base = Look { dark: true, solid: false, accent: None, glass: 50, contrast: false };
+        assert_eq!(palette(base).glass, DARK.glass);
+        assert!(palette(Look { glass: 0, ..base }).glass.a() > 200);
+        assert!(palette(Look { glass: 100, ..base }).glass.a() < DARK.glass.a());
+        let yellow = palette(Look { dark: false, accent: Some([255, 214, 10]), ..base }).accent;
+        assert!(yellow.r() < 255, "yellow darkened on light glass");
+        assert_eq!(palette(Look { contrast: true, ..base }).text, rgba(255, 255, 255, 255));
+    }
 }
 
 /// Top and bottom colour of each category's icon tile.

@@ -278,7 +278,7 @@ fn read_text(path: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn thumbnail(path: &str, px: u32) -> Option<egui::ColorImage> {
+pub(crate) fn thumbnail(path: &str, px: u32) -> Option<egui::ColorImage> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
@@ -331,7 +331,7 @@ fn thumbnail(path: &str, px: u32) -> Option<egui::ColorImage> {
 
 /// Development fallback: decode common image formats directly.
 #[cfg(not(windows))]
-fn thumbnail(path: &str, px: u32) -> Option<egui::ColorImage> {
+pub(crate) fn thumbnail(path: &str, px: u32) -> Option<egui::ColorImage> {
     let img = image::open(path).ok()?.thumbnail(px, px).to_rgba8();
     let (w, h) = img.dimensions();
     Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()))

@@ -34,6 +34,7 @@ mod tags;
 mod dupes;
 mod semantic;
 mod theme;
+mod thumbs;
 mod throttle;
 mod undo;
 mod bulkrename;

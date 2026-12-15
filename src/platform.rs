@@ -728,6 +728,33 @@ pub fn transparency_off() -> bool {
     false
 }
 
+/// True if a Windows contrast theme is on (Accessibility > Contrast themes).
+pub fn high_contrast() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST};
+        let mut hc: HIGHCONTRASTW = std::mem::zeroed();
+        hc.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+        if SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, &mut hc as *mut _ as *mut _, 0) != 0 {
+            return hc.dwFlags & HCF_HIGHCONTRASTON != 0;
+        }
+    }
+    false
+}
+
+/// The Windows accent colour (Settings > Personalization > Colors), RGB.
+pub fn accent_color() -> Option<[u8; 3]> {
+    #[cfg(windows)]
+    {
+        // AccentColor is stored as 0xAABBGGRR.
+        if let Some(v) = reg_dword("SOFTWARE\\Microsoft\\Windows\\DWM", "AccentColor") {
+            return Some([(v & 0xff) as u8, ((v >> 8) & 0xff) as u8, ((v >> 16) & 0xff) as u8]);
+        }
+    }
+    None
+}
+
 /// True if "Animation effects" are off in Windows (Accessibility > Visual effects).
 pub fn animations_off() -> bool {
     #[cfg(windows)]

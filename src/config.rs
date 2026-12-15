@@ -43,6 +43,16 @@ pub struct Config {
     pub text_size: u16,
     /// Opaque window instead of glass; also on when Windows transparency effects are off.
     pub reduce_transparency: bool,
+    /// Accent colour: "sistema" (Windows accent) or a name from theme::ACCENTS.
+    pub accent: String,
+    /// How see-through the glass is, 0 (almost solid) to 100 (very clear).
+    pub glass: u8,
+    /// Strong contrast: off, on, or follow Windows' contrast themes (auto).
+    pub contrast: Contrast,
+    /// Shorter result rows, so more fit.
+    pub compact: bool,
+    /// Images as a grid of thumbnails instead of a list.
+    pub grid: bool,
     /// Read NTFS drives directly (instant index, live updates) through a small elevated helper.
     pub fast_index: bool,
     /// Start that helper through a scheduled task, so Windows does not ask each time.
@@ -65,6 +75,14 @@ pub struct Config {
 pub struct Filter {
     pub cat: u8,
     pub visible: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Contrast {
+    Auto,
+    Off,
+    On,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +203,11 @@ impl Default for Config {
             content_ocr: false,
             text_size: 0,
             reduce_transparency: false,
+            accent: "sistema".into(),
+            glass: 50,
+            contrast: Contrast::Auto,
+            compact: false,
+            grid: false,
             fast_index: true,
             fast_index_task: true,
             pause_on_battery: true,
