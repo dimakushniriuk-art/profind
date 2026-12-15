@@ -41,6 +41,9 @@ mod bulkrename;
 mod cleanup;
 mod collections;
 mod rules;
+mod guard;
+mod private;
+mod shred;
 mod update;
 mod walk;
 

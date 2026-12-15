@@ -728,6 +728,32 @@ pub fn transparency_off() -> bool {
     false
 }
 
+/// Asks for Windows Hello (face, fingerprint or the Windows PIN) over the
+/// window. Some(true) = confirmed, Some(false) = refused or cancelled,
+/// None = Windows Hello is not set up on this PC.
+pub fn hello(hwnd: isize, message: &str) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows_future::IAsyncOperation;
+        use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+        let avail = UserConsentVerifier::CheckAvailabilityAsync().ok()?.join().ok()?;
+        if avail != UserConsentVerifierAvailability::Available {
+            return None;
+        }
+        let interop = windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>().ok()?;
+        let op: IAsyncOperation<UserConsentVerificationResult> = unsafe { interop.RequestVerificationForWindowAsync(HWND(hwnd as _), &HSTRING::from(message)) }.ok()?;
+        return Some(op.join().ok()? == UserConsentVerificationResult::Verified);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (hwnd, message);
+        None
+    }
+}
+
 /// True if a Windows contrast theme is on (Accessibility > Contrast themes).
 pub fn high_contrast() -> bool {
     #[cfg(windows)]

@@ -69,6 +69,12 @@ pub struct Config {
     pub last_update_check: i64,
     /// Automatic rules (move or copy matching files).
     pub rules: Vec<crate::rules::Rule>,
+    /// Folders whose files stay hidden until unlocked.
+    pub private_folders: Vec<String>,
+    /// "salt$hash" of the PIN for private folders; empty = no PIN.
+    pub private_pin: String,
+    /// Warn about suspicious file activity (encryption, bursts of changes).
+    pub guard: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -216,6 +222,9 @@ impl Default for Config {
             check_updates: true,
             last_update_check: 0,
             rules: Vec::new(),
+            private_folders: Vec::new(),
+            private_pin: String::new(),
+            guard: true,
         }
     }
 }
