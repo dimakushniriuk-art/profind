@@ -74,6 +74,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(config: Config) -> Arc<Self> {
+        crate::throttle::configure(config.pause_on_battery, config.pause_when_busy);
         let content = crate::content::Content::open(Config::data_dir().join("content"))
             .map_err(|e| crate::log::error(&format!("content index unavailable: {e}")))
             .ok();
@@ -105,6 +106,7 @@ impl Engine {
 
     /// Saves new settings; rebuilds the index if what is indexed changed.
     pub fn set_config(self: &Arc<Self>, cfg: Config, notify: impl Fn() + Send + 'static) -> std::io::Result<()> {
+        crate::throttle::configure(cfg.pause_on_battery, cfg.pause_when_busy);
         let old = std::mem::replace(&mut *self.config.write(), cfg.clone());
         let reindex = old.all_drives != cfg.all_drives || old.locations != cfg.locations || old.exclude != cfg.exclude;
         let recontent = old.content != cfg.content

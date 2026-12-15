@@ -28,6 +28,7 @@ mod tags;
 mod dupes;
 mod semantic;
 mod theme;
+mod throttle;
 mod update;
 mod walk;
 

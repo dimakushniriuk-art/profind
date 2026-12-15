@@ -229,9 +229,16 @@ impl Content {
 
         let mut total: u64 = 0;
         let mut since_commit = 0;
+        crate::throttle::background_thread();
+        let mut last_check = std::time::Instant::now() - std::time::Duration::from_secs(60);
         for (path, _, _) in todo {
             if self.stop.load(Ordering::Relaxed) {
                 break;
+            }
+            // Every 10 s: step aside on battery or when the PC is busy.
+            if last_check.elapsed() > std::time::Duration::from_secs(10) {
+                crate::throttle::wait(&self.stop);
+                last_check = std::time::Instant::now();
             }
             let p = std::path::Path::new(path);
             let Ok(meta) = std::fs::metadata(p) else { continue };

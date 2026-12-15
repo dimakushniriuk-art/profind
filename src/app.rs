@@ -1603,6 +1603,14 @@ impl App {
                     ui.add_space(24.0);
                     ui.checkbox(&mut cfg.content_ocr, tr("Leggi anche il testo nelle immagini e nei PDF scansionati (OCR, più lento)"));
                 });
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.checkbox(&mut cfg.pause_on_battery, tr("In pausa quando il PC va a batteria"));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.checkbox(&mut cfg.pause_when_busy, tr("In pausa quando il PC è occupato (CPU oltre il 70%)"));
+                });
                 if cfg.content_ocr && !crate::ocr::available() && cfg!(windows) {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
@@ -2359,7 +2367,10 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
     } else {
         let mode = if st.live { tr("in tempo reale") } else { tr("scansione cartelle") };
         let tip = match content {
-            Some((done, todo)) if todo > 0 => format!("{mode} · {} {}/{}", tr("contenuti"), thousands(done as u64), thousands(todo as u64)),
+            Some((done, todo)) if todo > 0 => match crate::throttle::paused() {
+                Some(why) => format!("{mode} · {} {why}", tr("contenuti")),
+                None => format!("{mode} · {} {}/{}", tr("contenuti"), thousands(done as u64), thousands(todo as u64)),
+            },
             _ => mode.to_string(),
         };
         (p.ok, format!("{} {}", thousands(st.count as u64), tr("elementi")), tip)

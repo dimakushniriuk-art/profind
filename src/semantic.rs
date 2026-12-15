@@ -301,7 +301,9 @@ impl Semantic {
         self.done.store(0, Ordering::Relaxed);
         let path = self.dir.join("vectors.bin");
         let mut since_save = 0;
+        crate::throttle::background_thread();
         for batch in todo.chunks(8) {
+            crate::throttle::wait(&self.stop);
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }

@@ -39,6 +39,10 @@ pub struct Config {
     pub content_max_total_mb: u32,
     /// Read text in images and scanned PDFs (Windows OCR). Off by default: slower.
     pub content_ocr: bool,
+    /// Content indexing waits while the PC runs on battery.
+    pub pause_on_battery: bool,
+    /// Content indexing waits while other programs keep the CPU busy.
+    pub pause_when_busy: bool,
     /// Search by meaning with a local AI model (downloaded on request).
     pub semantic: bool,
     /// Look for new versions on GitHub Releases (install only on request).
@@ -169,6 +173,8 @@ impl Default for Config {
             content_max_file_mb: 25,
             content_max_total_mb: 4096,
             content_ocr: false,
+            pause_on_battery: true,
+            pause_when_busy: true,
             semantic: false,
             check_updates: true,
             last_update_check: 0,
