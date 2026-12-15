@@ -53,6 +53,9 @@ pub struct Config {
     pub compact: bool,
     /// Names under the file-type icons (off: icons only, name on hover).
     pub tile_labels: bool,
+    /// Line with the useful keys under the results.
+    #[serde(default = "yes")]
+    pub key_bar: bool,
     /// Width of the window in points, set by dragging its sides.
     pub window_width: f32,
     /// Images as a grid of thumbnails instead of a list.
@@ -225,6 +228,7 @@ impl Default for Config {
             contrast: Contrast::Auto,
             compact: false,
             tile_labels: false,
+            key_bar: true,
             window_width: crate::app::WIDTH,
             grid: false,
             fast_index: true,

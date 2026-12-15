@@ -14,6 +14,8 @@ pub struct Recent {
     paths: HashMap<String, (u32, u64)>,
     /// Lowercase file names in `paths`, a cheap first check during search.
     names: HashSet<Vec<u8>>,
+    /// Lowercase path -> the path as it was written, for display.
+    shown: HashMap<String, String>,
 }
 
 impl Recent {
@@ -47,6 +49,38 @@ impl Recent {
 
     pub fn last(&self, lower_path: &str) -> u64 {
         self.paths.get(lower_path).map(|(_, t)| *t).unwrap_or(0)
+    }
+
+    /// The `n` files opened last, as written, most recent first.
+    pub fn latest(&self, n: usize) -> Vec<String> {
+        let mut v: Vec<_> = self.paths.iter().map(|(p, (_, t))| (*t, p)).collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        v.into_iter().take(n).map(|(_, p)| self.display(p)).collect()
+    }
+
+    /// Folders that hold the files opened most, with how many opens.
+    pub fn top_folders(&self, n: usize) -> Vec<(String, u32)> {
+        let mut count: HashMap<String, (u32, String)> = HashMap::new();
+        for (p, (c, _)) in &self.paths {
+            if let Some(i) = p.rfind(['\\', '/']) {
+                let shown = self.display(p);
+                let dir = shown.rfind(['\\', '/']).map(|j| shown[..j].to_string()).unwrap_or_else(|| p[..i].to_string());
+                let e = count.entry(p[..i].to_string()).or_insert((0, dir.clone()));
+                e.0 += c;
+                // Prefer a spelling that kept its capitals.
+                if e.1 == e.1.to_lowercase() {
+                    e.1 = dir;
+                }
+            }
+        }
+        let mut v: Vec<(String, u32)> = count.into_values().map(|(c, d)| (d, c)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v.truncate(n);
+        v
+    }
+
+    fn display(&self, lower: &str) -> String {
+        self.shown.get(lower).cloned().unwrap_or_else(|| lower.to_string())
     }
 
     fn rebuild_names(&mut self) {
@@ -84,6 +118,9 @@ fn load() -> Recent {
             if let (Some(c), Some(t), Some(p)) = (it.next(), it.next(), it.next()) {
                 if let (Ok(c), Ok(t)) = (c.parse(), t.parse()) {
                     r.paths.insert(p.to_lowercase(), (c, t));
+                    if p != p.to_lowercase() {
+                        r.shown.insert(p.to_lowercase(), p.to_string());
+                    }
                 }
             }
         }
@@ -96,6 +133,8 @@ fn load() -> Recent {
 pub fn record(path: &str) {
     let Ok(mut g) = cell().write() else { return };
     let mut paths = g.paths.clone();
+    let mut shown = g.shown.clone();
+    shown.insert(path.to_lowercase(), path.to_string());
     let now = now_secs();
     let e = paths.entry(path.to_lowercase()).or_insert((0, now));
     e.0 = e.0.saturating_add(1);
@@ -107,9 +146,10 @@ pub fn record(path: &str) {
         v.truncate(MAX);
         paths = v.into_iter().collect();
     }
-    let mut r = Recent { paths, names: HashSet::new() };
+    shown.retain(|k, _| paths.contains_key(k));
+    let mut r = Recent { paths, names: HashSet::new(), shown };
     r.rebuild_names();
-    let text: String = r.paths.iter().map(|(p, (c, t))| format!("{c}\t{t}\t{p}\n")).collect();
+    let text: String = r.paths.iter().map(|(p, (c, t))| format!("{c}\t{t}\t{}\n", r.display(p))).collect();
     *g = Arc::new(r);
     drop(g);
     let f = file();
@@ -135,5 +175,8 @@ mod tests {
         assert_eq!(r.level("c:\\a\\fattura.pdf", now), 0);
         assert_eq!(r.level("c:\\a\\vecchio.pdf", now), 6);
         assert_eq!(r.level("c:\\a\\altro.pdf", now), 7);
+        r.shown.insert("c:\\a\\fattura.pdf".into(), "C:\\A\\Fattura.pdf".into());
+        assert_eq!(r.latest(1), vec!["C:\\A\\Fattura.pdf".to_string()]);
+        assert_eq!(r.top_folders(1), vec![("C:\\A".to_string(), 21)]);
     }
 }
