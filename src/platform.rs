@@ -170,9 +170,39 @@ mod imp {
         unsafe { IsUserAnAdmin() != 0 }
     }
 
-    pub fn relaunch_as_admin() -> bool {
-        let Ok(exe) = std::env::current_exe() else { return false };
-        shell("runas", &exe.to_string_lossy(), Some("--elevated"))
+    pub fn retry_fast_index() {
+        crate::elevate::retry();
+    }
+
+    /// Drags files out of Scovo into Explorer, the desktop, mail or any app,
+    /// as from Explorer itself (copy, move or shortcut). Blocks until dropped.
+    pub fn drag_out(paths: &[String]) -> bool {
+        use windows::core::HSTRING;
+        use windows::Win32::System::Com::IDataObject;
+        use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::{ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName, BHID_DataObject};
+        unsafe {
+            let mut pidls: Vec<*mut ITEMIDLIST> = Vec::new();
+            for p in paths {
+                let mut pidl = std::ptr::null_mut();
+                if SHParseDisplayName(&HSTRING::from(p.as_str()), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+                    pidls.push(pidl);
+                }
+            }
+            if pidls.is_empty() {
+                return false;
+            }
+            let list: Vec<*const ITEMIDLIST> = pidls.iter().map(|&p| p as *const _).collect();
+            let ok = SHCreateShellItemArrayFromIDLists(&list)
+                .and_then(|arr| arr.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
+                .and_then(|data| SHDoDragDrop(None, &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK))
+                .is_ok();
+            for p in pidls {
+                ILFree(Some(p));
+            }
+            ok
+        }
     }
 
     /// Shows the window centred in the upper part of the monitor under the
@@ -479,7 +509,8 @@ mod imp {
     pub fn is_admin() -> bool {
         true
     }
-    pub fn relaunch_as_admin() -> bool {
+    pub fn retry_fast_index() {}
+    pub fn drag_out(_: &[String]) -> bool {
         false
     }
     pub fn present(_: isize) {}

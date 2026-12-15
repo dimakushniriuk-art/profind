@@ -114,6 +114,8 @@ enum RowAction {
     Zip,
     Favorite,
     Tags,
+    /// Dragged out of the list, into Explorer or another app.
+    Drag,
 }
 
 pub struct App {
@@ -163,6 +165,7 @@ pub struct App {
     shown_at: std::time::Instant,
     results_at: std::time::Instant,
     anim_off: bool,
+    fade_seen: bool,
     pv_jump: bool,
     /// Results picked with Ctrl+click / Shift+click / Ctrl+A.
     marked: std::collections::BTreeSet<usize>,
@@ -261,12 +264,13 @@ impl App {
             shown_at: std::time::Instant::now(),
             results_at: std::time::Instant::now(),
             anim_off: platform::animations_off(),
+            fade_seen: false,
             pv_jump: false,
             marked: Default::default(),
             tag_edit: None,
             bg_toast: Default::default(),
-            help_open: false,
-            settings_tab: 0,
+            help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
+            settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0) } else { 0 },
             welcome_step: 0,
             welcome_autostart: None,
             content_commits: 0,
@@ -374,6 +378,11 @@ impl App {
         let what = if many { format!("{} {}", targets.len(), tr("elementi")) } else { name.clone() };
         match a {
             RowAction::Select => {}
+            RowAction::Drag => {
+                platform::drag_out(&targets);
+                // Windows took the mouse-up during the drag: forget the press.
+                ctx.input_mut(|i| i.pointer = Default::default());
+            }
             RowAction::Open => {
                 crate::recent::record(&path);
                 crate::assist::remember(&self.query);
@@ -685,7 +694,7 @@ impl App {
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Cerca con tag:nome")).small().color(p.text3));
+                    ui.label(RichText::new(tr("Cerca con tag:nome")).size(12.5).color(p.text2));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(tr("Fatto")).clicked() {
                             keep = false;
@@ -1024,6 +1033,9 @@ impl eframe::App for App {
                     self.results_at = std::time::Instant::now();
                 }
                 self.results = Some(res);
+                if cfg!(debug_assertions) && std::env::var("SCOVO_MARK").is_ok() && self.marked.is_empty() {
+                    self.marked = (0..3).collect(); // development screenshots only
+                }
             }
         }
 
@@ -1100,10 +1112,12 @@ impl eframe::App for App {
         let p = self.palette(&ctx);
         self.handle_keys(&ctx);
         // A short fade-in each time the window appears, unless Windows has animations off.
-        if self.shared.just_shown.load(Ordering::Relaxed) {
+        let shown = self.shared.just_shown.load(Ordering::Relaxed);
+        if shown && !self.fade_seen {
             self.shown_at = std::time::Instant::now();
             self.anim_off = platform::animations_off();
         }
+        self.fade_seen = shown;
         let fade = if self.anim_off { 1.0 } else { (self.shown_at.elapsed().as_secs_f32() / 0.14).min(1.0) };
         if fade < 1.0 {
             ui.set_opacity(0.15 + 0.85 * fade);
@@ -1173,8 +1187,12 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         let credit_left = gear.left() - 42.0;
-        if draw_footer(ui, footer, credit_left, &status, &p, toast.as_deref(), content) && platform::relaunch_as_admin() {
-            std::process::exit(0);
+        if draw_footer(ui, footer, credit_left, &status, &p, toast.as_deref(), content) {
+            // Ask once more for the instant index (one Windows prompt), then rebuild.
+            platform::retry_fast_index();
+            let _ = self.engine.update_config(|c| c.fast_index = true);
+            let c = ctx.clone();
+            self.engine.rebuild(move |_| c.request_repaint());
         }
         if gear_resp.hovered() || on {
             ui.painter().rect_filled(gear, CornerRadius::same(8), if on { p.accent_soft } else { p.chip_hover });
@@ -1354,7 +1372,7 @@ impl App {
                 }
             }
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("✕").on_hover_text(tr("Annulla la selezione (Esc)")).clicked() {
+                if ui.button("×").on_hover_text(tr("Annulla la selezione (Esc)")).clicked() {
                     self.marked.clear();
                 }
                 ui.menu_button("…", |ui| {
@@ -1923,6 +1941,16 @@ impl App {
                 }
             });
 
+            // ----- instant index -----
+            if cfg!(windows) {
+                section(ui, tr("Indice istantaneo"), p);
+                ui.checkbox(&mut cfg.fast_index, tr("Leggi i dischi NTFS direttamente (pochi secondi, aggiornato in tempo reale)"));
+                ui.add_enabled_ui(cfg.fast_index, |ui| {
+                    ui.checkbox(&mut cfg.fast_index_task, tr("Non chiedere il permesso a ogni avvio (attività pianificata su questo PC)"));
+                });
+                ui.label(RichText::new(tr("Scovo resta un programma normale: solo un piccolo aiutante legge i dischi con i permessi di amministratore. Togliendo la spunta, l'attività viene rimossa al prossimo avvio dell'indice.")).size(12.5).color(p.text2));
+            }
+
             // ----- exclusions -----
             section(ui, tr("Escludi"), p);
             let mut remove = None;
@@ -1954,10 +1982,10 @@ impl App {
             }
             // Several PCs on one stick: settings are shared, each PC has its index.
             let me = Config::machine_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            ui.label(RichText::new(format!("{} {me}", tr("Indice di questo PC:"))).small().color(p.text3));
+            ui.label(RichText::new(format!("{} {me}", tr("Indice di questo PC:"))).size(12.5).color(p.text2));
             for (name, size) in Config::other_machines() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} {name} · {}", tr("Indice di"), human_size(size))).small().color(p.text3));
+                    ui.label(RichText::new(format!("{} {name} · {}", tr("Indice di"), human_size(size))).size(12.5).color(p.text2));
                     if ui.small_button(tr("Elimina")).clicked() {
                         if let Err(e) = Config::remove_machine(&name) {
                             crate::log::error(&format!("remove index of {name}: {e}"));
@@ -2020,7 +2048,7 @@ impl App {
                 if cfg.content_ocr && !crate::ocr::available() && cfg!(windows) {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
-                        ui.label(egui::RichText::new(tr("Nessuna lingua OCR installata: aggiungila in Impostazioni di Windows → Lingua")).small().color(egui::Color32::from_rgb(230, 160, 60)));
+                        ui.label(egui::RichText::new(tr("Nessuna lingua OCR installata: aggiungila in Impostazioni di Windows → Lingua")).size(12.5).color(egui::Color32::from_rgb(230, 160, 60)));
                     });
                 }
                 if let Some(c) = &self.engine.content {
@@ -2193,7 +2221,7 @@ impl App {
                 }
             });
             ui.add_space(8.0);
-            ui.label(RichText::new(format!("{} {}", tr("Impostazioni salvate in"), Config::path().display())).small().color(p.text3));
+            ui.label(RichText::new(format!("{} {}", tr("Impostazioni salvate in"), Config::path().display())).size(12.5).color(p.text2));
             }
         });
 
@@ -2651,7 +2679,8 @@ fn draw_row(
     rename: Option<&mut String>,
     look: &RowLook,
 ) -> Option<RowAction> {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, ROW_H), Sense::click());
+    let editing = rename.is_some();
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, ROW_H), Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected || look.marked, format!("{}, {}", it.name, it.dir)));
     if scroll {
         resp.scroll_to_me(None);
@@ -2761,6 +2790,9 @@ fn draw_row(
     if resp.double_clicked() {
         action = Some(RowAction::Open);
     }
+    if resp.drag_started() && !editing && cfg!(windows) {
+        action = Some(RowAction::Drag);
+    }
     resp.context_menu(|ui| {
         ui.set_min_width(230.0);
         let item = |ui: &mut egui::Ui, label: &str, keys: &str| ui.add(egui::Button::new(label).shortcut_text(keys)).clicked();
@@ -2851,7 +2883,7 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
         let g = painter.layout_no_wrap(tr("Indice istantaneo").into(), FontId::new(12.0, theme::bold()), p.text);
         let br = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 16.0, 20.0));
         let resp = ui.interact(br, ui.scope_id().with("admin"), Sense::click()).on_hover_text(tr(
-            "Riavvia come amministratore: legge la tabella NTFS, indicizza in pochi secondi e si aggiorna in tempo reale",
+            "Attiva l'indice istantaneo: Windows chiede il permesso una volta, poi legge la tabella NTFS in pochi secondi e si aggiorna in tempo reale",
         ));
         painter.rect_filled(br, CornerRadius::same(6), if resp.hovered() { p.accent } else { p.accent_soft });
         painter.galley(br.center() - g.size() / 2.0, g, p.text);

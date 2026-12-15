@@ -15,6 +15,8 @@ mod i18n;
 mod icons;
 mod index;
 #[cfg(windows)]
+mod elevate;
+#[cfg(windows)]
 mod mft;
 mod ocr;
 #[cfg(windows)]
@@ -47,6 +49,15 @@ pub fn icon_rgba() -> (Vec<u8>, u32, u32) {
 
 fn main() -> eframe::Result {
     log::install_panic_hook();
+    // The small elevated copy that reads NTFS volumes for the window.
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == "--indexer") {
+            elevate::serve(args.get(i + 1).map(String::as_str).unwrap_or(""), args.iter().any(|a| a == "notask"));
+            return Ok(());
+        }
+    }
     update::cleanup();
     if !platform::single_instance() {
         platform::activate_existing(app::TITLE);
@@ -68,6 +79,8 @@ fn main() -> eframe::Result {
         .with_transparent(true)
         .with_resizable(false)
         .with_always_on_top()
+        // OLE drag and drop: files dragged in, and out to Explorer.
+        .with_drag_and_drop(true)
         .with_taskbar(false)
         .with_icon(egui::IconData { rgba, width, height });
 

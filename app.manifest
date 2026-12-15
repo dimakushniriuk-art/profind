@@ -5,7 +5,7 @@
     <security>
       <requestedPrivileges>
         <!-- Always elevated: needed to read the NTFS master file table. -->
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
       </requestedPrivileges>
     </security>
   </trustInfo>

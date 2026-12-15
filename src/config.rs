@@ -43,6 +43,10 @@ pub struct Config {
     pub text_size: u16,
     /// Opaque window instead of glass; also on when Windows transparency effects are off.
     pub reduce_transparency: bool,
+    /// Read NTFS drives directly (instant index, live updates) through a small elevated helper.
+    pub fast_index: bool,
+    /// Start that helper through a scheduled task, so Windows does not ask each time.
+    pub fast_index_task: bool,
     /// Content indexing waits while the PC runs on battery.
     pub pause_on_battery: bool,
     /// Content indexing waits while other programs keep the CPU busy.
@@ -179,6 +183,8 @@ impl Default for Config {
             content_ocr: false,
             text_size: 0,
             reduce_transparency: false,
+            fast_index: true,
+            fast_index_task: true,
             pause_on_battery: true,
             pause_when_busy: true,
             semantic: false,

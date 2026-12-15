@@ -115,16 +115,17 @@ pub fn root_id(letter: char) -> u64 {
     tag(letter) | ROOT_FRN
 }
 
-pub struct Volume {
+/// A volume opened by this process (needs administrator rights).
+pub struct Local {
     handle: HANDLE,
     pub letter: char,
     journal_id: u64,
     pub next_usn: i64,
 }
 
-unsafe impl Send for Volume {}
+unsafe impl Send for Local {}
 
-impl Drop for Volume {
+impl Drop for Local {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.handle) };
     }
@@ -135,7 +136,7 @@ pub enum OpenError {
     Other,
 }
 
-impl Volume {
+impl Local {
     pub fn open(letter: char) -> Result<Self, OpenError> {
         let path = wide(&format!("\\\\.\\{letter}:"));
         let handle = unsafe {
@@ -153,7 +154,7 @@ impl Volume {
             let err = unsafe { GetLastError() };
             return Err(if err == ERROR_ACCESS_DENIED { OpenError::AccessDenied } else { OpenError::Other });
         }
-        let mut v = Volume { handle, letter, journal_id: 0, next_usn: 0 };
+        let mut v = Local { handle, letter, journal_id: 0, next_usn: 0 };
         let jd = match v.query_journal() {
             Some(jd) => jd,
             None => {
@@ -263,6 +264,45 @@ impl Volume {
             }
         });
         Some(out)
+    }
+}
+
+/// A volume read either here (Scovo runs elevated) or by the elevated helper.
+pub struct Volume {
+    pub letter: char,
+    inner: Inner,
+}
+
+enum Inner {
+    Local(Local),
+    Remote(crate::elevate::Remote),
+}
+
+impl Volume {
+    pub fn open(letter: char) -> Result<Self, OpenError> {
+        crate::elevate::open(letter)
+    }
+
+    pub(crate) fn local(v: Local) -> Self {
+        Volume { letter: v.letter, inner: Inner::Local(v) }
+    }
+
+    pub(crate) fn remote(letter: char, r: crate::elevate::Remote) -> Self {
+        Volume { letter, inner: Inner::Remote(r) }
+    }
+
+    pub fn enumerate(&mut self) -> Vec<Record> {
+        match &mut self.inner {
+            Inner::Local(v) => v.enumerate(),
+            Inner::Remote(r) => r.enumerate(),
+        }
+    }
+
+    pub fn wait_changes(&mut self, buf: &mut [u8]) -> Option<Vec<Change>> {
+        match &mut self.inner {
+            Inner::Local(v) => v.wait_changes(buf),
+            Inner::Remote(r) => r.wait_changes(),
+        }
     }
 }
 

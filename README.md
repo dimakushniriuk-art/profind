@@ -12,7 +12,7 @@ Creato da **Kushniriuk D.**
 
 Dalla pagina [Releases](https://github.com/dimakushniriuk-art/scovo/releases) scarica `Scovo-x64.exe` (PC normali) o `Scovo-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
 
-Scovo chiede sempre i permessi di amministratore (UAC) all'avvio: servono per leggere l'indice NTFS e trovare milioni di file in pochi millisecondi.
+Scovo gira come un programma normale. Per l'**indice istantaneo** (lettura diretta della tabella NTFS, milioni di file in pochi secondi e aggiornamento in tempo reale) un piccolo aiutante di Scovo legge i dischi con i permessi di amministratore: Windows lo chiede **una volta sola** (UAC), poi Scovo registra un'attività pianificata su quel PC e non lo chiede più. Si può spegnere in Impostazioni › Indice; se dici di no, Scovo scorre le cartelle normalmente (più lento, senza aggiornamento in tempo reale). L'aiutante comunica solo con la finestra di Scovo dell'utente che l'ha avviato e si chiude con lei.
 
 ## Da chiavetta USB
 
@@ -38,6 +38,11 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Comandi di Windows**: scrivi per esempio `wifi`, `bluetooth`, `stampanti`, `gestione attività` o `cestino` e clicca la voce che compare (con `>` davanti, Invio la apre).
 - Nell'anteprima di testi e documenti le parole cercate sono evidenziate e la pagina scorre alla prima.
 - Se i risultati esatti sono pochi, Scovo aggiunge in fondo i nomi con un errore di battitura (es. `fatura` trova `fattura`).
+- **Trascina** uno o più risultati in Esplora file, sul desktop, in una mail o in un'altra app, come da Esplora file.
+- Sopra l'anteprima: **Apri**, **Mostra nella cartella**, "pagina X di Y" nei PDF e le frecce (o **F3** / **Shift+F3**) per passare da una parola trovata alla successiva.
+- Con più file selezionati compare in basso una barra con Copia, Taglia, Sposta, ZIP e Cestino. Passando sopra una riga compaiono i pulsanti "apri cartella" e "copia".
+- **F1** o **?** mostrano tutte le scorciatoie.
+- Testi più grandi o più piccoli in Impostazioni › Generale (di default segue la dimensione del testo di Windows); "Riduci trasparenza" usa uno sfondo pieno. Le animazioni seguono l'impostazione di Windows. Supporta i lettori di schermo (Assistente vocale, NVDA).
 - **Selezione multipla**: Ctrl+clic, Shift+clic o Ctrl+A (dopo le frecce); copia, taglia, sposta, cestino e ZIP agiscono su tutti i file scelti. **Ctrl+Shift+Z** comprime in ZIP accanto al file.
 - **Preferiti ed etichette**: **Ctrl+D** aggiunge ai preferiti, **Ctrl+T** apre le etichette (`#lavoro`, `#famiglia`…). Si cercano con `fav:` e `tag:lavoro`; con la barra vuota compaiono preferiti ed etichette.
 - **Duplicati e file pesanti**: `dupe:` trova i file con contenuto identico (stessa dimensione, poi stesso contenuto verificato con SHA-256), il più spreco prima; `big:` mette i file più grandi in cima. Si combinano con gli altri filtri, es. `dupe: path:Download` o `big: type:video`. Scrivere "duplicati" o "file pesanti" propone lo strumento.
@@ -90,7 +95,7 @@ Windows 10 22H2 o Windows 11, x64 o ARM64. Schermi ad alta risoluzione e più mo
 
 ## Limiti noti
 
-- Poiché Scovo gira come amministratore, Windows non permette di trascinare i file dai risultati verso Esplora file (che non è amministratore). Usa **Ctrl+Shift+C** e incolla, oppure "Mostra nella cartella".
+- Se avvii Scovo tu stesso "come amministratore", Windows non permette di trascinare i file verso Esplora file: avvialo normalmente.
 - Gli exe non sono ancora firmati digitalmente: al primo avvio SmartScreen può mostrare un avviso.
 
 ## Sviluppo
