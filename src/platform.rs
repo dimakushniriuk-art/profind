@@ -754,6 +754,38 @@ pub fn hello(hwnd: isize, message: &str) -> Option<bool> {
     }
 }
 
+/// Memory the process uses now (working set), in bytes.
+pub fn memory_used() -> Option<u64> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        if GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) != 0 {
+            return Some(c.WorkingSetSize as u64);
+        }
+        return None;
+    }
+    #[cfg(not(windows))]
+    {
+        // Linux development: resident pages from /proc.
+        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+        Some(pages * 4096)
+    }
+}
+
+/// Hands memory that is not in use back to Windows (while Scovo is hidden).
+pub fn trim_memory() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::EmptyWorkingSet;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
 /// True if a Windows contrast theme is on (Accessibility > Contrast themes).
 pub fn high_contrast() -> bool {
     #[cfg(windows)]

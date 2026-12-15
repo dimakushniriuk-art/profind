@@ -42,6 +42,7 @@ mod cleanup;
 mod collections;
 mod rules;
 mod guard;
+mod health;
 mod private;
 mod shred;
 mod update;

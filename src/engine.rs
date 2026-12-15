@@ -72,6 +72,8 @@ pub struct Engine {
     /// Live changes applied so far, and the count at the last saved snapshot.
     changes: AtomicU64,
     saved_changes: AtomicU64,
+    /// Last index health check.
+    pub health: Mutex<Option<crate::health::Report>>,
 }
 
 impl Engine {
@@ -90,6 +92,7 @@ impl Engine {
             generation: AtomicU64::new(0),
             changes: AtomicU64::new(0),
             saved_changes: AtomicU64::new(0),
+            health: Mutex::new(None),
         });
         spawn_rescan_timer(e.clone());
         e
@@ -449,6 +452,21 @@ impl Engine {
 
     /// (Re)builds the whole index in the background. `notify` is called
     /// when indexing finishes.
+    /// Checks a sample of the index against the disk; rebuilds if it is off.
+    pub fn health_check(self: &Arc<Self>) -> crate::health::Report {
+        let mut r = {
+            let ix = self.index.read();
+            crate::health::check(&ix, 400, |p| std::fs::symlink_metadata(p).is_ok())
+        };
+        if !self.status.lock().indexing && crate::health::needs_rebuild(&r) {
+            crate::log::error(&format!("index health: {}/{} missing, {:.0}% deleted markers: rebuilding", r.missing, r.checked, r.dead_share * 100.0));
+            r.repaired = true;
+            self.rebuild(|_| {});
+        }
+        *self.health.lock() = Some(r.clone());
+        r
+    }
+
     pub fn rebuild(self: &Arc<Self>, notify: impl Fn(Status) + Send + 'static) {
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.status.lock().indexing = true;
@@ -470,6 +488,7 @@ impl Engine {
             }
             let (mut ix, mut st, monitors) = build_index(&cfg);
             ix.apply_excludes(|ix, i| cfg.is_excluded(ix.name(&ix.entries[i as usize]), || ix.full_path(i)));
+            ix.shrink();
             st.elapsed_ms = t0.elapsed().as_millis() as u64;
             st.count = ix.len();
             if me.generation.load(Ordering::SeqCst) != gen {
@@ -581,8 +600,19 @@ fn spawn_rescan_timer(engine: Arc<Engine>) {
     std::thread::spawn(move || {
         let mut last = Instant::now();
         let mut last_save = Instant::now();
+        let started = Instant::now();
+        let mut last_health: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_secs(30));
+            // Health: 3 minutes after start, then every 6 hours.
+            let due = match last_health {
+                None => started.elapsed() > Duration::from_secs(180),
+                Some(t) => t.elapsed() > Duration::from_secs(6 * 3600),
+            };
+            if due && !engine.status.lock().indexing {
+                last_health = Some(Instant::now());
+                engine.health_check();
+            }
             // Keep the saved index fresh: at most every 10 minutes, only if
             // files changed meanwhile.
             let st = engine.status.lock().clone();

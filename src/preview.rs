@@ -43,23 +43,43 @@ enum Msg {
 
 /// Previews kept in memory.
 const CACHE: usize = 32;
+/// Previews kept in memory at most (PDF pages are big): 160 MB.
+const BUDGET: usize = 160 << 20;
 
 #[derive(Default)]
 struct Cache {
     map: HashMap<Key, Arc<Preview>>,
     order: VecDeque<Key>,
+    bytes: usize,
+}
+
+fn weight(p: &Preview) -> usize {
+    p.pages.iter().map(|i| i.width() * i.height() * 4).sum::<usize>() + p.text.as_ref().map_or(0, |t| t.len())
 }
 
 impl Cache {
     fn insert(&mut self, k: Key, p: Preview) {
         self.order.retain(|o| o != &k);
+        if let Some(old) = self.map.remove(&k) {
+            self.bytes -= weight(&old);
+        }
+        self.bytes += weight(&p);
         self.order.push_back(k.clone());
         self.map.insert(k, Arc::new(p));
-        while self.order.len() > CACHE {
+        // Oldest out first; the newest always stays.
+        while self.order.len() > 1 && (self.order.len() > CACHE || self.bytes > BUDGET) {
             if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
+                if let Some(p) = self.map.remove(&old) {
+                    self.bytes -= weight(&p);
+                }
             }
         }
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.bytes = 0;
     }
 }
 
@@ -162,6 +182,12 @@ impl Previewer {
     }
 
     /// Prepares previews of these items (nearest first) in the background.
+    /// A handle that empties the cache, for trimming memory while hidden.
+    pub fn trimmer(&self) -> impl Fn() + Send + 'static {
+        let done = self.done.clone();
+        move || done.lock().clear()
+    }
+
     pub fn prefetch(&self, paths: Vec<String>) {
         let mut last = self.prefetched.lock();
         if *last == paths {

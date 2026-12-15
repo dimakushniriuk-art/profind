@@ -83,6 +83,42 @@ impl Index {
         self.live
     }
 
+    /// Entries kept only as "deleted" markers since the last full scan.
+    pub fn dead(&self) -> usize {
+        self.entries.len() - self.live
+    }
+
+    /// Approximate memory used by the index, in bytes.
+    pub fn mem_bytes(&self) -> usize {
+        self.names.capacity()
+            + self.lower.capacity()
+            + self.entries.capacity() * std::mem::size_of::<Entry>()
+            + self.meta.capacity() * std::mem::size_of::<Meta>()
+            + self.ids.capacity() * (std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + 1)
+            + self.roots.iter().map(|r| r.capacity()).sum::<usize>()
+    }
+
+    /// Gives back spare capacity after a scan.
+    pub fn shrink(&mut self) {
+        self.names.shrink_to_fit();
+        self.lower.shrink_to_fit();
+        self.entries.shrink_to_fit();
+        self.meta.shrink_to_fit();
+        self.ids.shrink_to_fit();
+    }
+
+    /// Up to `n` live entries spread evenly over the index, for health checks.
+    pub fn sample(&self, n: usize) -> Vec<u32> {
+        let total = self.entries.len();
+        if total == 0 || n == 0 {
+            return Vec::new();
+        }
+        let step = (total / n).max(1);
+        // Start at an offset that changes with the size, so checks vary.
+        let start = (total * 7919) % step.max(1);
+        (start..total).step_by(step).filter(|&i| !self.entries[i].is_deleted()).map(|i| i as u32).take(n).collect()
+    }
+
     pub fn add_root(&mut self, path: String) -> u8 {
         self.roots.push(path);
         (self.roots.len() - 1) as u8
@@ -299,7 +335,20 @@ impl Index {
 }
 
 /// Saved index format; bump when `Entry` or the categories change.
-const SNAPSHOT_VERSION: u32 = 2;
+/// 3: adds a checksum, so a damaged file is rebuilt instead of trusted.
+const SNAPSHOT_VERSION: u32 = 3;
+
+/// FNV-1a, 64 bit: fast, enough to notice a damaged file.
+fn checksum(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for chunk in b.chunks(8) {
+        for &x in chunk {
+            h ^= x as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
 
 impl Index {
     /// Writes the index to disk (LZ4-compressed), so the next start can
@@ -341,6 +390,7 @@ impl Index {
             f.write_all(b"SCIX")?;
             f.write_all(&SNAPSHOT_VERSION.to_le_bytes())?;
             f.write_all(&key.to_le_bytes())?;
+            f.write_all(&checksum(&packed).to_le_bytes())?;
             f.write_all(&packed)?;
             f.flush()?;
         }
@@ -351,13 +401,17 @@ impl Index {
     /// Live-update ids are not saved: a full scan follows anyway.
     pub fn load(path: &std::path::Path, key: u64) -> Option<Index> {
         let file = std::fs::read(path).ok()?;
-        if file.len() < 16 || &file[..4] != b"SCIX" {
+        if file.len() < 24 || &file[..4] != b"SCIX" {
             return None;
         }
         if u32::from_le_bytes(file[4..8].try_into().ok()?) != SNAPSHOT_VERSION || u64::from_le_bytes(file[8..16].try_into().ok()?) != key {
             return None;
         }
-        let raw = lz4_flex::decompress_size_prepended(&file[16..]).ok()?;
+        if u64::from_le_bytes(file[16..24].try_into().ok()?) != checksum(&file[24..]) {
+            crate::log::error("saved index damaged: rebuilding");
+            return None;
+        }
+        let raw = lz4_flex::decompress_size_prepended(&file[24..]).ok()?;
         drop(file);
         let mut at = 0usize;
         let mut take = |n: usize| -> Option<&[u8]> {
@@ -453,6 +507,14 @@ mod tests {
         assert!(back.full_path(i as u32).ends_with("Documenti\\Fattura è.pdf") || back.full_path(i as u32).ends_with("Documenti/Fattura è.pdf"));
         assert_eq!(back.meta[i].size, 1234);
         assert_eq!(back.lower_name(&back.entries[i]), "fattura è.pdf".as_bytes());
+        // A damaged file is refused (and then rebuilt by the engine).
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last = bytes.len() - 3;
+        bytes[last] ^= 0x55;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(Index::load(&path, 7).is_none());
+        assert!(ix.mem_bytes() > 0);
+        assert_eq!(ix.sample(10).len(), 2);
         let _ = std::fs::remove_file(path);
     }
 

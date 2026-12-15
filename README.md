@@ -98,6 +98,12 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Ricerca per significato** (facoltativa, spenta di default): trova documenti che parlano di ciò che cerchi anche con parole diverse (es. "contratto affitto" trova "locazione"). Usa il modello [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (licenza MIT, circa 470 MB), scaricato una sola volta su richiesta e poi eseguito sul PC, senza internet.
 - Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\Scovo`.
 
+## Affidabilità
+
+- **Controllo dell'indice**: 3 minuti dopo l'avvio e poi ogni 6 ore Scovo verifica un campione di 400 file sul disco. Se più del 10% non c'è più, o l'indice è pieno di voci cancellate, lo ricostruisce da solo. L'indice salvato ha un codice di controllo: se il file è rovinato viene rifatto invece di essere usato. Esito e pulsante "Controlla ora" in Impostazioni › Info.
+- **Memoria**: le anteprime in memoria hanno un tetto (160 MB); dopo 2 minuti con la finestra nascosta anteprime e miniature vengono liberate e la memoria restituita a Windows. L'indice resta, quindi la ricerca è sempre istantanea. Con 1 milione di file l'indice occupa circa 90 byte per file.
+- **Prestazioni controllate a ogni modifica**: la build su GitHub misura costruzione, salvataggio e caricamento dell'indice e 8 ricerche tipo su 1 milione di file, e fallisce se diventano molto più lente.
+
 ## Privacy
 
 Scovo non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:

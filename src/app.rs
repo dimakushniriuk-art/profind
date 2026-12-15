@@ -404,6 +404,7 @@ impl App {
             app.open_cleanup();
         }
         app.run_rules_in_background();
+        app.trim_when_hidden();
         app
     }
 
@@ -673,6 +674,31 @@ impl App {
             }
             RowAction::Tags => self.tag_edit = Some((targets, String::new())),
         }
+    }
+
+    /// After two minutes hidden: drop previews and thumbnails and give the
+    /// memory back to Windows. The index stays, so search is still instant.
+    fn trim_when_hidden(&self) {
+        let (pv, th, hwnd) = (self.previewer.trimmer(), self.thumbs.trimmer(), self.shared.hwnd);
+        std::thread::spawn(move || {
+            let mut hidden_for = 0u32;
+            let mut trimmed = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                if platform::is_foreground(hwnd) {
+                    hidden_for = 0;
+                    trimmed = false;
+                    continue;
+                }
+                hidden_for += 1;
+                if hidden_for >= 2 && !trimmed {
+                    pv();
+                    th();
+                    platform::trim_memory();
+                    trimmed = true;
+                }
+            }
+        });
     }
 
     /// Automatic rules: every minute, in the background.
@@ -3567,6 +3593,34 @@ impl App {
             }
             if tab == 5 {
             // ----- about -----
+            section(ui, tr("Salute e memoria"), p);
+            let mem = platform::memory_used();
+            let ix_bytes = self.engine.index.read().mem_bytes();
+            ui.label(RichText::new(format!("{}: {} · {}: {}", tr("Memoria usata"), mem.map(human_size).unwrap_or_else(|| "?".into()), tr("di cui indice"), human_size(ix_bytes as u64))).color(p.text2));
+            let health = self.engine.health.lock().clone();
+            match &health {
+                Some(h) => {
+                    let when = human_date(h.at as i64 * 1000);
+                    let state = if h.repaired {
+                        tr("indice ricostruito perché non era più allineato al disco").to_string()
+                    } else if h.healthy() {
+                        format!("{} ({}/{} {})", tr("indice in ordine"), h.checked - h.missing, h.checked, tr("file controllati presenti"))
+                    } else {
+                        tr("indice da ricostruire").to_string()
+                    };
+                    ui.label(RichText::new(format!("{}: {state} · {when} · {} ms", tr("Ultimo controllo"), h.took_ms)).color(p.text2));
+                }
+                None => {
+                    ui.label(RichText::new(tr("Il primo controllo dell'indice parte 3 minuti dopo l'avvio, poi ogni 6 ore.")).color(p.text3));
+                }
+            }
+            if ui.button(tr("Controlla l'indice ora")).clicked() {
+                let e = self.engine.clone();
+                std::thread::spawn(move || {
+                    e.health_check();
+                });
+            }
+
             section(ui, tr("Informazioni"), p);
             ui.label(RichText::new(format!("Scovo {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
             ui.label(RichText::new(tr("Creato da Kushniriuk D.")).color(p.text2));

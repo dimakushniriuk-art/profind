@@ -21,6 +21,19 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  # Velocità e memoria con un indice di 1 milione di file: fallisce se una
+  # modifica rende Scovo molto più lento. I tempi finiscono nel riepilogo.
+  perf:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: perf
+      - name: Budget di prestazioni
+        run: cargo test --release --locked -- --ignored --nocapture perf_budget
+
   build:
     needs: windows
     strategy:

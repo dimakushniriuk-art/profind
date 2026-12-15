@@ -66,6 +66,16 @@ impl Thumbs {
         Self { state }
     }
 
+    /// A handle that drops every thumbnail, for trimming memory while hidden.
+    pub fn trimmer(&self) -> impl Fn() + Send + 'static {
+        let st = self.state.clone();
+        move || {
+            let mut g = st.lock();
+            g.done.clear();
+            g.order.clear();
+        }
+    }
+
     /// The thumbnail if ready. `Some(None)` = none possible; `None` = coming.
     pub fn get(&self, path: &str) -> Option<Option<TextureHandle>> {
         let mut g = self.state.lock();
