@@ -1,5 +1,5 @@
-//! Parallel search over the index, with grouping, sorting and a
-//! typo-tolerant retry when nothing matches exactly.
+//! Parallel search over the index, with grouping, sorting and
+//! typo-tolerant matches added when few names match exactly.
 
 use crate::config::{Config, Group, SortKey};
 use crate::index::Index;
@@ -12,8 +12,10 @@ pub struct Hits {
     /// Matches per group, in `Group` declaration order (folders, files, images).
     pub group_counts: [usize; 3],
     pub top: Vec<u32>,
-    /// True when these are approximate (typo-tolerant) matches.
+    /// True when approximate (typo-tolerant) matches are included.
     pub fuzzy: bool,
+    /// Matches without typos (all of them when `fuzzy` is false).
+    pub exact: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -21,14 +23,19 @@ pub struct Order<'a> {
     pub cfg: &'a Config,
 }
 
+/// Below this many exact matches, typo-tolerant ones are added.
+const FEW: usize = 5;
+
 pub fn run(ix: &Index, q: &Query, order: Order<'_>, limit: usize) -> Hits {
     if q.is_empty() {
-        return Hits { total: 0, group_counts: [0; 3], top: Vec::new(), fuzzy: false };
+        return Hits { total: 0, group_counts: [0; 3], top: Vec::new(), fuzzy: false, exact: 0 };
     }
     let hits = run_with(ix, q, order, limit, false);
-    if hits.total == 0 && !q.words.is_empty() {
-        let fuzzy = run_with(ix, q, order, limit, true);
-        if fuzzy.total > 0 {
+    // Few or no matches: add names that differ by a typo, after the exact ones.
+    if hits.total < FEW && !q.words.is_empty() {
+        let mut fuzzy = run_with(ix, q, order, limit, true);
+        if fuzzy.total > hits.total {
+            fuzzy.exact = hits.total;
             return fuzzy;
         }
     }
@@ -74,16 +81,18 @@ fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) 
                 }
             }
             let mut path: Option<Vec<u8>> = None;
+            let mut approx = false;
             for t in &q.terms {
                 let hay: &[u8] = if t.path {
                     path.get_or_insert_with(|| ix.full_path(i as u32).to_lowercase().into_bytes())
                 } else {
                     name
                 };
-                let hit = t.alts.iter().any(|m| {
-                    m.is_match(hay)
-                        || (fuzzy && !t.negate && !t.path && matches!(m, Matcher::Sub(f) if fuzzy_contains(hay, f.needle())))
-                });
+                let mut hit = t.alts.iter().any(|m| m.is_match(hay));
+                if !hit && fuzzy && !t.negate && !t.path {
+                    hit = t.alts.iter().any(|m| matches!(m, Matcher::Sub(f) if fuzzy_contains(hay, f.needle())));
+                    approx |= hit;
+                }
                 if hit == t.negate {
                     return None;
                 }
@@ -96,7 +105,9 @@ fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) 
             } else {
                 7
             };
-            Some(((rank << 29) | (frec << 19) | score(name, q) | ((g as u32) << 27), i as u32))
+            // Typo matches after exact ones (bit 22).
+            let approx = u32::from(approx) << 22;
+            Some(((rank << 29) | approx | (frec << 19) | score(name, q) | ((g as u32) << 27), i as u32))
         })
         .collect();
 
@@ -112,7 +123,7 @@ fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) 
         matches.truncate(limit);
     }
     matches.par_sort_unstable_by(cmp);
-    Hits { total, group_counts, top: matches.into_iter().map(|(_, i)| i).collect(), fuzzy }
+    Hits { total, group_counts, top: matches.into_iter().map(|(_, i)| i).collect(), fuzzy, exact: if fuzzy { 0 } else { total } }
 }
 
 /// Orders by group rank first, then by the configured sort key.

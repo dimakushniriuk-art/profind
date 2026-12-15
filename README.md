@@ -31,6 +31,12 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Doppio clic** o **Invio** apre, **Ctrl+Invio** mostra nella cartella, **Ctrl+C** copia il percorso, **F2** rinomina, **Canc** sposta nel cestino, tasto destro per il menu completo.
 - **Ctrl+Shift+C** copia il file e **Ctrl+Shift+X** lo taglia, da incollare in Esplora file, in una mail o in una chat; **Ctrl+Shift+K** lo copia e **Ctrl+Shift+M** lo sposta in una cartella a scelta.
 - I file che apri spesso e di recente salgono in cima ai risultati.
+- Mentre scrivi compaiono suggerimenti (filtri come `date:`, `size:`, `ext:` e ricerche già fatte): **Tab** accetta il primo.
+- La **stella** nella barra (o **Ctrl+S**) salva la ricerca; con la barra vuota vedi ricerche salvate e recenti, e **Alt+1…9** richiama quelle salvate.
+- **Calcolatrice**: scrivi `2+2*10`, `15% * 80` o `=123/4` e premi Invio per copiare il risultato.
+- **Comandi di Windows**: scrivi per esempio `wifi`, `bluetooth`, `stampanti`, `gestione attività` o `cestino` e clicca la voce che compare (con `>` davanti, Invio la apre).
+- Nell'anteprima di testi e documenti le parole cercate sono evidenziate e la pagina scorre alla prima.
+- Se i risultati esatti sono pochi, Scovo aggiunge in fondo i nomi con un errore di battitura (es. `fatura` trova `fattura`).
 
 ### Ricerca avanzata
 
@@ -49,7 +55,6 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 | `path:progetti\clienti` | nel percorso |
 | `folder:` / `file:` | solo cartelle / solo file |
 
-Se non trova nulla, Scovo prova da solo a correggere gli errori di battitura.
 
 ## Indice
 
