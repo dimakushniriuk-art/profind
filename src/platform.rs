@@ -170,9 +170,39 @@ mod imp {
         unsafe { IsUserAnAdmin() != 0 }
     }
 
-    pub fn relaunch_as_admin() -> bool {
-        let Ok(exe) = std::env::current_exe() else { return false };
-        shell("runas", &exe.to_string_lossy(), Some("--elevated"))
+    pub fn retry_fast_index() {
+        crate::elevate::retry();
+    }
+
+    /// Drags files out of Scovo into Explorer, the desktop, mail or any app,
+    /// as from Explorer itself (copy, move or shortcut). Blocks until dropped.
+    pub fn drag_out(paths: &[String]) -> bool {
+        use windows::core::HSTRING;
+        use windows::Win32::System::Com::IDataObject;
+        use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::{ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName, BHID_DataObject};
+        unsafe {
+            let mut pidls: Vec<*mut ITEMIDLIST> = Vec::new();
+            for p in paths {
+                let mut pidl = std::ptr::null_mut();
+                if SHParseDisplayName(&HSTRING::from(p.as_str()), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+                    pidls.push(pidl);
+                }
+            }
+            if pidls.is_empty() {
+                return false;
+            }
+            let list: Vec<*const ITEMIDLIST> = pidls.iter().map(|&p| p as *const _).collect();
+            let ok = SHCreateShellItemArrayFromIDLists(&list)
+                .and_then(|arr| arr.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
+                .and_then(|data| SHDoDragDrop(None, &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK))
+                .is_ok();
+            for p in pidls {
+                ILFree(Some(p));
+            }
+            ok
+        }
     }
 
     /// Shows the window centred in the upper part of the monitor under the
@@ -479,7 +509,8 @@ mod imp {
     pub fn is_admin() -> bool {
         true
     }
-    pub fn relaunch_as_admin() -> bool {
+    pub fn retry_fast_index() {}
+    pub fn drag_out(_: &[String]) -> bool {
         false
     }
     pub fn present(_: isize) {}
@@ -574,6 +605,51 @@ pub fn set_double_tap(setting: &str) {
     }
     #[cfg(not(windows))]
     let _ = setting;
+}
+
+/// Windows "Text size" (Accessibility), 1.0 to 2.25.
+pub fn text_scale() -> f32 {
+    #[cfg(windows)]
+    {
+        if let Some(v) = reg_dword("SOFTWARE\\Microsoft\\Accessibility", "TextScaleFactor") {
+            return (v as f32 / 100.0).clamp(1.0, 2.25);
+        }
+    }
+    1.0
+}
+
+/// True if "Transparency effects" are off in Windows (Personalization > Colors).
+pub fn transparency_off() -> bool {
+    #[cfg(windows)]
+    {
+        return reg_dword("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "EnableTransparency") == Some(0);
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// True if "Animation effects" are off in Windows (Accessibility > Visual effects).
+pub fn animations_off() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+        let mut on: i32 = 1;
+        if SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as *mut _, 0) != 0 {
+            return on == 0;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn reg_dword(key: &str, value: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let k: Vec<u16> = key.encode_utf16().chain([0]).collect();
+    let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    let mut data: u32 = 0;
+    let mut size = 4u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut data as *mut u32 as *mut _, &mut size) };
+    (r == 0).then_some(data)
 }
 
 /// Packs files and folders into a new ZIP next to the first one:

@@ -39,6 +39,14 @@ pub struct Config {
     pub content_max_total_mb: u32,
     /// Read text in images and scanned PDFs (Windows OCR). Off by default: slower.
     pub content_ocr: bool,
+    /// Text size in percent; 0 = follow Windows (Settings > Accessibility > Text size).
+    pub text_size: u16,
+    /// Opaque window instead of glass; also on when Windows transparency effects are off.
+    pub reduce_transparency: bool,
+    /// Read NTFS drives directly (instant index, live updates) through a small elevated helper.
+    pub fast_index: bool,
+    /// Start that helper through a scheduled task, so Windows does not ask each time.
+    pub fast_index_task: bool,
     /// Content indexing waits while the PC runs on battery.
     pub pause_on_battery: bool,
     /// Content indexing waits while other programs keep the CPU busy.
@@ -173,6 +181,10 @@ impl Default for Config {
             content_max_file_mb: 25,
             content_max_total_mb: 4096,
             content_ocr: false,
+            text_size: 0,
+            reduce_transparency: false,
+            fast_index: true,
+            fast_index_task: true,
             pause_on_battery: true,
             pause_when_busy: true,
             semantic: false,

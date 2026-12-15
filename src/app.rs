@@ -26,11 +26,24 @@ const PREVIEW_RATIO: f32 = 1.45;
 
 const HEADER_H: f32 = 64.0;
 const TILES_H: f32 = 196.0;
+/// The tiles as one small row while results are shown.
+const TILES_COMPACT_H: f32 = 68.0;
 const SORT_H: f32 = 30.0;
 const FOOTER_H: f32 = 34.0;
 const ROW_H: f32 = 48.0;
 const GROUP_H: f32 = 28.0;
 const LIMIT: usize = 500;
+
+static ZOOM_BITS: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000); // 1.0
+
+/// Current text/UI scale (1.0 = 100%).
+fn zoom() -> f32 {
+    f64::from_bits(ZOOM_BITS.load(Ordering::Relaxed)) as f32
+}
+
+fn set_zoom(z: f32) {
+    ZOOM_BITS.store((z as f64).to_bits(), Ordering::Relaxed);
+}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -48,12 +61,21 @@ impl Shared {
     pub fn show(&self) {
         self.shown_at.store(now_ms(), Ordering::Relaxed);
         self.just_shown.store(true, Ordering::Relaxed);
-        platform::place(self.hwnd, WIDTH, HEIGHT, true);
+        let z = zoom();
+        platform::place(self.hwnd, WIDTH * z, HEIGHT * z, true);
         self.ctx.request_repaint();
     }
 
     pub fn hide(&self) {
         platform::hide(self.hwnd);
+    }
+
+    /// Re-applies the window size (after a text size change) if shown.
+    fn show_if_visible(&self) {
+        if platform::is_foreground(self.hwnd) {
+            let z = zoom();
+            platform::place(self.hwnd, WIDTH * z, HEIGHT * z, false);
+        }
     }
 
     pub fn toggle(&self) {
@@ -92,6 +114,8 @@ enum RowAction {
     Zip,
     Favorite,
     Tags,
+    /// Dragged out of the list, into Explorer or another app.
+    Drag,
 }
 
 pub struct App {
@@ -135,12 +159,27 @@ pub struct App {
     sugg_off: Option<String>,
     /// The text preview already scrolled to the first searched word.
     pv_scrolled: Option<String>,
+    /// Which match of the searched words the text preview shows.
+    pv_hit: usize,
+    /// For the fade-in of the window and of new results.
+    shown_at: std::time::Instant,
+    results_at: std::time::Instant,
+    anim_off: bool,
+    fade_seen: bool,
+    pv_jump: bool,
     /// Results picked with Ctrl+click / Shift+click / Ctrl+A.
     marked: std::collections::BTreeSet<usize>,
     /// Label editor: the items and the text being typed.
     tag_edit: Option<(Vec<String>, String)>,
     /// Message from a background job (ZIP), shown as a toast.
     bg_toast: Arc<Mutex<Option<String>>>,
+    /// The keyboard shortcuts page (F1 or "?").
+    help_open: bool,
+    /// Settings page shown: 0 general, 1 index, 2 contents, 3 results, 4 about.
+    settings_tab: u8,
+    /// First-run steps: which one, and the start-with-Windows answer.
+    welcome_step: u8,
+    welcome_autostart: Option<bool>,
     content_commits: usize,
     semantic_generation: usize,
     /// Newer release found on GitHub, and install progress text.
@@ -221,9 +260,19 @@ impl App {
             list_mode: false,
             sugg_off: None,
             pv_scrolled: None,
+            pv_hit: 0,
+            shown_at: std::time::Instant::now(),
+            results_at: std::time::Instant::now(),
+            anim_off: platform::animations_off(),
+            fade_seen: false,
+            pv_jump: false,
             marked: Default::default(),
             tag_edit: None,
             bg_toast: Default::default(),
+            help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
+            settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0) } else { 0 },
+            welcome_step: 0,
+            welcome_autostart: None,
             content_commits: 0,
             semantic_generation: 0,
             update: Arc::new(Mutex::new(None)),
@@ -269,6 +318,11 @@ impl App {
             }
             ctx.request_repaint();
         });
+    }
+
+    fn palette(&self, ctx: &egui::Context) -> theme::Palette {
+        let cfg = self.engine.config();
+        theme::palette(self.is_dark(ctx), cfg.reduce_transparency || platform::transparency_off())
     }
 
     fn is_dark(&self, ctx: &egui::Context) -> bool {
@@ -324,6 +378,11 @@ impl App {
         let what = if many { format!("{} {}", targets.len(), tr("elementi")) } else { name.clone() };
         match a {
             RowAction::Select => {}
+            RowAction::Drag => {
+                platform::drag_out(&targets);
+                // Windows took the mouse-up during the drag: forget the press.
+                ctx.input_mut(|i| i.pointer = Default::default());
+            }
             RowAction::Open => {
                 crate::recent::record(&path);
                 crate::assist::remember(&self.query);
@@ -482,6 +541,121 @@ impl App {
         self.start_search();
     }
 
+    /// Three short steps on the first run: start with Windows, where to
+    /// search, how to call Scovo.
+    fn welcome(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
+        let card = area.shrink2(vec2(22.0, 70.0));
+        ui.painter().rect_filled(area, CornerRadius::ZERO, p.glass.gamma_multiply(0.6));
+        ui.painter().rect_filled(card, CornerRadius::same(18), p.menu);
+        ui.painter().rect_stroke(card, CornerRadius::same(18), Stroke::new(1.0, p.edge), StrokeKind::Inside);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(card.shrink(22.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+        let ui = &mut child;
+        let step = self.welcome_step;
+        ui.label(RichText::new(format!("{} {} / 3", tr("Benvenuto in Scovo"), step + 1)).size(13.0).color(p.text3));
+        ui.add_space(8.0);
+        let mut next = false;
+        match step {
+            0 => {
+                ui.label(RichText::new(tr("Partire con Windows?")).size(20.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(if platform::exe_on_removable() {
+                    tr("Scovo è su una chiavetta: può partire da solo quando accendi il PC con la chiavetta inserita.")
+                } else {
+                    tr("Così è sempre pronto: premi Ctrl due volte e cerchi.")
+                }).size(14.0).color(p.text2));
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new(tr("Sì, all'avvio")).strong().size(14.0)).min_size(vec2(130.0, 34.0))).clicked() {
+                        platform::set_autostart(true);
+                        self.welcome_autostart = Some(true);
+                        next = true;
+                    }
+                    if ui.add(egui::Button::new(RichText::new(tr("No")).size(14.0)).min_size(vec2(80.0, 34.0))).clicked() {
+                        platform::set_autostart(false);
+                        self.welcome_autostart = Some(false);
+                        next = true;
+                    }
+                });
+            }
+            1 => {
+                ui.label(RichText::new(tr("Dove cerco?")).size(20.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(tr("Puoi cambiarlo quando vuoi nelle impostazioni, scheda Indice.")).size(14.0).color(p.text2));
+                ui.add_space(14.0);
+                let all = self.engine.config().all_drives;
+                if ui.add(egui::Button::new(RichText::new(tr("In tutti i dischi (consigliato)")).size(14.0)).selected(all).min_size(vec2(ui.available_width(), 34.0))).clicked() {
+                    let _ = self.engine.update_config(|c| c.all_drives = true);
+                    next = true;
+                }
+                if ui.add(egui::Button::new(RichText::new(tr("Solo nella mia cartella utente")).size(14.0)).selected(!all).min_size(vec2(ui.available_width(), 34.0))).clicked() {
+                    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+                    let _ = self.engine.update_config(|c| {
+                        c.all_drives = false;
+                        if !home.is_empty() && !c.locations.iter().any(|l| l.path == home) {
+                            c.locations.push(crate::config::Location { path: home.clone(), enabled: true });
+                        }
+                    });
+                    next = true;
+                }
+            }
+            _ => {
+                ui.label(RichText::new(tr("Come mi chiami")).size(20.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(tr("Premi Ctrl due volte, da qualsiasi programma. Esc o un clic fuori mi nasconde. F1 mostra tutte le scorciatoie.")).size(14.0).color(p.text2));
+                ui.add_space(10.0);
+                ui.label(RichText::new(tr("Prova a scrivere: fattura, *.pdf, date:settimana, 2+2, wifi")).size(13.0).color(p.text3));
+                ui.add_space(14.0);
+                if ui.add(egui::Button::new(RichText::new(tr("Inizia")).strong().size(14.0)).min_size(vec2(130.0, 34.0))).clicked() {
+                    let yes = self.welcome_autostart.unwrap_or(false);
+                    let _ = self.engine.update_config(|c| c.autostart = Some(yes));
+                }
+            }
+        }
+        if next {
+            self.welcome_step += 1;
+        }
+        if step > 0 && ui.add(egui::Button::new(RichText::new(tr("Indietro")).size(12.5).color(p.text3)).frame(false)).clicked() {
+            self.welcome_step -= 1;
+        }
+    }
+
+    /// Every keyboard shortcut, grouped.
+    fn help_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        const GROUPS: &[(&str, &[(&str, &str)])] = &[
+            ("Finestra", &[("Ctrl Ctrl", "Mostra o nasconde Scovo"), ("Esc", "Chiude (o annulla la selezione)"), ("F1  ·  ?", "Questa pagina")]),
+            ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
+            ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
+            ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
+            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette")]),
+        ];
+        let mut open = true;
+        egui::Window::new(tr("Scorciatoie da tastiera"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .default_width(400.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(600.0).show(ui, |ui| {
+                    for (title, rows) in GROUPS {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(tr(title)).strong().size(13.0).color(p.text2));
+                        egui::Grid::new(*title).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+                            for (keys, what) in *rows {
+                                ui.label(RichText::new(*keys).monospace().size(12.5).color(p.accent));
+                                ui.label(RichText::new(tr(what)).size(13.0));
+                                ui.end_row();
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+        if !open {
+            self.help_open = false;
+        }
+    }
+
     /// Small window to add or remove labels on the chosen items.
     fn tag_editor(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some((paths, mut buf)) = self.tag_edit.take() else { return };
@@ -520,7 +694,7 @@ impl App {
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Cerca con tag:nome")).small().color(p.text3));
+                    ui.label(RichText::new(tr("Cerca con tag:nome")).size(12.5).color(p.text2));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(tr("Fatto")).clicked() {
                             keep = false;
@@ -648,6 +822,22 @@ impl App {
         }
         if self.tag_edit.is_some() {
             return; // the label editor has the keyboard
+        }
+        let f1 = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1));
+        // "?" opens the shortcuts only when nothing is typed (it is a wildcard in searches).
+        let question = self.query.is_empty() && ctx.input_mut(|i| {
+            let hit = i.events.iter().any(|e| matches!(e, Event::Text(t) if t == "?"));
+            i.events.retain(|e| !matches!(e, Event::Text(t) if t == "?"));
+            hit
+        });
+        if f1 || question {
+            self.help_open = !self.help_open;
+        }
+        if self.help_open {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.help_open = false;
+            }
+            return;
         }
         if self.view == View::Search && self.list_mode && n > 0 && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
             self.marked = (0..n).collect();
@@ -816,12 +1006,21 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Text size: the user's choice, or Windows' accessibility setting.
+        let ts = self.engine.config().text_size;
+        let z = if ts == 0 { platform::text_scale() } else { ts as f32 / 100.0 }.clamp(0.8, 2.0);
+        if (z - zoom()).abs() > 0.001 {
+            set_zoom(z);
+            ctx.set_zoom_factor(z);
+            self.layout = None; // re-place the window at the new size
+            self.shared.show_if_visible();
+        }
         let choice = self.engine.config().theme;
         let dark = self.is_dark(ctx);
         if self.applied_theme != Some((dark, choice)) {
             self.applied_theme = Some((dark, choice));
             ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
-            theme::apply_style(ctx, if dark { &theme::DARK } else { &theme::LIGHT }, dark);
+            theme::apply_style(ctx, &self.palette(ctx), dark);
             apply_glass(frame, dark);
         }
 
@@ -830,7 +1029,13 @@ impl eframe::App for App {
                 let same_first = self.results.as_ref().and_then(|r| r.items.first().map(|i| i.path.clone()))
                     == res.items.first().map(|i| i.path.clone());
                 self.sel = if same_first { self.sel.min(res.items.len().saturating_sub(1)) } else { 0 };
+                if !same_first {
+                    self.results_at = std::time::Instant::now();
+                }
                 self.results = Some(res);
+                if cfg!(debug_assertions) && std::env::var("SCOVO_MARK").is_ok() && self.marked.is_empty() {
+                    self.marked = (0..3).collect(); // development screenshots only
+                }
             }
         }
 
@@ -882,7 +1087,8 @@ impl eframe::App for App {
             self.layout = Some(want);
             let w = if want { WIDTH * (1.0 + PREVIEW_RATIO) } else { WIDTH };
             if cfg!(windows) {
-                platform::place(self.shared.hwnd, w, HEIGHT, false);
+                let z = zoom();
+                platform::place(self.shared.hwnd, w * z, HEIGHT * z, false);
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, HEIGHT)));
             }
@@ -903,8 +1109,20 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let p = if self.is_dark(&ctx) { theme::DARK } else { theme::LIGHT };
+        let p = self.palette(&ctx);
         self.handle_keys(&ctx);
+        // A short fade-in each time the window appears, unless Windows has animations off.
+        let shown = self.shared.just_shown.load(Ordering::Relaxed);
+        if shown && !self.fade_seen {
+            self.shown_at = std::time::Instant::now();
+            self.anim_off = platform::animations_off();
+        }
+        self.fade_seen = shown;
+        let fade = if self.anim_off { 1.0 } else { (self.shown_at.elapsed().as_secs_f32() / 0.14).min(1.0) };
+        if fade < 1.0 {
+            ui.set_opacity(0.15 + 0.85 * fade);
+            ctx.request_repaint();
+        }
 
         let full = ui.max_rect();
         paint_backdrop(ui.painter(), full, &p);
@@ -924,7 +1142,22 @@ impl eframe::App for App {
         // ---------- footer: status, credit, settings ----------
         let footer = Rect::from_min_max(pos2(col.left(), col.bottom() - FOOTER_H), col.max);
         let gear = Rect::from_center_size(pos2(footer.right() - 26.0, footer.center().y), vec2(30.0, 30.0));
+        // "?" next to the gear: the keyboard shortcuts.
+        let help = gear.translate(vec2(-34.0, 0.0));
+        let help_resp = ui.interact(help, ui.scope_id().with("help"), Sense::click()).on_hover_text(tr("Scorciatoie da tastiera (F1)"));
+        help_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Scorciatoie da tastiera (F1)")));
+        if help_resp.hovered() || self.help_open {
+            ui.painter().rect_filled(help, CornerRadius::same(8), if self.help_open { p.accent_soft } else { p.chip_hover });
+        }
+        ui.painter().text(help.center(), Align2::CENTER_CENTER, "?", FontId::new(16.0, theme::bold()), if self.help_open { p.text } else { p.text2 });
+        if help_resp.clicked() {
+            self.help_open = !self.help_open;
+        }
+        if self.help_open {
+            self.help_window(&ctx, &p);
+        }
         let gear_resp = ui.interact(gear, ui.scope_id().with("gear"), Sense::click()).on_hover_text(tr("Impostazioni"));
+        gear_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Impostazioni")));
         let on = self.view == View::Settings;
         if gear_resp.clicked() {
             self.view = if on { View::Search } else { View::Settings };
@@ -953,9 +1186,13 @@ impl eframe::App for App {
         if content.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        let credit_left = gear.left() - 8.0;
-        if draw_footer(ui, footer, credit_left, &status, &p, toast.as_deref(), content) && platform::relaunch_as_admin() {
-            std::process::exit(0);
+        let credit_left = gear.left() - 42.0;
+        if draw_footer(ui, footer, credit_left, &status, &p, toast.as_deref(), content) {
+            // Ask once more for the instant index (one Windows prompt), then rebuild.
+            platform::retry_fast_index();
+            let _ = self.engine.update_config(|c| c.fast_index = true);
+            let c = ctx.clone();
+            self.engine.rebuild(move |_| c.request_repaint());
         }
         if gear_resp.hovered() || on {
             ui.painter().rect_filled(gear, CornerRadius::same(8), if on { p.accent_soft } else { p.chip_hover });
@@ -1021,31 +1258,8 @@ impl App {
         let outer = full;
         let full = col;
 
-        // ---------- autostart question (first run) ----------
         let mut top = header.bottom();
-        if self.engine.config().autostart.is_none() {
-            let bar = Rect::from_min_size(pos2(full.left() + 16.0, top), vec2(full.width() - 32.0, 34.0));
-            ui.painter().rect_filled(bar, CornerRadius::same(9), p.accent_soft);
-            ui.painter().text(
-                pos2(bar.left() + 12.0, bar.center().y),
-                Align2::LEFT_CENTER,
-                if platform::exe_on_removable() {
-                    tr("Scovo è su una chiavetta: vuoi che parta all'avvio di Windows quando è inserita?")
-                } else {
-                    tr("Vuoi che Scovo parta all'avvio di Windows?")
-                },
-                FontId::proportional(13.0),
-                p.text,
-            );
-            let mut child = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 4.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            let no = child.button(tr("No")).clicked();
-            let yes = child.button(RichText::new(tr("Sì")).strong()).clicked();
-            if yes || no {
-                platform::set_autostart(yes);
-                let _ = self.engine.update_config(|c| c.autostart = Some(yes));
-            }
-            top = bar.bottom() + 4.0;
-        }
+        let first_run = self.engine.config().autostart.is_none();
 
         // ---------- update available ----------
         let pending = self.update.lock().clone();
@@ -1070,7 +1284,10 @@ impl App {
         }
 
         // ---------- file type tiles: 4 + 4 ----------
-        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), TILES_H));
+        let typing = !self.query.trim().is_empty();
+        let anim = if self.anim_off { 0.0 } else { 0.18 };
+        let tiles_h = ctx.animate_value_with_time(egui::Id::unique("tiles-h"), if typing { TILES_COMPACT_H } else { TILES_H }, anim);
+        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), tiles_h));
         let filters: Vec<u8> = self.engine.config().filters.iter().filter(|f| f.visible).map(|f| f.cat).collect();
         let (main, others) = filters.split_at(filters.len().min(7));
         let (main, others) = (main.to_vec(), others.to_vec());
@@ -1096,7 +1313,7 @@ impl App {
         } else {
             meta_text(self.results.as_ref(), &self.query, &self.cats)
         };
-        ui.painter().text(pos2(sort_rect.left() + 18.0, sort_rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(12.0), p.text3);
+        ui.painter().text(pos2(sort_rect.left() + 18.0, sort_rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(13.0), p.text3);
         if let Some(click) = draw_sort_menu(ui, sort_rect, &cfg, p) {
             match click {
                 BarClick::Sort(key) => self.set_sort(key),
@@ -1124,7 +1341,7 @@ impl App {
                 ),
             };
             ui.painter().text(pos2(r.left() + 14.0, r.top() + 15.0), Align2::LEFT_CENTER, title, FontId::new(15.0, theme::bold()), p.text);
-            ui.painter().text(pos2(r.left() + 14.0, r.bottom() - 11.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.0), p.text3);
+            ui.painter().text(pos2(r.left() + 14.0, r.bottom() - 11.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.5), p.text3);
             if resp.clicked() {
                 run = Some(k);
             }
@@ -1132,6 +1349,48 @@ impl App {
         }
         if let Some(k) = run {
             self.run_quick(&ctx, k);
+        }
+        // ---------- actions for several picked results ----------
+        if self.marked.len() > 1 {
+            let bar = Rect::from_min_max(pos2(list_rect.left() + 6.0, list_rect.bottom() - 46.0), pos2(list_rect.right() - 6.0, list_rect.bottom() - 4.0));
+            list_rect.max.y = bar.top() - 2.0;
+            ui.painter().rect_filled(bar, CornerRadius::same(12), p.menu);
+            ui.painter().rect_stroke(bar, CornerRadius::same(12), Stroke::new(1.0, p.accent.gamma_multiply(0.6)), StrokeKind::Inside);
+            let mut child = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 6.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            child.spacing_mut().item_spacing.x = 4.0;
+            child.label(RichText::new(format!("{}", self.marked.len())).strong().color(p.accent));
+            let mut act = None;
+            for (label, a) in [
+                (tr("Copia"), RowAction::CopyFile),
+                (tr("Taglia"), RowAction::CutFile),
+                (tr("Sposta in…"), RowAction::MoveTo),
+                (tr("ZIP"), RowAction::Zip),
+                (tr("Cestino"), RowAction::Recycle),
+            ] {
+                if child.button(label).clicked() {
+                    act = Some(a);
+                }
+            }
+            child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("×").on_hover_text(tr("Annulla la selezione (Esc)")).clicked() {
+                    self.marked.clear();
+                }
+                ui.menu_button("…", |ui| {
+                    for (label, a) in [
+                        (tr("Copia in…"), RowAction::CopyTo),
+                        (tr("Aggiungi ai preferiti"), RowAction::Favorite),
+                        (tr("Etichette…"), RowAction::Tags),
+                    ] {
+                        if ui.button(label).clicked() {
+                            act = Some(a);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if let Some(a) = act {
+                self.act(&ctx, a);
+            }
         }
         if self.preview_open && self.selected().is_some() {
             let pane = Rect::from_min_max(pos2(full.right(), outer.top()), outer.max);
@@ -1154,10 +1413,16 @@ impl App {
             let mut renaming = self.renaming.take();
             let marked = self.marked.clone();
             let tags = crate::tags::get();
+            // New results ease in instead of popping.
+            let t = if self.anim_off { 1.0 } else { (self.results_at.elapsed().as_secs_f32() / 0.12).min(1.0) };
+            if t < 1.0 {
+                child.multiply_opacity(0.4 + 0.6 * t);
+                ctx.request_repaint();
+            }
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
                 if fuzzy {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP_H), Sense::hover());
-                    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, if exact == 0 { tr("Nessuna corrispondenza esatta: risultati simili") } else { tr("Inclusi nomi simili (errori di battitura)") }, FontId::proportional(12.0), p.busy);
+                    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, if exact == 0 { tr("Nessuna corrispondenza esatta: risultati simili") } else { tr("Inclusi nomi simili (errori di battitura)") }, FontId::proportional(13.0), p.busy);
                 }
                 let mut last_group: Option<Group> = None;
                 for (i, it) in res.items.iter().enumerate() {
@@ -1190,7 +1455,7 @@ impl App {
             let mut open: Option<String> = None;
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
                 if !favs.is_empty() {
-                    ui.label(RichText::new(tr("Preferiti")).size(12.0).color(p.text3).strong());
+                    ui.label(RichText::new(tr("Preferiti")).size(13.0).color(p.text3).strong());
                     for f in favs.iter().take(12) {
                         let name = std::path::Path::new(f).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone());
                         let b = ui.add(egui::Button::new(RichText::new(format!("        {name}")).size(14.0).color(p.text)).frame(false).min_size(vec2(ui.available_width(), 28.0)));
@@ -1200,13 +1465,13 @@ impl App {
                         }
                         let _ = b.on_hover_text(f);
                     }
-                    if favs.len() > 12 && ui.add(egui::Button::new(RichText::new(tr("Mostra tutti")).size(12.0).color(p.accent)).frame(false)).clicked() {
+                    if favs.len() > 12 && ui.add(egui::Button::new(RichText::new(tr("Mostra tutti")).size(13.0).color(p.accent)).frame(false)).clicked() {
                         pick = Some("fav:".into());
                     }
                     ui.add_space(10.0);
                 }
                 if !labels.is_empty() {
-                    ui.label(RichText::new(tr("Etichette")).size(12.0).color(p.text3).strong());
+                    ui.label(RichText::new(tr("Etichette")).size(13.0).color(p.text3).strong());
                     ui.horizontal_wrapped(|ui| {
                         for (t, n) in &labels {
                             if ui.button(format!("#{t}  {n}")).clicked() {
@@ -1217,7 +1482,7 @@ impl App {
                     ui.add_space(10.0);
                 }
                 if !saved.is_empty() {
-                    ui.label(RichText::new(tr("Ricerche salvate")).size(12.0).color(p.text3).strong());
+                    ui.label(RichText::new(tr("Ricerche salvate")).size(13.0).color(p.text3).strong());
                     for (k, q) in saved.iter().enumerate() {
                         let keys = if k < 9 { format!("Alt+{}", k + 1) } else { String::new() };
                         let b = ui.add(egui::Button::new(RichText::new(format!("        {q}")).size(14.0).color(p.text)).frame(false).shortcut_text(keys).min_size(vec2(ui.available_width(), 28.0)));
@@ -1236,9 +1501,9 @@ impl App {
                 }
                 if !history.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr("Ricerche recenti")).size(12.0).color(p.text3).strong());
+                        ui.label(RichText::new(tr("Ricerche recenti")).size(13.0).color(p.text3).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(RichText::new(tr("Cancella")).size(11.5).color(p.text3)).frame(false)).clicked() {
+                            if ui.add(egui::Button::new(RichText::new(tr("Cancella")).size(12.5).color(p.text3)).frame(false)).clicked() {
                                 clear = true;
                             }
                         });
@@ -1272,11 +1537,66 @@ impl App {
             job.halign = egui::Align::Center;
             let g = ui.painter().layout_job(job);
             ui.painter().galley(pos2(c.x, c.y + 18.0), g, p.text3);
+            let mut y = c.y + 52.0;
             if let Some(r) = &self.results {
-                for (n, e) in r.errors.iter().enumerate() {
-                    ui.painter().text(c + vec2(0.0, 52.0 + 18.0 * n as f32), Align2::CENTER_CENTER, e, FontId::proportional(12.0), p.busy);
+                for e in &r.errors {
+                    ui.painter().text(pos2(c.x, y), Align2::CENTER_CENTER, e, FontId::proportional(13.0), p.busy);
+                    y += 18.0;
                 }
             }
+            // Nothing found: offer the ways to widen the search.
+            if self.results.as_ref().is_some_and(|r| r.items.is_empty()) && !self.query.trim().is_empty() {
+                let cfg = self.engine.config();
+                let mut offers: Vec<(&str, u8)> = Vec::new();
+                if !self.cats.is_empty() {
+                    offers.push((tr("Togli il filtro per tipo"), 0));
+                }
+                if !cfg.content {
+                    offers.push((tr("Cerca anche dentro i file"), 1));
+                }
+                if !cfg.all_drives {
+                    offers.push((tr("Cerca in tutti i dischi"), 2));
+                }
+                if self.query.contains(':') {
+                    offers.push((tr("Cerca solo le parole, senza filtri"), 3));
+                }
+                let mut pick = None;
+                for (k, (label, what)) in offers.iter().enumerate() {
+                    let r = Rect::from_center_size(pos2(c.x, y + 12.0 + 40.0 * k as f32), vec2(260.0, 32.0));
+                    let resp = ui.interact(r, ui.scope_id().with(("offer", k)), Sense::click());
+                    ui.painter().rect_filled(r, CornerRadius::same(10), if resp.hovered() { p.accent_soft } else { p.chip });
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(13.5), p.text);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *label));
+                    if resp.clicked() {
+                        pick = Some(*what);
+                    }
+                }
+                match pick {
+                    Some(0) => {
+                        self.cats.clear();
+                        self.start_search();
+                    }
+                    Some(1) => {
+                        let _ = self.engine.update_config(|c| c.content = true);
+                        self.start_search();
+                    }
+                    Some(2) => {
+                        let _ = self.engine.update_config(|c| c.all_drives = true);
+                        self.start_search();
+                    }
+                    Some(3) => {
+                        let plain: Vec<&str> = self.query.split_whitespace().filter(|w| !w.contains(':')).collect();
+                        let q = plain.join(" ");
+                        self.set_query(&ctx, &q);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // ---------- welcome, first run only ----------
+        if first_run {
+            self.welcome(ui, outer, p);
+            return;
         }
         // ---------- suggestions under the search box ----------
         // Hidden once the user moves into the results or opens a preview.
@@ -1407,7 +1727,11 @@ impl App {
         let g = ui.painter().layout_job(job);
         ui.painter().galley(pos2(bar.left(), bar.center().y - g.size().y / 2.0), g, p.text);
 
-        let body = Rect::from_min_max(pos2(r.left(), bar.bottom() + 6.0), r.max);
+        // Second row: open / show in folder on the left, page or match counter on the right.
+        let tools = Rect::from_min_size(pos2(r.left(), bar.bottom() + 2.0), vec2(r.width(), 28.0));
+        let body = Rect::from_min_max(pos2(r.left(), tools.bottom() + 6.0), r.max);
+        let mut counter: Option<String> = None;
+        let mut hits_n = 0usize;
         // Ctrl + mouse wheel (or a pinch) zooms, as in every viewer.
         if ui.rect_contains_pointer(body) {
             let z = ctx.input(|i| i.zoom_delta());
@@ -1436,9 +1760,12 @@ impl App {
         let inner_w = body.width() - 12.0;
         if !tex.is_empty() {
             let truncated = pv.as_ref().is_some_and(|v| v.truncated);
-            egui::ScrollArea::both().id_salt(("pv", &path)).auto_shrink(false).show(&mut child, |ui| {
+            let mut tops = Vec::with_capacity(tex.len());
+            let out = egui::ScrollArea::both().id_salt(("pv", &path)).auto_shrink(false).show(&mut child, |ui| {
                 let w = (inner_w - 10.0) * zoom;
+                let origin = ui.min_rect().top();
                 for t in &tex {
+                    tops.push(ui.cursor().top() - origin);
                     let size = t.resolution_vec2();
                     let h = w * size.y / size.x.max(1.0);
                     // A single picture smaller than the pane is not blown up at 100%.
@@ -1447,23 +1774,35 @@ impl App {
                     ui.add_space(8.0);
                 }
                 if truncated {
-                    ui.label(RichText::new(tr("Doppio clic per aprire")).color(p.text3).size(12.0));
+                    ui.label(RichText::new(tr("Doppio clic per aprire")).color(p.text3).size(13.0));
                 }
             });
+            if tex.len() > 1 {
+                let y = out.state.clamped_offset().y + out.inner_rect.height() * 0.3;
+                let page = tops.iter().rposition(|&t| t <= y).unwrap_or(0) + 1;
+                let total = if truncated { format!("{}+", tex.len()) } else { tex.len().to_string() };
+                counter = Some(format!("{} {page} {} {total}", tr("Pagina"), tr("di")));
+            }
         } else if let Some(pv) = pv.as_ref().filter(|v| v.text.is_some()) {
             let text = pv.text.as_deref().unwrap_or_default();
             let font = if pv.mono { FontId::monospace(12.0 * zoom) } else { FontId::proportional(14.0 * zoom) };
             let terms = highlight_terms(&self.query);
             let scroll_key = format!("{path}\n{}", self.query);
             let first_time = self.pv_scrolled.as_deref() != Some(scroll_key.as_str());
+            if first_time {
+                self.pv_hit = 0;
+            }
+            let jump = std::mem::take(&mut self.pv_jump);
+            let want = self.pv_hit;
             let mut scrolled = false;
             egui::ScrollArea::both().id_salt(("pvt", &path)).auto_shrink(false).show(&mut child, |ui| {
                 let wrap = if pv.mono { f32::INFINITY } else { inner_w - 16.0 };
                 // The searched words are marked; the first one is scrolled into view.
-                let (job, first) = marked_text(text, &terms, font, wrap, p);
+                let (job, hits) = marked_text(text, &terms, font, wrap, p);
+                hits_n = hits.len();
                 let galley = ui.painter().layout_job(job);
                 let resp = ui.add(egui::Label::new(galley.clone()));
-                if let (true, Some(ch)) = (first_time, first) {
+                if let (true, Some(&ch)) = (first_time || jump, hits.get(want.min(hits.len().saturating_sub(1)))) {
                     let at = galley.pos_from_cursor(egui::text::CCursor::new(ch)).translate(resp.rect.min.to_vec2());
                     ui.scroll_to_rect(at.expand(4.0), Some(egui::Align::Center));
                     scrolled = true;
@@ -1472,13 +1811,71 @@ impl App {
             if first_time && (scrolled || terms.is_empty()) {
                 self.pv_scrolled = Some(scroll_key);
             }
+            if hits_n > 0 {
+                self.pv_hit = self.pv_hit.min(hits_n - 1);
+                counter = Some(format!("{} / {hits_n}", self.pv_hit + 1));
+            }
         } else {
             let icon = Rect::from_center_size(body.center() - vec2(0.0, 20.0), vec2(128.0, 128.0));
             draw_icon(&ui.painter_at(body), icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
             if pv.is_some() {
                 ui.painter().text(icon.center_bottom() + vec2(0.0, 30.0), Align2::CENTER_CENTER, tr("Nessuna anteprima per questo file"), FontId::proportional(13.0), p.text3);
-                ui.painter().text(icon.center_bottom() + vec2(0.0, 50.0), Align2::CENTER_CENTER, tr("Doppio clic per aprire"), FontId::proportional(12.0), p.text3);
+                ui.painter().text(icon.center_bottom() + vec2(0.0, 50.0), Align2::CENTER_CENTER, tr("Doppio clic per aprire"), FontId::proportional(13.0), p.text3);
             }
+        }
+        self.preview_tools(ui, tools, counter, hits_n, p);
+    }
+
+    /// Buttons under the preview title: open, show in folder, page or match counter.
+    fn preview_tools(&mut self, ui: &mut egui::Ui, r: Rect, counter: Option<String>, hits: usize, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        let pill = |ui: &mut egui::Ui, x: f32, label: &str, id: &str, right: bool, enabled: bool| -> (bool, f32) {
+            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), p.text);
+            let w = g.size().x + 20.0;
+            let left = if right { x - w } else { x };
+            let br = Rect::from_min_size(pos2(left, r.top()), vec2(w, r.height()));
+            let resp = ui.interact(br, ui.scope_id().with(("pvtool", id)), if enabled { Sense::click() } else { Sense::hover() });
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+            let fill = if resp.hovered() && enabled { p.chip_hover } else { p.chip };
+            ui.painter().rect_filled(br, CornerRadius::same(8), fill);
+            ui.painter().galley(br.center() - g.size() / 2.0, g, if enabled { p.text } else { p.text3 });
+            (resp.clicked(), if right { left - 6.0 } else { br.right() + 6.0 })
+        };
+        let (open, x) = pill(ui, r.left(), tr("Apri"), "open", false, true);
+        let (reveal, _) = pill(ui, x, tr("Mostra nella cartella"), "reveal", false, true);
+        if open {
+            self.act(&ctx, RowAction::Open);
+            return;
+        }
+        if reveal {
+            self.act(&ctx, RowAction::Reveal);
+            return;
+        }
+        let mut x = r.right();
+        let (next, prev) = if hits > 1 {
+            let (n, nx) = pill(ui, x, "›", "next", true, true);
+            x = nx;
+            if let Some(c) = &counter {
+                let g = ui.painter().layout_no_wrap(c.clone(), FontId::proportional(13.0), p.text2);
+                let gx = x - g.size().x;
+                ui.painter().galley(pos2(gx, r.center().y - g.size().y / 2.0), g, p.text2);
+                x = gx - 6.0;
+            }
+            let (pr, _) = pill(ui, x, "‹", "prev", true, true);
+            (n, pr)
+        } else {
+            if let Some(c) = &counter {
+                let g = ui.painter().layout_no_wrap(c.clone(), FontId::proportional(13.0), p.text2);
+                ui.painter().galley(pos2(x - g.size().x, r.center().y - g.size().y / 2.0), g, p.text2);
+            }
+            (false, false)
+        };
+        let (f3, shift) = ctx.input(|i| (i.key_pressed(Key::F3), i.modifiers.shift));
+        if hits > 1 && (next || prev || f3) {
+            let back = prev || (f3 && shift);
+            self.pv_hit = if back { (self.pv_hit + hits - 1) % hits } else { (self.pv_hit + 1) % hits };
+            self.pv_jump = true;
+            ctx.request_repaint();
         }
     }
 
@@ -1497,10 +1894,22 @@ impl App {
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         let mut rebuild_now = false;
         let mut browse = false;
-        egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+        // Tabs, so each page is short.
+        let tabs = [tr("Generale"), tr("Indice"), tr("Contenuto"), tr("Risultati"), tr("Info")];
+        child.horizontal(|ui| {
+            for (k, t) in tabs.iter().enumerate() {
+                if ui.selectable_label(self.settings_tab == k as u8, RichText::new(*t).size(13.5)).clicked() {
+                    self.settings_tab = k as u8;
+                }
+            }
+        });
+        child.add_space(4.0);
+        let tab = self.settings_tab;
+        egui::ScrollArea::vertical().id_salt(("settings", tab)).auto_shrink(false).show(&mut child, |ui| {
             ui.set_width(body.width() - 14.0);
             ui.spacing_mut().item_spacing.y = 8.0;
 
+            if tab == 1 {
             // ----- where to search -----
             section(ui, tr("Dove cercare"), p);
             ui.checkbox(&mut cfg.all_drives, tr("Tutti i dischi del PC (interni e USB)"));
@@ -1531,6 +1940,16 @@ impl App {
                     browse = true;
                 }
             });
+
+            // ----- instant index -----
+            if cfg!(windows) {
+                section(ui, tr("Indice istantaneo"), p);
+                ui.checkbox(&mut cfg.fast_index, tr("Leggi i dischi NTFS direttamente (pochi secondi, aggiornato in tempo reale)"));
+                ui.add_enabled_ui(cfg.fast_index, |ui| {
+                    ui.checkbox(&mut cfg.fast_index_task, tr("Non chiedere il permesso a ogni avvio (attività pianificata su questo PC)"));
+                });
+                ui.label(RichText::new(tr("Scovo resta un programma normale: solo un piccolo aiutante legge i dischi con i permessi di amministratore. Togliendo la spunta, l'attività viene rimossa al prossimo avvio dell'indice.")).size(12.5).color(p.text2));
+            }
 
             // ----- exclusions -----
             section(ui, tr("Escludi"), p);
@@ -1563,10 +1982,10 @@ impl App {
             }
             // Several PCs on one stick: settings are shared, each PC has its index.
             let me = Config::machine_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            ui.label(RichText::new(format!("{} {me}", tr("Indice di questo PC:"))).small().color(p.text3));
+            ui.label(RichText::new(format!("{} {me}", tr("Indice di questo PC:"))).size(12.5).color(p.text2));
             for (name, size) in Config::other_machines() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} {name} · {}", tr("Indice di"), human_size(size))).small().color(p.text3));
+                    ui.label(RichText::new(format!("{} {name} · {}", tr("Indice di"), human_size(size))).size(12.5).color(p.text2));
                     if ui.small_button(tr("Elimina")).clicked() {
                         if let Err(e) = Config::remove_machine(&name) {
                             crate::log::error(&format!("remove index of {name}: {e}"));
@@ -1575,6 +1994,8 @@ impl App {
                 });
             }
 
+            }
+            if tab == 2 {
             // ----- file contents -----
             section(ui, tr("Contenuto dei file"), p);
             ui.checkbox(&mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument, ZIP, 7z, e-mail eml/msg/pst)"));
@@ -1627,7 +2048,7 @@ impl App {
                 if cfg.content_ocr && !crate::ocr::available() && cfg!(windows) {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
-                        ui.label(egui::RichText::new(tr("Nessuna lingua OCR installata: aggiungila in Impostazioni di Windows → Lingua")).small().color(egui::Color32::from_rgb(230, 160, 60)));
+                        ui.label(egui::RichText::new(tr("Nessuna lingua OCR installata: aggiungila in Impostazioni di Windows → Lingua")).size(12.5).color(egui::Color32::from_rgb(230, 160, 60)));
                     });
                 }
                 if let Some(c) = &self.engine.content {
@@ -1648,6 +2069,8 @@ impl App {
                 self.semantic_settings(ui, &mut cfg, p);
             }
 
+            }
+            if tab == 3 {
             // ----- sorting and groups -----
             section(ui, tr("Ordinamento e gruppi"), p);
             ui.horizontal(|ui| {
@@ -1702,6 +2125,8 @@ impl App {
                 cfg.filters.swap(a, b);
             }
 
+            }
+            if tab == 0 {
             // ----- appearance -----
             section(ui, tr("Aspetto"), p);
             ui.horizontal(|ui| {
@@ -1710,6 +2135,14 @@ impl App {
                 ui.selectable_value(&mut cfg.theme, ThemeChoice::Light, tr("Chiaro"));
                 ui.selectable_value(&mut cfg.theme, ThemeChoice::Dark, tr("Scuro"));
             });
+            ui.horizontal(|ui| {
+                ui.label(tr("Dimensione testo"));
+                ui.selectable_value(&mut cfg.text_size, 0, tr("Come Windows"));
+                for v in [100u16, 115, 130, 150] {
+                    ui.selectable_value(&mut cfg.text_size, v, format!("{v}%"));
+                }
+            });
+            ui.checkbox(&mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"));
             ui.horizontal(|ui| {
                 ui.label(tr("Lingua"));
                 ui.selectable_value(&mut cfg.language, Language::Auto, tr("Automatica (come Windows)"));
@@ -1753,6 +2186,8 @@ impl App {
                 cfg.autostart = Some(auto);
             }
 
+            }
+            if tab == 3 {
             // ----- syntax help -----
             section(ui, tr("Sintassi di ricerca"), p);
             for (code, it, en) in SYNTAX {
@@ -1761,6 +2196,8 @@ impl App {
                     ui.label(RichText::new(if crate::i18n::is_english() { *en } else { *it }).color(p.text2));
                 });
             }
+            }
+            if tab == 4 {
             // ----- about -----
             section(ui, tr("Informazioni"), p);
             ui.label(RichText::new(format!("Scovo {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
@@ -1784,7 +2221,8 @@ impl App {
                 }
             });
             ui.add_space(8.0);
-            ui.label(RichText::new(format!("{} {}", tr("Impostazioni salvate in"), Config::path().display())).small().color(p.text3));
+            ui.label(RichText::new(format!("{} {}", tr("Impostazioni salvate in"), Config::path().display())).size(12.5).color(p.text2));
+            }
         });
 
         #[cfg(windows)]
@@ -1874,7 +2312,7 @@ fn arrow_button(ui: &mut egui::Ui, dir: u8, enabled: bool) -> bool {
 
 fn section(ui: &mut egui::Ui, title: &str, p: &Palette) {
     ui.add_space(10.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.5).strong().color(p.text3));
+    ui.label(RichText::new(title.to_uppercase()).size(12.5).strong().color(p.text3));
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.line));
     ui.add_space(4.0);
@@ -1939,6 +2377,23 @@ fn paint_backdrop(painter: &egui::Painter, r: Rect, p: &Palette) {
     mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
     painter.rect_stroke(r.shrink(0.5), radius, Stroke::new(1.0, p.edge), StrokeKind::Inside);
+}
+
+/// A small folder outline.
+fn paint_folder_outline(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    let body = Rect::from_center_size(c + vec2(0.0, 1.5), vec2(15.0, 10.5));
+    painter.rect_stroke(body, CornerRadius::same(2), s, StrokeKind::Middle);
+    painter.line_segment([body.left_top() + vec2(1.0, 0.0), body.left_top() + vec2(4.0, -3.0)], s);
+    painter.line_segment([body.left_top() + vec2(4.0, -3.0), body.left_top() + vec2(7.5, -3.0)], s);
+    painter.line_segment([body.left_top() + vec2(7.5, -3.0), body.left_top() + vec2(9.0, 0.0)], s);
+}
+
+/// Two overlapping sheets.
+fn paint_copy_glyph(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    painter.rect_stroke(Rect::from_center_size(c + vec2(2.0, 2.0), vec2(10.0, 12.0)), CornerRadius::same(2), s, StrokeKind::Middle);
+    painter.rect_stroke(Rect::from_center_size(c + vec2(-2.0, -2.0), vec2(10.0, 12.0)), CornerRadius::same(2), s, StrokeKind::Middle);
 }
 
 /// A five-pointed star, filled or outlined.
@@ -2029,16 +2484,19 @@ enum TileClick {
 /// Big file-type tiles under the search box, four per row: the real Windows
 /// icon and a short label. The eighth tile, "Altro", lists the other types.
 fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active: &[u8], more_open: bool, p: &Palette) -> TileClick {
+    // Big 4+4 tiles on the empty screen; one row of small ones while
+    // results are shown, so the list gets the room.
+    let compact = area.height() < 120.0;
     let pad = 14.0;
-    let gap = 10.0;
-    let cols = 4.0;
-    let tw = (area.width() - 2.0 * pad - (cols - 1.0) * gap) / cols;
-    let th = (area.height() - 16.0 - gap) / 2.0;
+    let gap = if compact { 6.0 } else { 10.0 };
+    let (cols, rows) = if compact { (8usize, 1.0) } else { (4usize, 2.0) };
+    let tw = (area.width() - 2.0 * pad - (cols as f32 - 1.0) * gap) / cols as f32;
+    let th = (area.height() - 16.0 - (rows - 1.0) * gap) / rows;
     let mut out = TileClick::None(Rect::NOTHING);
     let mut more_rect = Rect::NOTHING;
     let painter = ui.painter().clone();
     for i in 0..8 {
-        let (row, colm) = ((i / 4) as f32, (i % 4) as f32);
+        let (row, colm) = ((i / cols) as f32, (i % cols) as f32);
         let r = Rect::from_min_size(pos2(area.left() + pad + colm * (tw + gap), area.top() + 8.0 + row * (th + gap)), vec2(tw, th));
         let cat = main.get(i).copied();
         let is_more = i == 7 || cat.is_none();
@@ -2050,6 +2508,12 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
             _ => more_open || active.iter().any(|c| others.contains(c)),
         };
         let resp = ui.interact(r, ui.scope_id().with(("tile", i)), Sense::click());
+        // Screen readers: the tile's name and whether its filter is on.
+        let spoken = match cat {
+            Some(c) if !is_more => crate::category::label(c).to_string(),
+            _ => tr("Altro").to_string(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &spoken));
         let fill = if on {
             p.accent_soft
         } else if resp.hovered() {
@@ -2057,11 +2521,13 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
         } else {
             p.chip
         };
-        painter.rect_filled(r, CornerRadius::same(16), fill);
+        let radius = if compact { 10 } else { 16 };
+        painter.rect_filled(r, CornerRadius::same(radius), fill);
         if on {
-            painter.rect_stroke(r, CornerRadius::same(16), Stroke::new(1.2, p.accent.gamma_multiply(0.7)), StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(radius), Stroke::new(1.2, p.accent.gamma_multiply(0.7)), StrokeKind::Inside);
         }
-        let icon = Rect::from_center_size(pos2(r.center().x, r.top() + th * 0.42), vec2(th * 0.46, th * 0.46));
+        let side = if compact { (th * 0.5).min(tw * 0.6) } else { th * 0.46 };
+        let icon = Rect::from_center_size(pos2(r.center().x, r.top() + th * 0.40), vec2(side, side));
         let label = if is_more {
             // Show which other type is active, if one is.
             match active.iter().find(|c| others.contains(c)) {
@@ -2083,7 +2549,7 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
             let sample = sample_name(c);
             draw_icon(&painter, icon, c, extension(sample), sample, c == cat::FOLDER);
         }
-        let font = FontId::new(12.5, if on { theme::bold() } else { FontFamily::Proportional });
+        let font = FontId::new(if compact { 10.5 } else { 12.5 }, if on { theme::bold() } else { FontFamily::Proportional });
         painter.text(pos2(r.center().x, r.bottom() - th * 0.17), Align2::CENTER_CENTER, label, font, if on { p.text } else { p.text2 });
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2171,7 +2637,7 @@ enum BarClick {
 /// "Ordina" menu on the right of the count line: sort keys and groups.
 fn draw_sort_menu(ui: &mut egui::Ui, r: Rect, cfg: &Config, p: &Palette) -> Option<BarClick> {
     let label = format!("{}: {}", tr("Ordina"), tr(cfg.sort.key.label()));
-    let g = ui.painter().layout_no_wrap(label, FontId::proportional(12.0), p.text2);
+    let g = ui.painter().layout_no_wrap(label, FontId::proportional(13.0), p.text2);
     let br = Rect::from_min_size(pos2(r.right() - 16.0 - g.size().x - 14.0, r.center().y - 11.0), vec2(g.size().x + 14.0, 22.0));
     let resp = ui.interact(br, ui.scope_id().with("sort-menu"), Sense::click());
     ui.painter().rect_filled(br, CornerRadius::same(7), if resp.hovered() { p.chip_hover } else { p.chip });
@@ -2213,7 +2679,9 @@ fn draw_row(
     rename: Option<&mut String>,
     look: &RowLook,
 ) -> Option<RowAction> {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, ROW_H), Sense::click());
+    let editing = rename.is_some();
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, ROW_H), Sense::click_and_drag());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected || look.marked, format!("{}, {}", it.name, it.dir)));
     if scroll {
         resp.scroll_to_me(None);
     }
@@ -2245,10 +2713,30 @@ fn draw_row(
     }
 
     let side_x = r.right() - 12.0;
-    let size = it.size.map(human_size).unwrap_or_default();
-    let date = it.modified.map(human_date).unwrap_or_default();
-    painter.text(pos2(side_x, r.top() + 15.0), Align2::RIGHT_CENTER, size, FontId::proportional(11.5), p.text3);
-    painter.text(pos2(side_x, r.top() + 32.0), Align2::RIGHT_CENTER, date, FontId::proportional(11.5), p.text3);
+    let mut quick = None;
+    if ui.rect_contains_pointer(r) && rename.is_none() {
+        // Pointer over the row: "show in folder" and "copy" instead of size and date.
+        let b1 = Rect::from_center_size(pos2(side_x - 14.0, r.center().y), vec2(28.0, 28.0));
+        let b2 = b1.translate(vec2(-34.0, 0.0));
+        for (b, a, tip) in [(b1, RowAction::Reveal, tr("Mostra nella cartella")), (b2, RowAction::CopyFile, tr("Copia file"))] {
+            let br = ui.interact(b, ui.scope_id().with((&it.path, tip)), Sense::click()).on_hover_text(tip);
+            br.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+            painter.rect_filled(b, CornerRadius::same(8), if br.hovered() { p.accent_soft } else { p.chip_hover });
+            if matches!(a, RowAction::Reveal) {
+                paint_folder_outline(&painter, b.center(), p.text2);
+            } else {
+                paint_copy_glyph(&painter, b.center(), p.text2);
+            }
+            if br.clicked() {
+                quick = Some(a);
+            }
+        }
+    } else {
+        let size = it.size.map(human_size).unwrap_or_default();
+        let date = it.modified.map(human_date).unwrap_or_default();
+        painter.text(pos2(side_x, r.top() + 15.0), Align2::RIGHT_CENTER, size, FontId::proportional(12.5), p.text3);
+        painter.text(pos2(side_x, r.top() + 32.0), Align2::RIGHT_CENTER, date, FontId::proportional(12.5), p.text3);
+    }
 
     let text_left = icon.right() + 12.0;
     let text_w = (side_x - 110.0 - text_left).max(50.0);
@@ -2267,8 +2755,8 @@ fn draw_row(
     if let Some((snip, marks)) = &it.snippet {
         // Content match: show the text around the match instead of the folder.
         let mut job = LayoutJob::default();
-        let normal = TextFormat { font_id: FontId::proportional(11.5), color: p.text2, ..Default::default() };
-        let marked = TextFormat { font_id: FontId::new(11.5, theme::bold()), color: p.mark, ..Default::default() };
+        let normal = TextFormat { font_id: FontId::proportional(12.5), color: p.text2, ..Default::default() };
+        let marked = TextFormat { font_id: FontId::new(12.5, theme::bold()), color: p.mark, ..Default::default() };
         let mut at = 0;
         for m in marks.iter().filter(|m| m.end <= snip.len() && snip.is_char_boundary(m.start) && snip.is_char_boundary(m.end)) {
             if m.start >= at {
@@ -2286,21 +2774,24 @@ fn draw_row(
         let labels: String = look.tags.iter().filter(|t| *t != crate::tags::FAVORITE).map(|t| format!("#{t} ")).collect();
         let mut x = text_left;
         if !labels.is_empty() {
-            let g = painter.layout_no_wrap(labels, FontId::new(11.5, theme::bold()), p.accent);
+            let g = painter.layout_no_wrap(labels, FontId::new(12.5, theme::bold()), p.accent);
             x += g.size().x + 2.0;
             painter.galley(pos2(text_left, r.top() + 27.0), g, p.accent);
         }
-        let path = elide_start(&painter, &it.dir, FontId::proportional(11.5), (text_w - (x - text_left)).max(30.0));
-        painter.text(pos2(x, r.top() + 27.0), Align2::LEFT_TOP, path, FontId::proportional(11.5), p.text3);
+        let path = elide_start(&painter, &it.dir, FontId::proportional(12.5), (text_w - (x - text_left)).max(30.0));
+        painter.text(pos2(x, r.top() + 27.0), Align2::LEFT_TOP, path, FontId::proportional(12.5), p.text3);
     }
     let resp = if it.snippet.is_some() { resp.on_hover_text(&it.path) } else { resp };
 
-    let mut action = None;
-    if resp.clicked() {
+    let mut action = quick;
+    if resp.clicked() && action.is_none() {
         action = Some(RowAction::Select);
     }
     if resp.double_clicked() {
         action = Some(RowAction::Open);
+    }
+    if resp.drag_started() && !editing && cfg!(windows) {
+        action = Some(RowAction::Drag);
     }
     resp.context_menu(|ui| {
         ui.set_min_width(230.0);
@@ -2364,13 +2855,13 @@ fn draw_row(
 fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette, toast: Option<&str>, content: Option<(usize, usize)>) -> bool {
     let painter = ui.painter().clone();
     let cy = r.center().y;
-    let credit = painter.layout_no_wrap(tr("Creato da Kushniriuk D.").to_string(), FontId::proportional(11.5), p.text3);
+    let credit = painter.layout_no_wrap(tr("Creato da Kushniriuk D.").to_string(), FontId::proportional(12.5), p.text3);
     let credit_x = right - credit.size().x;
     painter.galley(pos2(credit_x, cy - credit.size().y / 2.0), credit, p.text3);
     let x = r.left() + 16.0;
     let max_w = credit_x - x - 12.0;
     if let Some(t) = toast {
-        let mut job = LayoutJob::simple_singleline(t.to_string(), FontId::new(11.5, theme::bold()), p.text);
+        let mut job = LayoutJob::simple_singleline(t.to_string(), FontId::new(12.5, theme::bold()), p.text);
         job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
         painter.galley(pos2(x, cy - 7.0), painter.layout_job(job), p.text);
         return false;
@@ -2389,10 +2880,10 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
         (p.ok, format!("{} {}", thousands(st.count as u64), tr("elementi")), tip)
     };
     if st.needs_admin && !st.indexing {
-        let g = painter.layout_no_wrap(tr("Indice istantaneo").into(), FontId::new(11.0, theme::bold()), p.text);
+        let g = painter.layout_no_wrap(tr("Indice istantaneo").into(), FontId::new(12.0, theme::bold()), p.text);
         let br = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 16.0, 20.0));
         let resp = ui.interact(br, ui.scope_id().with("admin"), Sense::click()).on_hover_text(tr(
-            "Riavvia come amministratore: legge la tabella NTFS, indicizza in pochi secondi e si aggiorna in tempo reale",
+            "Attiva l'indice istantaneo: Windows chiede il permesso una volta, poi legge la tabella NTFS in pochi secondi e si aggiorna in tempo reale",
         ));
         painter.rect_filled(br, CornerRadius::same(6), if resp.hovered() { p.accent } else { p.accent_soft });
         painter.galley(br.center() - g.size() / 2.0, g, p.text);
@@ -2400,7 +2891,7 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
     }
     let pulse = if st.indexing { 0.55 + 0.45 * ((ui.input(|i| i.time) * 4.0).sin() as f32).abs() } else { 1.0 };
     painter.circle_filled(pos2(x + 3.5, cy), 3.5, dot.gamma_multiply(pulse));
-    let mut job = LayoutJob::simple_singleline(text, FontId::proportional(11.5), p.text3);
+    let mut job = LayoutJob::simple_singleline(text, FontId::proportional(12.5), p.text3);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_w - 12.0);
     let g = painter.layout_job(job);
     let tr_rect = Rect::from_min_size(pos2(x + 12.0, cy - g.size().y / 2.0), g.size());
@@ -2425,7 +2916,7 @@ fn highlight_terms(query: &str) -> Vec<String> {
 
 /// Preview text with the searched words marked. Also returns the character
 /// index of the first match.
-fn marked_text(text: &str, terms: &[String], font: FontId, wrap: f32, p: &Palette) -> (LayoutJob, Option<usize>) {
+fn marked_text(text: &str, terms: &[String], font: FontId, wrap: f32, p: &Palette) -> (LayoutJob, Vec<usize>) {
     let normal = TextFormat { font_id: font.clone(), color: p.text, ..Default::default() };
     let marked = TextFormat { font_id: font, color: p.text, background: p.mark.gamma_multiply(0.35), ..Default::default() };
     let mut job = LayoutJob::default();
@@ -2441,18 +2932,22 @@ fn marked_text(text: &str, terms: &[String], font: FontId, wrap: f32, p: &Palett
     }
     spans.sort_unstable();
     let mut at = 0;
-    let mut first = None;
+    let mut hits = Vec::new();
+    // Char index of each match, counted incrementally.
+    let (mut chars, mut counted) = (0usize, 0usize);
     for (a, b) in spans {
         if a < at || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
             continue;
         }
-        first.get_or_insert_with(|| text[..a].chars().count());
+        chars += text[counted..a].chars().count();
+        counted = a;
+        hits.push(chars);
         job.append(&text[at..a], 0.0, normal.clone());
         job.append(&text[a..b], 0.0, marked.clone());
         at = b;
     }
     job.append(&text[at..], 0.0, normal);
-    (job, first)
+    (job, hits)
 }
 
 fn highlight(name: &str, terms: &[String], p: &Palette) -> LayoutJob {

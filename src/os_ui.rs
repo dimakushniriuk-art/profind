@@ -52,7 +52,7 @@ fn build_tray(shared: Arc<Shared>, engine: Arc<Engine>) -> Option<TrayIcon> {
     use crate::i18n::tr;
     let show = MenuItem::new(tr("Apri Scovo"), true, None);
     let rescan = MenuItem::new(tr("Ricostruisci indice ora"), true, None);
-    let admin = MenuItem::new(tr("Riavvia come amministratore"), !crate::platform::is_admin(), None);
+    let admin = MenuItem::new(tr("Attiva l'indice istantaneo"), !crate::platform::is_admin(), None);
     let quit = MenuItem::new(tr("Esci"), true, None);
     let menu = Menu::with_items(&[&show, &rescan, &admin, &PredefinedMenuItem::separator(), &quit]).ok()?;
 
@@ -67,9 +67,10 @@ fn build_tray(shared: Arc<Shared>, engine: Arc<Engine>) -> Option<TrayIcon> {
             engine.rebuild(move |_| ctx.request_repaint());
             s.ctx.request_repaint();
         } else if e.id == admin_id {
-            if crate::platform::relaunch_as_admin() {
-                std::process::exit(0);
-            }
+            crate::platform::retry_fast_index();
+            let _ = engine.update_config(|c| c.fast_index = true);
+            let ctx = s.ctx.clone();
+            engine.rebuild(move |_| ctx.request_repaint());
         } else if e.id == quit_id {
             std::process::exit(0);
         }

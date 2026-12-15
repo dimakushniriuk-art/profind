@@ -30,8 +30,8 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 
 pub const DARK: Palette = Palette {
     text: rgba(255, 255, 255, 240),
-    text2: rgba(255, 255, 255, 150),
-    text3: rgba(255, 255, 255, 100),
+    text2: rgba(255, 255, 255, 185),
+    text3: rgba(255, 255, 255, 140),
     glass: rgba(28, 28, 34, 110),
     sheen: rgba(255, 255, 255, 16),
     line: rgba(255, 255, 255, 24),
@@ -49,8 +49,8 @@ pub const DARK: Palette = Palette {
 
 pub const LIGHT: Palette = Palette {
     text: rgba(0, 0, 0, 225),
-    text2: rgba(0, 0, 0, 140),
-    text3: rgba(0, 0, 0, 100),
+    text2: rgba(0, 0, 0, 175),
+    text3: rgba(0, 0, 0, 135),
     glass: rgba(255, 255, 255, 110),
     sheen: rgba(255, 255, 255, 120),
     line: rgba(0, 0, 0, 18),
@@ -65,6 +65,17 @@ pub const LIGHT: Palette = Palette {
     busy: rgba(230, 130, 0, 255),
     menu: rgba(250, 250, 252, 248),
 };
+
+/// The palette in use. `solid` ("reduce transparency") replaces the glass
+/// with an opaque surface, for readability.
+pub fn palette(dark: bool, solid: bool) -> Palette {
+    let mut p = if dark { DARK } else { LIGHT };
+    if solid {
+        p.glass = if dark { rgba(30, 30, 36, 250) } else { rgba(246, 246, 248, 250) };
+        p.sheen = Color32::TRANSPARENT;
+    }
+    p
+}
 
 /// Top and bottom colour of each category's icon tile.
 pub fn cat_colors(cat: u8) -> (Color32, Color32) {

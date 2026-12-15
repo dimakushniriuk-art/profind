@@ -109,7 +109,12 @@ impl Engine {
     pub fn set_config(self: &Arc<Self>, cfg: Config, notify: impl Fn() + Send + 'static) -> std::io::Result<()> {
         crate::throttle::configure(cfg.pause_on_battery, cfg.pause_when_busy);
         let old = std::mem::replace(&mut *self.config.write(), cfg.clone());
-        let reindex = old.all_drives != cfg.all_drives || old.locations != cfg.locations || old.exclude != cfg.exclude;
+        let reindex = old.all_drives != cfg.all_drives || old.locations != cfg.locations || old.exclude != cfg.exclude
+            || old.fast_index != cfg.fast_index
+            || old.fast_index_task != cfg.fast_index_task;
+        if old.fast_index != cfg.fast_index || old.fast_index_task != cfg.fast_index_task {
+            crate::platform::retry_fast_index();
+        }
         let recontent = old.content != cfg.content
             || old.content_roots != cfg.content_roots
             || old.content_max_file_mb != cfg.content_max_file_mb
@@ -620,6 +625,7 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
         Offline,
     }
 
+    crate::elevate::configure(cfg.fast_index, cfg.fast_index_task);
     let drives = mft::drives();
     let local: Vec<char> = drives.iter().map(|d| d.letter).collect();
     let roots = plan_roots(cfg, &local);
@@ -634,7 +640,7 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
                 let mut denied = false;
                 if ntfs {
                     match Volume::open(*letter) {
-                        Ok(v) => {
+                        Ok(mut v) => {
                             let recs = v.enumerate();
                             return (path, Source::Mft(v, recs), mft::root_id(*letter), false);
                         }
