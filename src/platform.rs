@@ -299,10 +299,15 @@ mod imp {
     /// Copies or moves a file into `dir` with the Windows file operation:
     /// progress bar for big files, "replace or skip" if the name exists,
     /// undo with Ctrl+Z in Explorer.
-    pub fn transfer(path: &str, dir: &str, mv: bool) -> bool {
+    pub fn transfer(paths: &[String], dir: &str, mv: bool) -> bool {
         use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FO_COPY, FO_MOVE, SHFILEOPSTRUCTW};
-        let mut from: Vec<u16> = path.encode_utf16().collect();
-        from.extend([0, 0]);
+        // Several files: each null-terminated, the list ends with another null.
+        let mut from: Vec<u16> = Vec::new();
+        for p in paths {
+            from.extend(p.encode_utf16());
+            from.push(0);
+        }
+        from.push(0);
         let mut to: Vec<u16> = dir.encode_utf16().collect();
         to.extend([0, 0]);
         let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
@@ -315,7 +320,7 @@ mod imp {
 
     /// Puts a file on the clipboard like Explorer's Copy (or Cut), so it
     /// can be pasted into any folder, e-mail or chat.
-    pub fn clipboard_file(path: &str, cut: bool) -> bool {
+    pub fn clipboard_file(paths: &[String], cut: bool) -> bool {
         use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
         use windows_sys::Win32::System::DataExchange::{
             CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -345,9 +350,12 @@ mod imp {
         drop.pFiles = head as u32;
         drop.fWide = 1;
         let mut bytes = unsafe { std::slice::from_raw_parts(&drop as *const DROPFILES as *const u8, head) }.to_vec();
-        for u in path.encode_utf16().chain([0, 0]) {
-            bytes.extend_from_slice(&u.to_le_bytes());
+        for p in paths {
+            for u in p.encode_utf16().chain([0]) {
+                bytes.extend_from_slice(&u.to_le_bytes());
+            }
         }
+        bytes.extend_from_slice(&0u16.to_le_bytes());
         // 1 = copy, 2 = move.
         let effect: u32 = if cut { 2 } else { 1 };
         unsafe {
@@ -481,12 +489,14 @@ mod imp {
         let _ = path;
         false
     }
-    pub fn transfer(path: &str, dir: &str, mv: bool) -> bool {
-        let name = std::path::Path::new(path).file_name().unwrap_or_default();
-        let dest = std::path::Path::new(dir).join(name);
-        if mv { std::fs::rename(path, dest).is_ok() } else { std::fs::copy(path, dest).is_ok() }
+    pub fn transfer(paths: &[String], dir: &str, mv: bool) -> bool {
+        paths.iter().all(|path| {
+            let name = std::path::Path::new(path).file_name().unwrap_or_default();
+            let dest = std::path::Path::new(dir).join(name);
+            if mv { std::fs::rename(path, dest).is_ok() } else { std::fs::copy(path, dest).is_ok() }
+        })
     }
-    pub fn clipboard_file(_: &str, _: bool) -> bool {
+    pub fn clipboard_file(_: &[String], _: bool) -> bool {
         false
     }
     pub fn pick_folder(_: &str, _: Option<&std::path::Path>) -> Option<String> {
@@ -564,4 +574,56 @@ pub fn set_double_tap(setting: &str) {
     }
     #[cfg(not(windows))]
     let _ = setting;
+}
+
+/// Packs files and folders into a new ZIP next to the first one:
+/// "name.zip" for one item, "Archivio.zip" for several, numbered if taken.
+pub fn zip(paths: &[String]) -> std::io::Result<String> {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    let first = Path::new(paths.first().ok_or(std::io::ErrorKind::InvalidInput)?);
+    let dir = first.parent().unwrap_or(Path::new("."));
+    let stem = if paths.len() == 1 {
+        first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Archivio".into())
+    } else {
+        crate::i18n::tr("Archivio").to_string()
+    };
+    let mut dest = dir.join(format!("{stem}.zip"));
+    let mut n = 2;
+    while dest.exists() {
+        dest = dir.join(format!("{stem} ({n}).zip"));
+        n += 1;
+    }
+    let file = std::fs::File::create(&dest)?;
+    let mut w = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
+    fn add(w: &mut zip::ZipWriter<std::io::BufWriter<std::fs::File>>, src: &Path, name: &str, opts: zip::write::SimpleFileOptions) -> std::io::Result<()> {
+        if src.is_dir() {
+            w.add_directory(format!("{name}/"), opts).map_err(std::io::Error::other)?;
+            let mut kids: Vec<PathBuf> = std::fs::read_dir(src)?.flatten().map(|e| e.path()).collect();
+            kids.sort();
+            for k in kids {
+                let kn = k.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                add(w, &k, &format!("{name}/{kn}"), opts)?;
+            }
+        } else {
+            w.start_file(name, opts).map_err(std::io::Error::other)?;
+            let mut f = std::fs::File::open(src)?;
+            std::io::copy(&mut f, w)?;
+        }
+        Ok(())
+    }
+    let result = (|| {
+        for p in paths {
+            let src = Path::new(p);
+            let name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            add(&mut w, src, &name, opts)?;
+        }
+        w.finish().map_err(std::io::Error::other)?.flush()
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&dest);
+        return Err(e);
+    }
+    Ok(dest.to_string_lossy().into_owned())
 }

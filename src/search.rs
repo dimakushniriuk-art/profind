@@ -45,6 +45,7 @@ pub fn run(ix: &Index, q: &Query, order: Order<'_>, limit: usize) -> Hits {
 fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) -> Hits {
     let cfg = order.cfg;
     let recent = crate::recent::get();
+    let tags = crate::tags::get();
     let now = crate::recent::now_secs();
     let mut matches: Vec<(u32, u32)> = ix
         .entries
@@ -79,6 +80,9 @@ fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) 
                         return None;
                     }
                 }
+            }
+            if !q.tags.is_empty() && !(tags.has_name(name) && tags.has_all(&ix.full_path(i as u32).to_lowercase(), &q.tags)) {
+                return None;
             }
             let mut path: Option<Vec<u8>> = None;
             let mut approx = false;
