@@ -39,11 +39,21 @@ pub fn background_thread() {
 /// Returns at once when indexing may go on; otherwise waits, checking
 /// every few seconds, until it may or `stop` is set.
 pub fn wait(stop: &AtomicBool) {
+    // Checking takes a second (CPU sample): do it at most every 10 s.
+    static LAST_OK: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if let Ok(last) = LAST_OK.lock() {
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+    }
     loop {
         let why = reason();
         PAUSED.store(why, Ordering::Relaxed);
         if why == 0 || stop.load(Ordering::Relaxed) {
             PAUSED.store(0, Ordering::Relaxed);
+            if let Ok(mut last) = LAST_OK.lock() {
+                *last = Some(std::time::Instant::now());
+            }
             return;
         }
         std::thread::sleep(Duration::from_secs(5));
