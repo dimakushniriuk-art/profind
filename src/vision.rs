@@ -405,12 +405,10 @@ impl Vision {
 /// Perceptual "difference hash" of a picture: 64 bits that stay almost the
 /// same when the picture is resized, recompressed or slightly edited.
 pub fn dhash(path: &str) -> Option<u64> {
-    let img = crate::preview::thumbnail(path, 64)?;
-    let [w, h] = img.resolution();
+    let (w, h, px) = small_grey(path)?;
     if w < 9 || h < 8 {
         return None;
     }
-    let px = img.pixels();
     // Average grey of each cell of a 9x8 grid.
     let mut g = [[0f32; 9]; 8];
     for (gy, row) in g.iter_mut().enumerate() {
@@ -420,8 +418,7 @@ pub fn dhash(path: &str) -> Option<u64> {
             let mut sum = 0.0;
             for y in y0..y1 {
                 for x in x0..x1 {
-                    let c = px[y * w + x];
-                    sum += 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
+                    sum += px[y * w + x];
                 }
             }
             *cell = sum / ((x1 - x0) * (y1 - y0)) as f32;
@@ -436,6 +433,21 @@ pub fn dhash(path: &str) -> Option<u64> {
         }
     }
     Some(bits)
+}
+
+/// A small grey copy of a picture: decoded directly for common formats,
+/// otherwise the Windows thumbnail (HEIC, RAW…). The direct path also works
+/// where the Shell has no thumbnails (services, CI).
+fn small_grey(path: &str) -> Option<(usize, usize, Vec<f32>)> {
+    let grey = |r: u8, g: u8, b: u8| 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+    if let Ok(img) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|_| ()).and_then(|r| r.decode().map_err(|_| ())) {
+        let t = img.thumbnail(64, 64).to_rgb8();
+        let px = t.pixels().map(|p| grey(p[0], p[1], p[2])).collect();
+        return Some((t.width() as usize, t.height() as usize, px));
+    }
+    let img = crate::preview::thumbnail(path, 64)?;
+    let [w, h] = img.resolution();
+    Some((w, h, img.pixels().iter().map(|c| grey(c.r(), c.g(), c.b())).collect()))
 }
 
 #[cfg(test)]
