@@ -32,6 +32,17 @@ const ROW_H: f32 = 48.0;
 const GROUP_H: f32 = 28.0;
 const LIMIT: usize = 500;
 
+static ZOOM_BITS: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000); // 1.0
+
+/// Current text/UI scale (1.0 = 100%).
+fn zoom() -> f32 {
+    f64::from_bits(ZOOM_BITS.load(Ordering::Relaxed)) as f32
+}
+
+fn set_zoom(z: f32) {
+    ZOOM_BITS.store((z as f64).to_bits(), Ordering::Relaxed);
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -48,12 +59,21 @@ impl Shared {
     pub fn show(&self) {
         self.shown_at.store(now_ms(), Ordering::Relaxed);
         self.just_shown.store(true, Ordering::Relaxed);
-        platform::place(self.hwnd, WIDTH, HEIGHT, true);
+        let z = zoom();
+        platform::place(self.hwnd, WIDTH * z, HEIGHT * z, true);
         self.ctx.request_repaint();
     }
 
     pub fn hide(&self) {
         platform::hide(self.hwnd);
+    }
+
+    /// Re-applies the window size (after a text size change) if shown.
+    fn show_if_visible(&self) {
+        if platform::is_foreground(self.hwnd) {
+            let z = zoom();
+            platform::place(self.hwnd, WIDTH * z, HEIGHT * z, false);
+        }
     }
 
     pub fn toggle(&self) {
@@ -269,6 +289,11 @@ impl App {
             }
             ctx.request_repaint();
         });
+    }
+
+    fn palette(&self, ctx: &egui::Context) -> theme::Palette {
+        let cfg = self.engine.config();
+        theme::palette(self.is_dark(ctx), cfg.reduce_transparency || platform::transparency_off())
     }
 
     fn is_dark(&self, ctx: &egui::Context) -> bool {
@@ -816,12 +841,21 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Text size: the user's choice, or Windows' accessibility setting.
+        let ts = self.engine.config().text_size;
+        let z = if ts == 0 { platform::text_scale() } else { ts as f32 / 100.0 }.clamp(0.8, 2.0);
+        if (z - zoom()).abs() > 0.001 {
+            set_zoom(z);
+            ctx.set_zoom_factor(z);
+            self.layout = None; // re-place the window at the new size
+            self.shared.show_if_visible();
+        }
         let choice = self.engine.config().theme;
         let dark = self.is_dark(ctx);
         if self.applied_theme != Some((dark, choice)) {
             self.applied_theme = Some((dark, choice));
             ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
-            theme::apply_style(ctx, if dark { &theme::DARK } else { &theme::LIGHT }, dark);
+            theme::apply_style(ctx, &self.palette(ctx), dark);
             apply_glass(frame, dark);
         }
 
@@ -882,7 +916,8 @@ impl eframe::App for App {
             self.layout = Some(want);
             let w = if want { WIDTH * (1.0 + PREVIEW_RATIO) } else { WIDTH };
             if cfg!(windows) {
-                platform::place(self.shared.hwnd, w, HEIGHT, false);
+                let z = zoom();
+                platform::place(self.shared.hwnd, w * z, HEIGHT * z, false);
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, HEIGHT)));
             }
@@ -903,7 +938,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let p = if self.is_dark(&ctx) { theme::DARK } else { theme::LIGHT };
+        let p = self.palette(&ctx);
         self.handle_keys(&ctx);
 
         let full = ui.max_rect();
@@ -925,6 +960,7 @@ impl eframe::App for App {
         let footer = Rect::from_min_max(pos2(col.left(), col.bottom() - FOOTER_H), col.max);
         let gear = Rect::from_center_size(pos2(footer.right() - 26.0, footer.center().y), vec2(30.0, 30.0));
         let gear_resp = ui.interact(gear, ui.scope_id().with("gear"), Sense::click()).on_hover_text(tr("Impostazioni"));
+        gear_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Impostazioni")));
         let on = self.view == View::Settings;
         if gear_resp.clicked() {
             self.view = if on { View::Search } else { View::Settings };
@@ -1096,7 +1132,7 @@ impl App {
         } else {
             meta_text(self.results.as_ref(), &self.query, &self.cats)
         };
-        ui.painter().text(pos2(sort_rect.left() + 18.0, sort_rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(12.0), p.text3);
+        ui.painter().text(pos2(sort_rect.left() + 18.0, sort_rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(13.0), p.text3);
         if let Some(click) = draw_sort_menu(ui, sort_rect, &cfg, p) {
             match click {
                 BarClick::Sort(key) => self.set_sort(key),
@@ -1124,7 +1160,7 @@ impl App {
                 ),
             };
             ui.painter().text(pos2(r.left() + 14.0, r.top() + 15.0), Align2::LEFT_CENTER, title, FontId::new(15.0, theme::bold()), p.text);
-            ui.painter().text(pos2(r.left() + 14.0, r.bottom() - 11.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.0), p.text3);
+            ui.painter().text(pos2(r.left() + 14.0, r.bottom() - 11.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.5), p.text3);
             if resp.clicked() {
                 run = Some(k);
             }
@@ -1157,7 +1193,7 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
                 if fuzzy {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP_H), Sense::hover());
-                    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, if exact == 0 { tr("Nessuna corrispondenza esatta: risultati simili") } else { tr("Inclusi nomi simili (errori di battitura)") }, FontId::proportional(12.0), p.busy);
+                    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, if exact == 0 { tr("Nessuna corrispondenza esatta: risultati simili") } else { tr("Inclusi nomi simili (errori di battitura)") }, FontId::proportional(13.0), p.busy);
                 }
                 let mut last_group: Option<Group> = None;
                 for (i, it) in res.items.iter().enumerate() {
@@ -1190,7 +1226,7 @@ impl App {
             let mut open: Option<String> = None;
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
                 if !favs.is_empty() {
-                    ui.label(RichText::new(tr("Preferiti")).size(12.0).color(p.text3).strong());
+                    ui.label(RichText::new(tr("Preferiti")).size(13.0).color(p.text3).strong());
                     for f in favs.iter().take(12) {
                         let name = std::path::Path::new(f).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone());
                         let b = ui.add(egui::Button::new(RichText::new(format!("        {name}")).size(14.0).color(p.text)).frame(false).min_size(vec2(ui.available_width(), 28.0)));
@@ -1200,13 +1236,13 @@ impl App {
                         }
                         let _ = b.on_hover_text(f);
                     }
-                    if favs.len() > 12 && ui.add(egui::Button::new(RichText::new(tr("Mostra tutti")).size(12.0).color(p.accent)).frame(false)).clicked() {
+                    if favs.len() > 12 && ui.add(egui::Button::new(RichText::new(tr("Mostra tutti")).size(13.0).color(p.accent)).frame(false)).clicked() {
                         pick = Some("fav:".into());
                     }
                     ui.add_space(10.0);
                 }
                 if !labels.is_empty() {
-                    ui.label(RichText::new(tr("Etichette")).size(12.0).color(p.text3).strong());
+                    ui.label(RichText::new(tr("Etichette")).size(13.0).color(p.text3).strong());
                     ui.horizontal_wrapped(|ui| {
                         for (t, n) in &labels {
                             if ui.button(format!("#{t}  {n}")).clicked() {
@@ -1217,7 +1253,7 @@ impl App {
                     ui.add_space(10.0);
                 }
                 if !saved.is_empty() {
-                    ui.label(RichText::new(tr("Ricerche salvate")).size(12.0).color(p.text3).strong());
+                    ui.label(RichText::new(tr("Ricerche salvate")).size(13.0).color(p.text3).strong());
                     for (k, q) in saved.iter().enumerate() {
                         let keys = if k < 9 { format!("Alt+{}", k + 1) } else { String::new() };
                         let b = ui.add(egui::Button::new(RichText::new(format!("        {q}")).size(14.0).color(p.text)).frame(false).shortcut_text(keys).min_size(vec2(ui.available_width(), 28.0)));
@@ -1236,9 +1272,9 @@ impl App {
                 }
                 if !history.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr("Ricerche recenti")).size(12.0).color(p.text3).strong());
+                        ui.label(RichText::new(tr("Ricerche recenti")).size(13.0).color(p.text3).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(RichText::new(tr("Cancella")).size(11.5).color(p.text3)).frame(false)).clicked() {
+                            if ui.add(egui::Button::new(RichText::new(tr("Cancella")).size(12.5).color(p.text3)).frame(false)).clicked() {
                                 clear = true;
                             }
                         });
@@ -1274,7 +1310,7 @@ impl App {
             ui.painter().galley(pos2(c.x, c.y + 18.0), g, p.text3);
             if let Some(r) = &self.results {
                 for (n, e) in r.errors.iter().enumerate() {
-                    ui.painter().text(c + vec2(0.0, 52.0 + 18.0 * n as f32), Align2::CENTER_CENTER, e, FontId::proportional(12.0), p.busy);
+                    ui.painter().text(c + vec2(0.0, 52.0 + 18.0 * n as f32), Align2::CENTER_CENTER, e, FontId::proportional(13.0), p.busy);
                 }
             }
         }
@@ -1447,7 +1483,7 @@ impl App {
                     ui.add_space(8.0);
                 }
                 if truncated {
-                    ui.label(RichText::new(tr("Doppio clic per aprire")).color(p.text3).size(12.0));
+                    ui.label(RichText::new(tr("Doppio clic per aprire")).color(p.text3).size(13.0));
                 }
             });
         } else if let Some(pv) = pv.as_ref().filter(|v| v.text.is_some()) {
@@ -1477,7 +1513,7 @@ impl App {
             draw_icon(&ui.painter_at(body), icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
             if pv.is_some() {
                 ui.painter().text(icon.center_bottom() + vec2(0.0, 30.0), Align2::CENTER_CENTER, tr("Nessuna anteprima per questo file"), FontId::proportional(13.0), p.text3);
-                ui.painter().text(icon.center_bottom() + vec2(0.0, 50.0), Align2::CENTER_CENTER, tr("Doppio clic per aprire"), FontId::proportional(12.0), p.text3);
+                ui.painter().text(icon.center_bottom() + vec2(0.0, 50.0), Align2::CENTER_CENTER, tr("Doppio clic per aprire"), FontId::proportional(13.0), p.text3);
             }
         }
     }
@@ -1874,7 +1910,7 @@ fn arrow_button(ui: &mut egui::Ui, dir: u8, enabled: bool) -> bool {
 
 fn section(ui: &mut egui::Ui, title: &str, p: &Palette) {
     ui.add_space(10.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.5).strong().color(p.text3));
+    ui.label(RichText::new(title.to_uppercase()).size(12.5).strong().color(p.text3));
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.line));
     ui.add_space(4.0);
@@ -2050,6 +2086,12 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
             _ => more_open || active.iter().any(|c| others.contains(c)),
         };
         let resp = ui.interact(r, ui.scope_id().with(("tile", i)), Sense::click());
+        // Screen readers: the tile's name and whether its filter is on.
+        let spoken = match cat {
+            Some(c) if !is_more => crate::category::label(c).to_string(),
+            _ => tr("Altro").to_string(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &spoken));
         let fill = if on {
             p.accent_soft
         } else if resp.hovered() {
@@ -2171,7 +2213,7 @@ enum BarClick {
 /// "Ordina" menu on the right of the count line: sort keys and groups.
 fn draw_sort_menu(ui: &mut egui::Ui, r: Rect, cfg: &Config, p: &Palette) -> Option<BarClick> {
     let label = format!("{}: {}", tr("Ordina"), tr(cfg.sort.key.label()));
-    let g = ui.painter().layout_no_wrap(label, FontId::proportional(12.0), p.text2);
+    let g = ui.painter().layout_no_wrap(label, FontId::proportional(13.0), p.text2);
     let br = Rect::from_min_size(pos2(r.right() - 16.0 - g.size().x - 14.0, r.center().y - 11.0), vec2(g.size().x + 14.0, 22.0));
     let resp = ui.interact(br, ui.scope_id().with("sort-menu"), Sense::click());
     ui.painter().rect_filled(br, CornerRadius::same(7), if resp.hovered() { p.chip_hover } else { p.chip });
@@ -2214,6 +2256,7 @@ fn draw_row(
     look: &RowLook,
 ) -> Option<RowAction> {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, ROW_H), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected || look.marked, format!("{}, {}", it.name, it.dir)));
     if scroll {
         resp.scroll_to_me(None);
     }
@@ -2247,8 +2290,8 @@ fn draw_row(
     let side_x = r.right() - 12.0;
     let size = it.size.map(human_size).unwrap_or_default();
     let date = it.modified.map(human_date).unwrap_or_default();
-    painter.text(pos2(side_x, r.top() + 15.0), Align2::RIGHT_CENTER, size, FontId::proportional(11.5), p.text3);
-    painter.text(pos2(side_x, r.top() + 32.0), Align2::RIGHT_CENTER, date, FontId::proportional(11.5), p.text3);
+    painter.text(pos2(side_x, r.top() + 15.0), Align2::RIGHT_CENTER, size, FontId::proportional(12.5), p.text3);
+    painter.text(pos2(side_x, r.top() + 32.0), Align2::RIGHT_CENTER, date, FontId::proportional(12.5), p.text3);
 
     let text_left = icon.right() + 12.0;
     let text_w = (side_x - 110.0 - text_left).max(50.0);
@@ -2267,8 +2310,8 @@ fn draw_row(
     if let Some((snip, marks)) = &it.snippet {
         // Content match: show the text around the match instead of the folder.
         let mut job = LayoutJob::default();
-        let normal = TextFormat { font_id: FontId::proportional(11.5), color: p.text2, ..Default::default() };
-        let marked = TextFormat { font_id: FontId::new(11.5, theme::bold()), color: p.mark, ..Default::default() };
+        let normal = TextFormat { font_id: FontId::proportional(12.5), color: p.text2, ..Default::default() };
+        let marked = TextFormat { font_id: FontId::new(12.5, theme::bold()), color: p.mark, ..Default::default() };
         let mut at = 0;
         for m in marks.iter().filter(|m| m.end <= snip.len() && snip.is_char_boundary(m.start) && snip.is_char_boundary(m.end)) {
             if m.start >= at {
@@ -2286,12 +2329,12 @@ fn draw_row(
         let labels: String = look.tags.iter().filter(|t| *t != crate::tags::FAVORITE).map(|t| format!("#{t} ")).collect();
         let mut x = text_left;
         if !labels.is_empty() {
-            let g = painter.layout_no_wrap(labels, FontId::new(11.5, theme::bold()), p.accent);
+            let g = painter.layout_no_wrap(labels, FontId::new(12.5, theme::bold()), p.accent);
             x += g.size().x + 2.0;
             painter.galley(pos2(text_left, r.top() + 27.0), g, p.accent);
         }
-        let path = elide_start(&painter, &it.dir, FontId::proportional(11.5), (text_w - (x - text_left)).max(30.0));
-        painter.text(pos2(x, r.top() + 27.0), Align2::LEFT_TOP, path, FontId::proportional(11.5), p.text3);
+        let path = elide_start(&painter, &it.dir, FontId::proportional(12.5), (text_w - (x - text_left)).max(30.0));
+        painter.text(pos2(x, r.top() + 27.0), Align2::LEFT_TOP, path, FontId::proportional(12.5), p.text3);
     }
     let resp = if it.snippet.is_some() { resp.on_hover_text(&it.path) } else { resp };
 
@@ -2364,13 +2407,13 @@ fn draw_row(
 fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette, toast: Option<&str>, content: Option<(usize, usize)>) -> bool {
     let painter = ui.painter().clone();
     let cy = r.center().y;
-    let credit = painter.layout_no_wrap(tr("Creato da Kushniriuk D.").to_string(), FontId::proportional(11.5), p.text3);
+    let credit = painter.layout_no_wrap(tr("Creato da Kushniriuk D.").to_string(), FontId::proportional(12.5), p.text3);
     let credit_x = right - credit.size().x;
     painter.galley(pos2(credit_x, cy - credit.size().y / 2.0), credit, p.text3);
     let x = r.left() + 16.0;
     let max_w = credit_x - x - 12.0;
     if let Some(t) = toast {
-        let mut job = LayoutJob::simple_singleline(t.to_string(), FontId::new(11.5, theme::bold()), p.text);
+        let mut job = LayoutJob::simple_singleline(t.to_string(), FontId::new(12.5, theme::bold()), p.text);
         job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
         painter.galley(pos2(x, cy - 7.0), painter.layout_job(job), p.text);
         return false;
@@ -2389,7 +2432,7 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
         (p.ok, format!("{} {}", thousands(st.count as u64), tr("elementi")), tip)
     };
     if st.needs_admin && !st.indexing {
-        let g = painter.layout_no_wrap(tr("Indice istantaneo").into(), FontId::new(11.0, theme::bold()), p.text);
+        let g = painter.layout_no_wrap(tr("Indice istantaneo").into(), FontId::new(12.0, theme::bold()), p.text);
         let br = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 16.0, 20.0));
         let resp = ui.interact(br, ui.scope_id().with("admin"), Sense::click()).on_hover_text(tr(
             "Riavvia come amministratore: legge la tabella NTFS, indicizza in pochi secondi e si aggiorna in tempo reale",
@@ -2400,7 +2443,7 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
     }
     let pulse = if st.indexing { 0.55 + 0.45 * ((ui.input(|i| i.time) * 4.0).sin() as f32).abs() } else { 1.0 };
     painter.circle_filled(pos2(x + 3.5, cy), 3.5, dot.gamma_multiply(pulse));
-    let mut job = LayoutJob::simple_singleline(text, FontId::proportional(11.5), p.text3);
+    let mut job = LayoutJob::simple_singleline(text, FontId::proportional(12.5), p.text3);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_w - 12.0);
     let g = painter.layout_job(job);
     let tr_rect = Rect::from_min_size(pos2(x + 12.0, cy - g.size().y / 2.0), g.size());
