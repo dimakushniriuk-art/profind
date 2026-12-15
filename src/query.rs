@@ -63,6 +63,8 @@ pub struct Query {
     pub errors: Vec<String>,
     /// Labels every result must carry (`tag:`, `fav:`).
     pub tags: Vec<String>,
+    /// `raccolta:nome`: only the files in these collections.
+    pub collections: Vec<String>,
     /// `big:` biggest files first; `dupe:` identical files.
     pub mode: Mode,
     /// File properties: author, camera, title, duration, GPS.
@@ -80,6 +82,8 @@ pub enum Mode {
     Normal,
     Big,
     Dupes,
+    /// `recenti:` files opened from Scovo, latest first.
+    Recent,
 }
 
 impl Query {
@@ -91,6 +95,7 @@ impl Query {
             && self.date.is_none()
             && self.dirs.is_none()
             && self.tags.is_empty()
+            && self.collections.is_empty()
             && self.mode == Mode::Normal
             && self.meta.is_empty()
             && self.only.is_none()
@@ -218,6 +223,17 @@ impl Query {
                         "big" | "pesanti" | "grandi" => {
                             self.mode = Mode::Big;
                             self.dirs = Some(false);
+                            return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
+                        }
+                        "raccolta" | "raccolte" | "collection" | "collezione" => {
+                            self.collections.extend(val.split([',', '|']).map(crate::tags::normalize).filter(|t| !t.is_empty()));
+                            if val.is_empty() {
+                                self.collections.push("*".into());
+                            }
+                            return None;
+                        }
+                        "recenti" | "recent" | "aperti" | "cronologia" | "history" => {
+                            self.mode = Mode::Recent;
                             return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
                         }
                         "dupe" | "dupes" | "duplicati" | "doppioni" => {
@@ -544,6 +560,16 @@ pub fn parse_date(v: &str, now_ms: i64) -> Option<(i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collections_and_recent() {
+        let q = Query::parse("raccolta:Viaggio pdf", &[]);
+        assert_eq!(q.collections, vec!["viaggio".to_string()]);
+        assert!(!q.is_empty());
+        assert_eq!(Query::parse("raccolta:", &[]).collections, vec!["*".to_string()]);
+        let q = Query::parse("recenti:", &[]);
+        assert_eq!(q.mode, Mode::Recent);
+    }
 
     #[test]
     fn parses_filters() {

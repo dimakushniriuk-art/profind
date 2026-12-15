@@ -130,6 +130,7 @@ pub fn toggle(paths: &[String], label: &str) -> bool {
 
 /// Keeps labels when Scovo itself renames or moves an item.
 pub fn moved(from: &str, to: &str) {
+    crate::collections::moved(from, to);
     let Ok(mut g) = cell().write() else { return };
     let Some(entry) = g.items.get(&from.to_lowercase()).cloned() else { return };
     let mut t = (**g).clone();

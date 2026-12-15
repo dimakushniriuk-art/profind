@@ -57,6 +57,8 @@ pub struct Config {
     pub check_updates: bool,
     /// Last update check, ms since epoch (checks at most once a day).
     pub last_update_check: i64,
+    /// Automatic rules (move or copy matching files).
+    pub rules: Vec<crate::rules::Rule>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -190,6 +192,7 @@ impl Default for Config {
             semantic: false,
             check_updates: true,
             last_update_check: 0,
+            rules: Vec::new(),
         }
     }
 }

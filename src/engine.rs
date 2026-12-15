@@ -178,6 +178,27 @@ impl Engine {
                 .collect();
             q.only = Some((names, paths));
         }
+        // Collections and recently opened files: a fixed list of paths.
+        let fixed: Option<Vec<String>> = if !q.collections.is_empty() {
+            let c = crate::collections::get();
+            Some(if q.collections.iter().any(|n| n == "*") {
+                c.names().iter().flat_map(|(n, _)| c.items(n)).collect()
+            } else {
+                q.collections.iter().flat_map(|n| c.items(n)).collect()
+            })
+        } else if q.mode == crate::query::Mode::Recent {
+            Some(crate::recent::get().last_opened().map(|(p, _)| p.clone()).collect())
+        } else {
+            None
+        };
+        if let Some(list) = fixed {
+            let mut paths: std::collections::HashSet<String> = list.iter().map(|p| p.to_lowercase()).collect();
+            if let Some((_, before)) = &q.only {
+                paths.retain(|p| before.contains(p));
+            }
+            let names = paths.iter().filter_map(|p| p.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().map(|n| n.as_bytes().to_vec())).collect();
+            q.only = Some((names, paths));
+        }
         if q.mode == crate::query::Mode::Dupes {
             return self.duplicates(&q, &cfg, t0);
         }
@@ -216,6 +237,10 @@ impl Engine {
             }
             group_counts[3] = found.len();
             items.extend(found);
+        }
+        if q.mode == crate::query::Mode::Recent {
+            let r = crate::recent::get();
+            items.sort_by_key(|it| std::cmp::Reverse(r.last(&it.path.to_lowercase())));
         }
         // Fill in size/date for the first rows if the background pass has
         // not reached them yet.

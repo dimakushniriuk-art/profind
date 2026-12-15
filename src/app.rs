@@ -126,6 +126,8 @@ enum RowAction {
     Share,
     /// Many names at once, with a preview.
     BulkRename,
+    /// Add to (or take out of) a collection.
+    Collection,
 }
 
 /// "Copia percorso come": label and how to write the path.
@@ -228,6 +230,12 @@ pub struct App {
     tag_edit: Option<(Vec<String>, String)>,
     /// Bulk rename window: files and the rules being edited.
     bulk: Option<(Vec<String>, crate::bulkrename::Rules)>,
+    /// "Aggiungi a raccolta" window: files and the name being typed.
+    coll_edit: Option<(Vec<String>, String)>,
+    /// Downloads clean-up: None = closed; the list arrives from a thread.
+    cleanup: Option<Arc<Mutex<Option<Vec<crate::cleanup::Item>>>>>,
+    /// Rule whose preview is shown in settings, and its moves.
+    rule_preview: Option<(usize, Vec<(String, String)>)>,
     /// Message from a background job (ZIP), shown as a toast.
     bg_toast: Arc<Mutex<Option<String>>>,
     /// The keyboard shortcuts page (F1 or "?").
@@ -285,7 +293,7 @@ impl App {
         let view = View::Search;
 
         let custom_hotkey = if cfg.hotkey.starts_with("double-") { String::new() } else { cfg.hotkey.clone() };
-        let app = App {
+        let mut app = App {
             #[cfg(windows)]
             os: crate::os_ui::OsUi::new(shared.clone(), engine.clone(), &cfg.hotkey),
             engine,
@@ -353,8 +361,15 @@ impl App {
             semantic_generation: 0,
             update: Arc::new(Mutex::new(None)),
             update_state: Arc::new(Mutex::new(None)),
+            coll_edit: None,
+            cleanup: None,
+            rule_preview: None,
         };
         app.check_updates_later();
+        if cfg!(debug_assertions) && std::env::var("SCOVO_CLEANUP").is_ok() {
+            app.open_cleanup();
+        }
+        app.run_rules_in_background();
         app
     }
 
@@ -494,6 +509,7 @@ impl App {
             }
             RowAction::Rename if many => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Rename => self.renaming = Some((self.sel, name)),
+            RowAction::Collection => self.coll_edit = Some((targets, String::new())),
             RowAction::BulkRename => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Terminal => {
                 let dir = if std::path::Path::new(&path).is_dir() { path.clone() } else { std::path::Path::new(&path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default() };
@@ -606,6 +622,308 @@ impl App {
                 self.toast(ctx, format!("{what}: {}", tr(if on { "aggiunto ai preferiti" } else { "tolto dai preferiti" })));
             }
             RowAction::Tags => self.tag_edit = Some((targets, String::new())),
+        }
+    }
+
+    /// Automatic rules: every minute, in the background.
+    fn run_rules_in_background(&self) {
+        let (engine, toast, ctx) = (self.engine.clone(), self.bg_toast.clone(), self.shared.ctx.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            let rules = engine.config().rules;
+            if rules.iter().any(|r| r.enabled && r.auto) {
+                if let Some(msg) = crate::rules::run_all(&rules, true) {
+                    *toast.lock() = Some(format!("{msg} · {}", tr("Ctrl+Z per annullare")));
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
+
+    fn open_cleanup(&mut self) {
+        let slot: Arc<Mutex<Option<Vec<crate::cleanup::Item>>>> = Default::default();
+        let (s2, ctx) = (slot.clone(), self.shared.ctx.clone());
+        std::thread::spawn(move || {
+            let items = crate::cleanup::downloads_dir().map(|d| crate::cleanup::scan(&d)).unwrap_or_default();
+            *s2.lock() = Some(items);
+            ctx.request_repaint();
+        });
+        self.cleanup = Some(slot);
+    }
+
+    fn cleanup_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        use crate::cleanup::Reason;
+        let Some(slot) = self.cleanup.clone() else { return };
+        let mut keep = true;
+        let mut go = false;
+        let mut guard = slot.lock();
+        egui::Window::new(tr("Pulizia dei Download"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 70.0))
+            .min_width(370.0)
+            .max_width(370.0)
+            .show(ctx, |ui| {
+                let Some(items) = guard.as_mut() else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(tr("Controllo la cartella Download…")).color(p.text2));
+                    });
+                    if ui.button(tr("Annulla")).clicked() {
+                        keep = false;
+                    }
+                    return;
+                };
+                if items.is_empty() {
+                    ui.label(RichText::new(tr("La cartella Download è già in ordine.")).color(p.text2));
+                    if ui.button(tr("Chiudi")).clicked() {
+                        keep = false;
+                    }
+                    return;
+                }
+                egui::ScrollArea::vertical().max_height(560.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for reason in Reason::ALL {
+                        let idx: Vec<usize> = (0..items.len()).filter(|&i| items[i].reason == reason).collect();
+                        if idx.is_empty() {
+                            continue;
+                        }
+                        let size: u64 = idx.iter().map(|&i| items[i].size).sum();
+                        let mut all = idx.iter().all(|&i| items[i].ticked);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut all, RichText::new(tr(reason.title())).strong()).changed() {
+                                for &i in &idx {
+                                    items[i].ticked = all;
+                                }
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(format!("{} · {}", idx.len(), human_size(size))).color(p.text3));
+                            });
+                        });
+                        ui.label(RichText::new(tr(reason.hint())).size(12.5).color(p.text2));
+                        egui::CollapsingHeader::new(RichText::new(tr("Mostra i file")).size(12.5)).id_salt(reason.title()).show(ui, |ui| {
+                            for &i in &idx {
+                                let it = &mut items[i];
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut it.ticked, "");
+                                    let name = file_name(&it.path);
+                                    ui.add(egui::Label::new(RichText::new(name).size(13.0)).truncate()).on_hover_text(&it.path);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(RichText::new(human_size(it.size)).size(12.5).color(p.text3));
+                                    });
+                                });
+                            }
+                        });
+                    }
+                });
+                ui.separator();
+                let (n, size) = items.iter().filter(|i| i.ticked).fold((0, 0u64), |(n, s), i| (n + 1, s + i.size));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{n} file · {}", human_size(size))).color(p.text2));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(n > 0, egui::Button::new(tr("Sposta nel cestino"))).clicked() {
+                            go = true;
+                        }
+                        if ui.button(tr("Annulla")).clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    keep = false;
+                }
+            });
+        let chosen: Vec<String> = if go { guard.as_ref().map(|v| v.iter().filter(|i| i.ticked).map(|i| i.path.clone()).collect()).unwrap_or_default() } else { Vec::new() };
+        drop(guard);
+        if go {
+            let gone: Vec<String> = chosen.iter().filter(|p| platform::recycle(p)).cloned().collect();
+            if !gone.is_empty() {
+                crate::undo::push(format!("{}: {} file", tr("Pulizia dei Download"), gone.len()), crate::undo::Op::Recycled(gone.clone()));
+            }
+            self.toast(ctx, format!("{}: {} file · {}", tr("Spostato nel cestino"), gone.len(), tr("Ctrl+Z per annullare")));
+            self.cleanup = None;
+            self.start_search();
+        } else if !keep {
+            self.cleanup = None;
+        }
+    }
+
+    fn collection_editor(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((paths, mut buf)) = self.coll_edit.take() else { return };
+        let colls = crate::collections::get();
+        let mut keep = true;
+        let mut msg = None;
+        egui::Window::new(tr("Raccolte"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 120.0))
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                let n = paths.len();
+                ui.label(RichText::new(if n == 1 { file_name(&paths[0]) } else { format!("{n} {}", tr("elementi")) }).color(p.text2));
+                ui.label(RichText::new(tr("Le raccolte mettono insieme file sparsi senza spostarli.")).size(12.5).color(p.text3));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (name, count) in colls.names() {
+                        let on = paths.iter().all(|x| colls.of(x).contains(&name));
+                        if ui.selectable_label(on, format!("{name} ({count})")).clicked() {
+                            let added = crate::collections::toggle(&name, &paths);
+                            msg = Some(format!("{} {name}", tr(if added { "Aggiunto a" } else { "Tolto da" })));
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut buf).hint_text(tr("Nuova raccolta, poi Invio")).desired_width(f32::INFINITY));
+                r.request_focus();
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                if enter && !buf.trim().is_empty() {
+                    crate::collections::toggle(&buf, &paths);
+                    msg = Some(format!("{} {}", tr("Aggiunto a"), crate::tags::normalize(&buf)));
+                    buf.clear();
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Apri con raccolta:nome")).size(12.5).color(p.text2));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(tr("Fatto")).clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if ui.input(|i| i.key_pressed(Key::Escape)) || (enter && buf.trim().is_empty() && msg.is_none()) {
+                    keep = false;
+                }
+            });
+        if let Some(m) = msg {
+            self.toast(ctx, m);
+        }
+        if keep {
+            self.coll_edit = Some((paths, buf));
+        }
+    }
+
+    /// Settings › Organizza: automatic rules, Downloads clean-up, collections.
+    fn organize_ui(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &Palette) {
+        section(ui, tr("Regole automatiche"), p);
+        ui.label(RichText::new(tr("Spostano o copiano i file che corrispondono, guardando solo dentro la cartella indicata. Nella destinazione puoi usare {anno}, {mese} e {ext}. Ogni esecuzione si annulla con Ctrl+Z.")).size(12.5).color(p.text2));
+        let mut remove = None;
+        let mut run = None;
+        let mut preview = None;
+        for (k, r) in cfg.rules.iter_mut().enumerate() {
+            egui::Frame::new().fill(p.chip).corner_radius(10.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut r.enabled, "");
+                    ui.add(egui::TextEdit::singleline(&mut r.name).hint_text(tr("Nome della regola")).desired_width(ui.available_width() - 30.0));
+                    if ui.button("×").on_hover_text(tr("Elimina la regola")).clicked() {
+                        remove = Some(k);
+                    }
+                });
+                let row = |ui: &mut egui::Ui, label: &'static str, v: &mut String, hint: &'static str| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([86.0, 22.0], egui::Label::new(RichText::new(tr(label)).color(p.text2)));
+                        ui.add(egui::TextEdit::singleline(v).hint_text(tr(hint)).desired_width(f32::INFINITY));
+                    });
+                };
+                row(ui, "Nella cartella", &mut r.folder, "es. C:\\Users\\Io\\Downloads");
+                row(ui, "Con le parole", &mut r.words, "es. fattura");
+                row(ui, "Estensioni", &mut r.exts, "es. pdf, docx (vuoto = tutte)");
+                row(ui, "Destinazione", &mut r.dest, "es. D:\\Documenti\\Fatture\\{anno}");
+                ui.horizontal(|ui| {
+                    ui.add_space(90.0);
+                    ui.label(RichText::new(tr("Più vecchi di")).color(p.text2));
+                    ui.add(egui::DragValue::new(&mut r.older_days).range(0..=3650).suffix(tr(" giorni")));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(90.0);
+                    ui.selectable_value(&mut r.copy, false, tr("Sposta"));
+                    ui.selectable_value(&mut r.copy, true, tr("Copia"));
+                    ui.checkbox(&mut r.auto, tr("Da sola, ogni minuto"));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(90.0);
+                    if ui.add_enabled(r.is_complete(), egui::Button::new(tr("Anteprima"))).clicked() {
+                        preview = Some(k);
+                    }
+                    if ui.add_enabled(r.is_complete() && r.enabled, egui::Button::new(tr("Applica ora"))).clicked() {
+                        run = Some(k);
+                    }
+                    if !r.is_complete() {
+                        ui.label(RichText::new(tr("Servono cartella, destinazione e almeno un criterio")).size(12.0).color(p.text3));
+                    }
+                });
+                if let Some((pk, moves)) = &self.rule_preview {
+                    if *pk == k {
+                        if moves.is_empty() {
+                            ui.label(RichText::new(tr("Nessun file corrisponde adesso.")).size(12.5).color(p.text3));
+                        }
+                        for (from, to) in moves.iter().take(12) {
+                            ui.add(egui::Label::new(RichText::new(format!("{}  ›  {}", file_name(from), to)).size(12.5).color(p.text2)).truncate());
+                        }
+                        if moves.len() > 12 {
+                            ui.label(RichText::new(format!("+{}", moves.len() - 12)).size(12.5).color(p.text3));
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(k) = remove {
+            cfg.rules.remove(k);
+            self.rule_preview = None;
+        }
+        if let Some(k) = preview {
+            self.rule_preview = Some((k, crate::rules::preview(&cfg.rules[k])));
+        }
+        if let Some(k) = run {
+            let msg = crate::rules::run_all(std::slice::from_ref(&cfg.rules[k]), false).map(|m| format!("{m} · {}", tr("Ctrl+Z per annullare"))).unwrap_or_else(|| tr("Nessun file da sistemare").to_string());
+            let c = self.shared.ctx.clone();
+            self.toast(&c, msg);
+            self.rule_preview = None;
+        }
+        if ui.button(tr("+ Aggiungi regola")).clicked() {
+            let mut r = crate::rules::Rule::new();
+            r.name = format!("{} {}", tr("Regola"), cfg.rules.len() + 1);
+            if let Some(d) = crate::cleanup::downloads_dir() {
+                r.folder = d.to_string_lossy().into_owned();
+            }
+            cfg.rules.push(r);
+        }
+
+        section(ui, tr("Pulizia guidata"), p);
+        ui.label(RichText::new(tr("Trova nella cartella Download i download non finiti, i setup vecchi, gli archivi già estratti, le copie doppie e i file molto grandi o mai riaperti. Scegli tu cosa togliere; va nel cestino.")).size(12.5).color(p.text2));
+        if ui.button(tr("Pulisci i Download…")).clicked() {
+            self.open_cleanup();
+        }
+
+        section(ui, tr("Raccolte"), p);
+        let colls = crate::collections::get().names();
+        if colls.is_empty() {
+            ui.label(RichText::new(tr("Nessuna raccolta. Tasto destro su un file › Aggiungi a raccolta (Ctrl+Shift+A).")).size(12.5).color(p.text2));
+        }
+        let mut open = None;
+        for (name, count) in colls {
+            ui.horizontal(|ui| {
+                if ui.link(format!("{name}")).clicked() {
+                    open = Some(name.clone());
+                }
+                ui.label(RichText::new(format!("{count} {}", tr("elementi"))).color(p.text3));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text(tr("Elimina la raccolta (i file restano dove sono)")).clicked() {
+                        crate::collections::remove_collection(&name);
+                    }
+                });
+            });
+        }
+        section(ui, tr("Cronologia"), p);
+        ui.label(RichText::new(tr("I file aperti da Scovo, dal più recente: cerca recenti:")).size(12.5).color(p.text2));
+        if ui.button(tr("Mostra i file aperti di recente")).clicked() {
+            open = Some(String::new());
+        }
+        if let Some(name) = open {
+            let c = self.shared.ctx.clone();
+            self.view = View::Search;
+            let q = if name.is_empty() { "recenti: ".to_string() } else { format!("raccolta:{name} ") };
+            self.set_query(&c, &q);
         }
     }
 
@@ -870,7 +1188,7 @@ impl App {
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
             ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
-            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette")]),
+            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta")]),
         ];
         let mut open = true;
         egui::Window::new(tr("Scorciatoie da tastiera"))
@@ -1001,6 +1319,15 @@ impl App {
                 if let Some(q) = c.target.strip_prefix("scovo:") {
                     // Scovo's own tools: a search with a special filter.
                     self.set_query(ctx, q);
+                } else if c.target == "scovo-cleanup" {
+                    self.set_query(ctx, "");
+                    self.open_cleanup();
+                } else if c.target == "scovo-rules" {
+                    self.set_query(ctx, "");
+                    let rules = self.engine.config().rules;
+                    let msg = crate::rules::run_all(&rules, false).unwrap_or_else(|| tr("Nessun file da sistemare").to_string());
+                    self.toast(ctx, msg);
+                    self.start_search();
                 } else {
                     self.shared.hide();
                     platform::open(c.target);
@@ -1064,7 +1391,7 @@ impl App {
                 self.zoom = 1.0;
             }
         }
-        if self.tag_edit.is_some() || self.bulk.is_some() {
+        if self.tag_edit.is_some() || self.bulk.is_some() || self.coll_edit.is_some() || self.cleanup.is_some() {
             return; // the label editor / bulk rename has the keyboard
         }
         // Ctrl+Z undoes the last file operation; with nothing to undo it
@@ -1160,6 +1487,9 @@ impl App {
             }
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
                 action = Some(RowAction::BulkRename);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A) {
+                action = Some(RowAction::Collection);
             }
             if i.consume_key(Modifiers::NONE, Key::Escape) {
                 esc = true;
@@ -1468,6 +1798,8 @@ impl App {
         }
         self.tag_editor(&ctx, p);
         self.bulk_window(&ctx, p);
+        self.collection_editor(&ctx, p);
+        self.cleanup_window(&ctx, p);
         let header = Rect::from_min_size(col.min, vec2(col.width(), HEADER_H));
         // Search field in a rounded glass capsule.
         let capsule = header.shrink2(vec2(14.0, 11.0)).translate(vec2(0.0, 3.0));
@@ -2426,10 +2758,12 @@ impl App {
         let mut rebuild_now = false;
         let mut browse = false;
         // Tabs, so each page is short.
-        let tabs = [tr("Generale"), tr("Indice"), tr("Contenuto"), tr("Risultati"), tr("Info")];
+        let tabs = [tr("Generale"), tr("Indice"), tr("Contenuto"), tr("Risultati"), tr("Organizza"), tr("Info")];
         child.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding.x = 7.0;
             for (k, t) in tabs.iter().enumerate() {
-                if ui.selectable_label(self.settings_tab == k as u8, RichText::new(*t).size(13.5)).clicked() {
+                if ui.selectable_label(self.settings_tab == k as u8, RichText::new(*t).size(13.0)).clicked() {
                     self.settings_tab = k as u8;
                 }
             }
@@ -2729,6 +3063,9 @@ impl App {
             }
             }
             if tab == 4 {
+                self.organize_ui(ui, &mut cfg, p);
+            }
+            if tab == 5 {
             // ----- about -----
             section(ui, tr("Informazioni"), p);
             ui.label(RichText::new(format!("Scovo {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
@@ -2824,6 +3161,8 @@ const SYNTAX: &[(&str, &str, &str)] = &[
     ("durata:>10m   durata:1m..5m", "durata di audio e video", "length of audio and video"),
     ("pdf di marzo sulle fatture", "linguaggio naturale, in italiano o inglese", "plain language, Italian or English"),
     ("folder:   file:", "solo cartelle / solo file", "folders only / files only"),
+    ("raccolta:viaggio   raccolta:", "file di una raccolta / di tutte", "files in a collection / in all of them"),
+    ("recenti:   recenti:pdf", "aperti di recente da Scovo, dal più recente", "recently opened from Scovo, latest first"),
 ];
 
 /// Small button with a painted triangle (fonts may lack arrow glyphs).
@@ -3379,6 +3718,9 @@ fn draw_row(
         }
         if item(ui, tr("Etichette…"), "Ctrl+T") {
             action = Some(RowAction::Tags);
+        }
+        if item(ui, tr("Aggiungi a raccolta…"), "Ctrl+Shift+A") {
+            action = Some(RowAction::Collection);
         }
         if item(ui, tr("Rinomina"), "F2") {
             action = Some(RowAction::Rename);
