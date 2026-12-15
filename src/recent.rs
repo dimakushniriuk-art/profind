@@ -40,6 +40,15 @@ impl Recent {
         }
     }
 
+    /// Every opened file (lowercase path) with when it was last opened.
+    pub fn last_opened(&self) -> impl Iterator<Item = (&String, u64)> {
+        self.paths.iter().map(|(p, (_, t))| (p, *t))
+    }
+
+    pub fn last(&self, lower_path: &str) -> u64 {
+        self.paths.get(lower_path).map(|(_, t)| *t).unwrap_or(0)
+    }
+
     fn rebuild_names(&mut self) {
         self.names = self.paths.keys().map(|p| name_of(p).as_bytes().to_vec()).collect();
     }

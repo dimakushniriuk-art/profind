@@ -27,6 +27,8 @@ const KEYS: &[(&str, &str)] = &[
     ("fotocamera:", "fotocamera della foto"),
     ("durata:", "durata di audio e video"),
     ("gps:", "foto con posizione"),
+    ("raccolta:", "file di una raccolta"),
+    ("recenti:", "file aperti di recente"),
 ];
 
 fn values(key: &str) -> &'static [&'static str] {
@@ -54,6 +56,13 @@ pub fn suggest(query: &str, history: &[String]) -> Vec<Suggestion> {
     if let Some((key, val)) = w.split_once(':') {
         for v in values(key).iter().filter(|v| v.starts_with(val) && **v != val) {
             out.push(Suggestion { label: format!("{key}:{v}"), query: format!("{head}{neg}{key}:{v} ") });
+        }
+        if matches!(key, "raccolta" | "raccolte" | "collection") {
+            for (n, count) in crate::collections::get().names() {
+                if n.starts_with(val) && n != val {
+                    out.push(Suggestion { label: format!("{key}:{n}  ({count})"), query: format!("{head}{neg}{key}:{n} ") });
+                }
+            }
         }
     } else if w.len() >= 2 {
         for (k, what) in KEYS {
@@ -281,6 +290,10 @@ pub struct Command {
 pub const COMMANDS: &[Command] = &[
     Command { names: &["duplicati", "doppioni", "file uguali", "duplicates"], label_it: "Trova file duplicati", label_en: "Find duplicate files", target: "scovo:dupe: " },
     Command { names: &["file pesanti", "file grandi", "spazio", "pesanti", "biggest files", "large files"], label_it: "File più pesanti", label_en: "Biggest files", target: "scovo:big: " },
+    Command { names: &["recenti", "aperti di recente", "cronologia", "recent", "history"], label_it: "Aperti di recente", label_en: "Recently opened", target: "scovo:recenti: " },
+    Command { names: &["raccolte", "collections"], label_it: "Tutte le raccolte", label_en: "All collections", target: "scovo:raccolta: " },
+    Command { names: &["pulizia", "pulisci download", "pulizia download", "clean downloads", "cleanup"], label_it: "Pulizia guidata dei Download", label_en: "Guided Downloads clean-up", target: "scovo-cleanup" },
+    Command { names: &["regole", "regole automatiche", "rules"], label_it: "Applica le regole automatiche", label_en: "Run automatic rules", target: "scovo-rules" },
     Command { names: &["preferiti", "favorites"], label_it: "I miei preferiti", label_en: "My favourites", target: "scovo:fav: " },
     Command { names: &["wi-fi", "wifi", "rete", "network"], label_it: "Impostazioni Wi-Fi", label_en: "Wi-Fi settings", target: "ms-settings:network-wifi" },
     Command { names: &["bluetooth", "dispositivi"], label_it: "Impostazioni Bluetooth", label_en: "Bluetooth settings", target: "ms-settings:bluetooth" },

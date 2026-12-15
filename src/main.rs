@@ -37,6 +37,9 @@ mod theme;
 mod throttle;
 mod undo;
 mod bulkrename;
+mod cleanup;
+mod collections;
+mod rules;
 mod update;
 mod walk;
 
