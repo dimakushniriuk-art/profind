@@ -98,6 +98,13 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Ricerca per significato** (facoltativa, spenta di default): trova documenti che parlano di ciò che cerchi anche con parole diverse (es. "contratto affitto" trova "locazione"). Usa il modello [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (licenza MIT, circa 470 MB), scaricato una sola volta su richiesta e poi eseguito sul PC, senza internet.
 - Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\Scovo`.
 
+## Foto e file simili
+
+- **Cerca nelle foto per quello che mostrano**: `foto:"cane in spiaggia"`, oppure in italiano normale "foto con un cane al mare". Si attiva in Impostazioni › Contenuto e scarica una volta sola il modello CLIP (circa 610 MB, da huggingface.co). Tutto avviene sul PC, senza internet. Le foto vengono analizzate in background, ogni 20 minuti si aggiungono le nuove. Senza modello la ricerca cerca le parole nei nomi delle immagini.
+- **Trova simili** (tasto destro o Ctrl+Shift+S, oppure `simili:"percorso"`): per una foto trova copie ridimensionate, ritagliate o in bianco e nero anche senza modello, e con il modello anche foto della stessa scena; per un documento trova quelli con contenuto simile; per gli altri file quelli con nome simile.
+
+![File simili](docs/file-simili.png)
+
 ## Affidabilità
 
 - **Controllo dell'indice**: 3 minuti dopo l'avvio e poi ogni 6 ore Scovo verifica un campione di 400 file sul disco. Se più del 10% non c'è più, o l'indice è pieno di voci cancellate, lo ricostruisce da solo. L'indice salvato ha un codice di controllo: se il file è rovinato viene rifatto invece di essere usato. Esito e pulsante "Controlla ora" in Impostazioni › Info.
@@ -109,7 +116,7 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 Scovo non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:
 
 - il controllo degli aggiornamenti su GitHub Releases, al massimo una volta al giorno, disattivabile nelle impostazioni; l'aggiornamento si installa solo se lo confermi, e solo dopo la verifica SHA-256;
-- solo se attivi la ricerca per significato e premi "Scarica il modello", il download del modello da huggingface.co;
+- solo se attivi la ricerca per significato o nelle foto e premi "Scarica il modello", il download del modello da huggingface.co;
 - "Segnala un problema", che apre una segnalazione precompilata su GitHub nel tuo browser; non parte nulla senza di te.
 
 Gli errori vengono scritti solo nel file locale `Scovo.log`.

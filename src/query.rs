@@ -65,6 +65,10 @@ pub struct Query {
     pub tags: Vec<String>,
     /// `raccolta:nome`: only the files in these collections.
     pub collections: Vec<String>,
+    /// `foto:"cane spiaggia"`: pictures that show this (local AI).
+    pub photo: Option<String>,
+    /// `simili:"C:\\…\\file"`: files like this one.
+    pub similar: Option<String>,
     /// `big:` biggest files first; `dupe:` identical files.
     pub mode: Mode,
     /// File properties: author, camera, title, duration, GPS.
@@ -96,6 +100,8 @@ impl Query {
             && self.dirs.is_none()
             && self.tags.is_empty()
             && self.collections.is_empty()
+            && self.photo.is_none()
+            && self.similar.is_none()
             && self.mode == Mode::Normal
             && self.meta.is_empty()
             && self.only.is_none()
@@ -224,6 +230,18 @@ impl Query {
                             self.mode = Mode::Big;
                             self.dirs = Some(false);
                             return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
+                        }
+                        "foto" | "photo" | "vede" | "mostra" => {
+                            if !val.is_empty() {
+                                self.photo = Some(val.to_string());
+                            }
+                            return None;
+                        }
+                        "simili" | "simile" | "similar" | "like" => {
+                            if !val.is_empty() {
+                                self.similar = Some(val.to_string());
+                            }
+                            return None;
                         }
                         "raccolta" | "raccolte" | "collection" | "collezione" => {
                             self.collections.extend(val.split([',', '|']).map(crate::tags::normalize).filter(|t| !t.is_empty()));
@@ -642,6 +660,14 @@ mod tests {
         let (s, e) = parse_date("14/12/2026", now).unwrap();
         assert!(s <= now && now <= e);
         assert!(parse_date("presto", now).is_none());
+    }
+
+    #[test]
+    fn photo_and_similar() {
+        let q = Query::parse(r#"foto:"cane in spiaggia" simili:"C:\foto\a.jpg""#, &[]);
+        assert_eq!(q.photo.as_deref(), Some("cane in spiaggia"));
+        assert_eq!(q.similar.as_deref(), Some("C:\\foto\\a.jpg"));
+        assert!(!q.is_empty());
     }
 
     #[test]

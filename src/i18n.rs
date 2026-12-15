@@ -530,6 +530,15 @@ const EN: &[(&str, &str)] = &[
     ("Ultimo controllo", "Last check"),
     ("Il primo controllo dell'indice parte 3 minuti dopo l'avvio, poi ogni 6 ore.", "The first index check runs 3 minutes after start, then every 6 hours."),
     ("Controlla l'indice ora", "Check the index now"),
+    ("Trova simili", "Find similar"),
+    ("Cerca nelle foto per quello che mostrano (IA locale)", "Search photos by what they show (local AI)"),
+    ("analisi delle foto", "analysing photos"),
+    ("foto analizzate", "photos analysed"),
+    ("Cerco nelle foto…", "Searching photos…"),
+    ("Per cercare dentro le foto attiva \"Cerca nelle foto\" in Impostazioni › Contenuto", "To search inside photos turn on \"Search photos\" in Settings › Content"),
+    ("Simili a", "Similar to"),
+    ("foto per quello che mostrano", "photos by what they show"),
+    ("file simili a un percorso", "files similar to a path"),
 ];
 
 #[cfg(test)]

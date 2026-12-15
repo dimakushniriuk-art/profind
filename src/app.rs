@@ -131,6 +131,8 @@ enum RowAction {
     Collection,
     /// Overwrite and delete for good (asks first).
     Shred,
+    /// Files that look like this one (photos, documents, names).
+    Similar,
 }
 
 /// "Copia percorso come": label and how to write the path.
@@ -270,6 +272,7 @@ pub struct App {
     welcome_autostart: Option<bool>,
     content_commits: usize,
     semantic_generation: usize,
+    vision_generation: usize,
     /// Newer release found on GitHub, and install progress text.
     update: Arc<Mutex<Option<crate::update::Update>>>,
     update_state: Arc<Mutex<Option<String>>>,
@@ -386,6 +389,7 @@ impl App {
             welcome_autostart: None,
             content_commits: 0,
             semantic_generation: 0,
+            vision_generation: 0,
             update: Arc::new(Mutex::new(None)),
             update_state: Arc::new(Mutex::new(None)),
             coll_edit: None,
@@ -560,6 +564,10 @@ impl App {
             RowAction::Rename if many => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Rename => self.renaming = Some((self.sel, name)),
             RowAction::Shred => self.shred_confirm = Some(targets),
+            RowAction::Similar => {
+                let q = format!("simili:\"{path}\" ");
+                self.set_query(ctx, &q);
+            }
             RowAction::Collection => self.coll_edit = Some((targets, String::new())),
             RowAction::BulkRename => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Terminal => {
@@ -1813,6 +1821,9 @@ impl App {
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
                 action = Some(RowAction::BulkRename);
             }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+                action = Some(RowAction::Similar);
+            }
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A) {
                 action = Some(RowAction::Collection);
             }
@@ -2007,6 +2018,20 @@ impl eframe::App for App {
                 }
             }
             if s.is_busy() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+        // Photos are matched by what they show, also in the background.
+        {
+            let v = self.engine.vision.clone();
+            let n = v.generation.load(Ordering::Relaxed);
+            if n != self.vision_generation {
+                self.vision_generation = n;
+                if !self.query.trim().is_empty() {
+                    self.start_search();
+                }
+            }
+            if v.is_busy() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
         }
@@ -3415,6 +3440,7 @@ impl App {
                     });
                 }
                 self.semantic_settings(ui, &mut cfg, p);
+                self.vision_settings(ui, &mut cfg, p);
             }
 
             }
@@ -3717,6 +3743,8 @@ const SYNTAX: &[(&str, &str, &str)] = &[
     ("folder:   file:", "solo cartelle / solo file", "folders only / files only"),
     ("raccolta:viaggio   raccolta:", "file di una raccolta / di tutte", "files in a collection / in all of them"),
     ("recenti:   recenti:pdf", "aperti di recente da Scovo, dal più recente", "recently opened from Scovo, latest first"),
+    ("foto:\"cane in spiaggia\"   foto con un cane", "foto per quello che mostrano (IA locale)", "photos by what they show (local AI)"),
+    ("simili:\"C:\\foto\\mare.jpg\"", "file simili a questo (Ctrl+Shift+S)", "files similar to this one (Ctrl+Shift+S)"),
 ];
 
 /// Small button with a painted triangle (fonts may lack arrow glyphs).
@@ -4358,6 +4386,9 @@ fn row_menu(resp: &egui::Response, it: &Item, look: &RowLook) -> Option<RowActio
         if item(ui, tr("Apri nel terminale"), "Ctrl+Shift+T") {
             action = Some(RowAction::Terminal);
         }
+        if item(ui, tr("Trova simili"), "Ctrl+Shift+S") {
+            action = Some(RowAction::Similar);
+        }
         ui.separator();
         let fav = look.tags.iter().any(|t| t == crate::tags::FAVORITE);
         if item(ui, tr(if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" }), "Ctrl+D") {
@@ -4736,6 +4767,71 @@ impl App {
                 }
             }
         });
+    }
+
+    fn vision_settings(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &crate::theme::Palette) {
+        use crate::vision::State;
+        let was = cfg.vision;
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.checkbox(&mut cfg.vision, tr("Cerca nelle foto per quello che mostrano (IA locale)"));
+        });
+        if !cfg.vision {
+            return;
+        }
+        let v = self.engine.vision.clone();
+        if !was && v.state() == State::Ready {
+            let e = self.engine.clone();
+            std::thread::spawn(move || e.refresh_vision());
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(48.0);
+            match v.state() {
+                State::Missing => {
+                    ui.label(RichText::new(tr("Serve un modello da scaricare una volta sola")).color(p.text3));
+                    let label = format!("{} ({} MB)", tr("Scarica il modello"), crate::vision::MODEL_MB);
+                    if ui.button(label).clicked() {
+                        self.download_vision();
+                    }
+                }
+                State::Downloading { done, total } => {
+                    ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(200.0));
+                    ui.label(RichText::new(format!("{} / {} MB", done >> 20, total >> 20)).color(p.text3));
+                    if ui.small_button(tr("Annulla")).clicked() {
+                        v.stop();
+                    }
+                }
+                State::Ready => {
+                    let text = if v.is_busy() {
+                        format!("{} {}/{}", tr("analisi delle foto"), thousands(v.done.load(Ordering::Relaxed) as u64), thousands(v.todo.load(Ordering::Relaxed) as u64))
+                    } else {
+                        format!("{} {}", thousands(v.image_count() as u64), tr("foto analizzate"))
+                    };
+                    ui.label(RichText::new(text).color(p.text3));
+                    if ui.small_button(tr("Rimuovi il modello")).clicked() {
+                        v.remove();
+                    }
+                }
+                State::Failed(e) => {
+                    ui.label(RichText::new(format!("{}: {e}", tr("Errore"))).color(egui::Color32::from_rgb(230, 110, 90)));
+                    if ui.small_button(tr("Riprova")).clicked() {
+                        self.download_vision();
+                    }
+                }
+            }
+        });
+    }
+
+    fn download_vision(&self) {
+        let (ctx, engine) = (self.shared.ctx.clone(), self.engine.clone());
+        let ctx2 = ctx.clone();
+        self.engine.vision.download(
+            move || ctx.request_repaint(),
+            move || {
+                engine.refresh_vision();
+                ctx2.request_repaint();
+            },
+        );
     }
 
     fn download_semantic(&self) {

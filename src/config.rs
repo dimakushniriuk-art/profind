@@ -63,6 +63,8 @@ pub struct Config {
     pub pause_when_busy: bool,
     /// Search by meaning with a local AI model (downloaded on request).
     pub semantic: bool,
+    /// Search inside photos with a local AI model (downloaded on request).
+    pub vision: bool,
     /// Look for new versions on GitHub Releases (install only on request).
     pub check_updates: bool,
     /// Last update check, ms since epoch (checks at most once a day).
@@ -219,6 +221,7 @@ impl Default for Config {
             pause_on_battery: true,
             pause_when_busy: true,
             semantic: false,
+            vision: false,
             check_updates: true,
             last_update_check: 0,
             rules: Vec::new(),

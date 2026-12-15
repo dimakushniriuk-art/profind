@@ -207,6 +207,24 @@ pub fn rewrite(text: &str, today: NaiveDate) -> Option<String> {
                 continue;
             }
         }
+        // ----- inside photos: "foto con un cane", "photos of a beach" -----
+        if matches!(w[i], "foto" | "fotografie" | "immagini" | "photo" | "photos" | "pictures" | "images")
+            && rest.get(1).is_some_and(|x| matches!(*x, "con" | "di" | "del" | "della" | "dei" | "delle" | "with" | "of"))
+            && rest.len() > 2
+        {
+            // Everything after "con"/"of" up to a date or size describes the picture.
+            let mut j = 2;
+            while j < rest.len() && date_at(&rest[j..], today).is_none() && !matches!(rest[j], "nel" | "del" | "dal" | "più" | "oltre") {
+                j += 1;
+            }
+            let what: Vec<&str> = rest[2..j].iter().copied().filter(|x| !matches!(*x, "un" | "una" | "uno" | "a" | "an" | "the")).collect();
+            if !what.is_empty() {
+                out.push(format!("foto:\"{}\"", what.join(" ")));
+                understood = true;
+                i += j;
+                continue;
+            }
+        }
         // ----- sizes -----
         let bigger = matches!(w[i], "oltre" | "sopra" | "over" | "larger" | "bigger")
             || (matches!(w[i], "più" | "piu") && matches!(rest.get(1).copied(), Some("grandi" | "grande" | "pesanti" | "di" | "lunghi" | "lunghe" | "lungo" | "lunga")));
@@ -341,6 +359,13 @@ mod tests {
     fn pdf_of_march_about_invoices() {
         let r = rewrite("pdf di marzo sulle fatture", d(2026, 12, 15)).unwrap();
         assert_eq!(r, "type:pdf date:2026-03-01..2026-03-31 ~fatture");
+    }
+
+    #[test]
+    fn photos_by_content() {
+        assert_eq!(rewrite("foto con un cane al mare", d(2026, 12, 15)).unwrap(), "foto:\"cane al mare\"");
+        assert_eq!(rewrite("photos of a beach", d(2026, 12, 15)).unwrap(), "foto:\"beach\"");
+        assert_eq!(rewrite("foto di marzo 2025", d(2026, 12, 15)).unwrap(), "type:immagine date:2025-03-01..2025-03-31");
     }
 
     #[test]

@@ -46,6 +46,7 @@ mod health;
 mod private;
 mod shred;
 mod update;
+mod vision;
 mod walk;
 
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");

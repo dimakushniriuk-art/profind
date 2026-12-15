@@ -371,6 +371,30 @@ impl Content {
         Ok(())
     }
 
+    /// Documents sharing the most distinctive words with `path` ("more like
+    /// this"), best first.
+    pub fn similar(&self, path: &str, limit: usize) -> Vec<String> {
+        let searcher = self.reader.searcher();
+        let q = tantivy::query::TermQuery::new(Term::from_field_text(self.fields.path, path), IndexRecordOption::Basic);
+        let Some((_, addr)) = searcher.search(&q, &TopDocs::with_limit(1).order_by_score()).ok().and_then(|v| v.into_iter().next()) else { return Vec::new() };
+        let mlt = tantivy::query::MoreLikeThisQuery::builder()
+            .with_min_doc_frequency(1)
+            .with_max_doc_frequency(((searcher.num_docs() as f64 * 0.2) as u64).max(2))
+            .with_min_term_frequency(1)
+            .with_min_word_length(4)
+            .with_max_query_terms(25)
+            .with_document(addr);
+        let Ok(top) = searcher.search(&mlt, &TopDocs::with_limit(limit + 1).order_by_score()) else { return Vec::new() };
+        top.into_iter()
+            .filter_map(|(_, a)| {
+                let d: TantivyDocument = searcher.doc(a).ok()?;
+                d.get_first(self.fields.path)?.as_str().map(str::to_string)
+            })
+            .filter(|p| p != path)
+            .take(limit)
+            .collect()
+    }
+
     /// The text stored for `path`, if it is in the index.
     pub fn body(&self, path: &str) -> Option<String> {
         let searcher = self.reader.searcher();
