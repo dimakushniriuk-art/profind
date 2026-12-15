@@ -89,6 +89,9 @@ enum RowAction {
     CopyTo,
     MoveTo,
     Properties,
+    Zip,
+    Favorite,
+    Tags,
 }
 
 pub struct App {
@@ -132,6 +135,12 @@ pub struct App {
     sugg_off: Option<String>,
     /// The text preview already scrolled to the first searched word.
     pv_scrolled: Option<String>,
+    /// Results picked with Ctrl+click / Shift+click / Ctrl+A.
+    marked: std::collections::BTreeSet<usize>,
+    /// Label editor: the items and the text being typed.
+    tag_edit: Option<(Vec<String>, String)>,
+    /// Message from a background job (ZIP), shown as a toast.
+    bg_toast: Arc<Mutex<Option<String>>>,
     content_commits: usize,
     semantic_generation: usize,
     /// Newer release found on GitHub, and install progress text.
@@ -212,6 +221,9 @@ impl App {
             list_mode: false,
             sugg_off: None,
             pv_scrolled: None,
+            marked: Default::default(),
+            tag_edit: None,
+            bg_toast: Default::default(),
             content_commits: 0,
             semantic_generation: 0,
             update: Arc::new(Mutex::new(None)),
@@ -268,6 +280,7 @@ impl App {
     }
 
     fn start_search(&mut self) {
+        self.marked.clear();
         self.seq += 1;
         let seq = self.seq;
         let text = self.query.clone();
@@ -293,10 +306,22 @@ impl App {
         self.toast = Some((msg.into(), ctx.input(|i| i.time) + 3.0));
     }
 
+    /// The marked results, or the selected one.
+    fn targets(&self) -> Vec<String> {
+        let Some(r) = &self.results else { return Vec::new() };
+        if self.marked.is_empty() {
+            return r.items.get(self.sel).map(|i| vec![i.path.clone()]).unwrap_or_default();
+        }
+        self.marked.iter().filter_map(|&i| r.items.get(i)).map(|i| i.path.clone()).collect()
+    }
+
     fn act(&mut self, ctx: &egui::Context, a: RowAction) {
         let Some(it) = self.selected() else { return };
         let path = it.path.clone();
         let name = it.name.clone();
+        let targets = self.targets();
+        let many = targets.len() > 1;
+        let what = if many { format!("{} {}", targets.len(), tr("elementi")) } else { name.clone() };
         match a {
             RowAction::Select => {}
             RowAction::Open => {
@@ -315,15 +340,18 @@ impl App {
             }
             RowAction::Rename => self.renaming = Some((self.sel, name)),
             RowAction::Recycle => {
-                if platform::recycle(&path) {
-                    if let Some(r) = &mut self.results {
-                        r.items.remove(self.sel);
-                        r.total = r.total.saturating_sub(1);
-                        self.sel = self.sel.min(r.items.len().saturating_sub(1));
-                    }
-                    self.toast(ctx, format!("{}: {name}", tr("Spostato nel cestino")));
+                let gone: Vec<String> = targets.iter().filter(|p| platform::recycle(p)).cloned().collect();
+                if let Some(r) = &mut self.results {
+                    let before = r.items.len();
+                    r.items.retain(|i| !gone.contains(&i.path));
+                    r.total = r.total.saturating_sub(before - r.items.len());
+                    self.sel = self.sel.min(r.items.len().saturating_sub(1));
+                }
+                self.marked.clear();
+                if gone.len() == targets.len() {
+                    self.toast(ctx, format!("{}: {what}", tr("Spostato nel cestino")));
                 } else {
-                    self.toast(ctx, format!("{}: {name}", tr("Impossibile spostare nel cestino")));
+                    self.toast(ctx, format!("{}: {}", tr("Impossibile spostare nel cestino"), targets.len() - gone.len()));
                 }
             }
             RowAction::OpenWith => {
@@ -337,12 +365,13 @@ impl App {
             }
             RowAction::CopyFile | RowAction::CutFile => {
                 let cut = matches!(a, RowAction::CutFile);
-                let msg = match (platform::clipboard_file(&path, cut), cut) {
+                let msg = match (platform::clipboard_file(&targets, cut), cut) {
                     (true, false) => tr("File copiato: incollalo dove vuoi"),
                     (true, true) => tr("File tagliato: incollalo nella cartella di destinazione"),
                     (false, _) => tr("Impossibile usare gli appunti"),
                 };
-                self.toast(ctx, msg.to_string());
+                let msg = if many { format!("{what} · {msg}") } else { msg.to_string() };
+                self.toast(ctx, msg);
             }
             RowAction::CopyTo | RowAction::MoveTo => {
                 let mv = matches!(a, RowAction::MoveTo);
@@ -351,22 +380,43 @@ impl App {
                 let picked = platform::pick_folder(title, std::path::Path::new(&path).parent());
                 self.shared.hold_focus();
                 if let Some(dir) = picked {
-                    if platform::transfer(&path, &dir, mv) {
+                    if platform::transfer(&targets, &dir, mv) {
                         let verb = if mv { tr("Spostato in") } else { tr("Copiato in") };
-                        self.toast(ctx, format!("{verb} {dir}"));
+                        self.toast(ctx, format!("{what} · {verb} {dir}"));
                         if mv {
+                            let sep = if dir.ends_with(['\\', '/']) { "" } else { std::path::MAIN_SEPARATOR_STR };
                             if let Some(r) = &mut self.results {
-                                let sep = if dir.ends_with(['\\', '/']) { "" } else { std::path::MAIN_SEPARATOR_STR };
-                                if let Some(it) = r.items.get_mut(self.sel) {
-                                    it.path = format!("{dir}{sep}{name}");
+                                for it in r.items.iter_mut().filter(|i| targets.contains(&i.path)) {
+                                    let to = format!("{dir}{sep}{}", it.name);
+                                    crate::tags::moved(&it.path, &to);
+                                    it.dir = dir.clone();
+                                    it.path = to;
                                 }
                             }
                         }
                     } else {
-                        self.toast(ctx, format!("{}: {name}", tr("Operazione non riuscita")));
+                        self.toast(ctx, format!("{}: {what}", tr("Operazione non riuscita")));
                     }
                 }
             }
+            RowAction::Zip => {
+                self.toast(ctx, format!("{} {what}…", tr("Compressione di")));
+                let shared_ctx = ctx.clone();
+                let toast = self.bg_toast.clone();
+                std::thread::spawn(move || {
+                    let msg = match platform::zip(&targets) {
+                        Ok(dest) => format!("{} {dest}", tr("Creato")),
+                        Err(e) => format!("{}: {e}", tr("Impossibile creare lo ZIP")),
+                    };
+                    *toast.lock() = Some(msg);
+                    shared_ctx.request_repaint();
+                });
+            }
+            RowAction::Favorite => {
+                let on = crate::tags::toggle(&targets, crate::tags::FAVORITE);
+                self.toast(ctx, format!("{what}: {}", tr(if on { "aggiunto ai preferiti" } else { "tolto dai preferiti" })));
+            }
+            RowAction::Tags => self.tag_edit = Some((targets, String::new())),
         }
     }
 
@@ -380,8 +430,10 @@ impl App {
         let target = std::path::Path::new(&it.path).with_file_name(&new_name);
         match std::fs::rename(&it.path, &target) {
             Ok(()) => {
+                let to = target.to_string_lossy().into_owned();
+                crate::tags::moved(&it.path, &to);
                 it.name = new_name;
-                it.path = target.to_string_lossy().into_owned();
+                it.path = to;
             }
             Err(e) => {
                 let msg = format!("{}: {e}", tr("Impossibile rinominare"));
@@ -430,6 +482,61 @@ impl App {
         self.start_search();
     }
 
+    /// Small window to add or remove labels on the chosen items.
+    fn tag_editor(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((paths, mut buf)) = self.tag_edit.take() else { return };
+        let tags = crate::tags::get();
+        let mut keep = true;
+        let mut changed = false;
+        egui::Window::new(tr("Etichette"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 120.0))
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                let n = paths.len();
+                let first = std::path::Path::new(&paths[0]).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                ui.label(RichText::new(if n == 1 { first } else { format!("{n} {}", tr("elementi")) }).color(p.text2));
+                ui.add_space(6.0);
+                // Existing labels: click to put on / take off.
+                ui.horizontal_wrapped(|ui| {
+                    for (t, _) in tags.all() {
+                        let on = paths.iter().all(|x| tags.of(x).contains(&t));
+                        let label = if t == crate::tags::FAVORITE { format!("★ {}", tr("preferiti")) } else { format!("#{t}") };
+                        if ui.selectable_label(on, label).clicked() {
+                            crate::tags::toggle(&paths, &t);
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut buf).hint_text(tr("Nuova etichetta, poi Invio")).desired_width(f32::INFINITY));
+                r.request_focus();
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                if enter && !buf.trim().is_empty() {
+                    crate::tags::toggle(&paths, &buf);
+                    buf.clear();
+                    changed = true;
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Cerca con tag:nome")).small().color(p.text3));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(tr("Fatto")).clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if ui.input(|i| i.key_pressed(Key::Escape)) || (enter && buf.trim().is_empty() && !changed) {
+                    keep = false;
+                }
+            });
+        if keep {
+            self.tag_edit = Some((paths, buf));
+        }
+        let _ = changed;
+    }
+
     fn suggestions(&self) -> Vec<crate::assist::Suggestion> {
         if self.sugg_off.as_deref() == Some(self.query.as_str()) {
             return Vec::new();
@@ -461,9 +568,8 @@ impl App {
         if let Some(x) = crate::assist::calculate(&self.query) {
             v.push(Quick::Calc(crate::assist::format_number(x)));
         }
-        if cfg!(windows) || std::env::var_os("SCOVO_COMMANDS").is_some() {
-            v.extend(crate::assist::commands(&self.query).into_iter().map(Quick::Cmd));
-        }
+        let all = cfg!(windows) || std::env::var_os("SCOVO_COMMANDS").is_some();
+        v.extend(crate::assist::commands(&self.query).into_iter().filter(|c| all || c.target.starts_with("scovo:")).map(Quick::Cmd));
         v
     }
 
@@ -474,8 +580,13 @@ impl App {
                 self.toast(ctx, format!("{} {r}", tr("Risultato copiato:")));
             }
             Some(Quick::Cmd(c)) => {
-                self.shared.hide();
-                platform::open(c.target);
+                if let Some(q) = c.target.strip_prefix("scovo:") {
+                    // Scovo's own tools: a search with a special filter.
+                    self.set_query(ctx, q);
+                } else {
+                    self.shared.hide();
+                    platform::open(c.target);
+                }
             }
             None => {}
         }
@@ -535,6 +646,16 @@ impl App {
                 self.zoom = 1.0;
             }
         }
+        if self.tag_edit.is_some() {
+            return; // the label editor has the keyboard
+        }
+        if self.view == View::Search && self.list_mode && n > 0 && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+            self.marked = (0..n).collect();
+        }
+        if !self.marked.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.marked.clear();
+            return;
+        }
         if (self.preview_open || self.more_open) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.more_open {
                 self.more_open = false;
@@ -585,6 +706,15 @@ impl App {
             }
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
                 action = Some(RowAction::CopyTo);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::D) {
+                action = Some(RowAction::Favorite);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::T) {
+                action = Some(RowAction::Tags);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+                action = Some(RowAction::Zip);
             }
             if i.consume_key(Modifiers::NONE, Key::Escape) {
                 esc = true;
@@ -652,6 +782,12 @@ impl App {
             }
         }
     }
+}
+
+/// How a result row looks beyond its data: picked, labels.
+struct RowLook {
+    marked: bool,
+    tags: Vec<String>,
 }
 
 /// A calculator result or a Windows command shown above the results.
@@ -834,6 +970,11 @@ impl eframe::App for App {
 impl App {
     fn search_ui(&mut self, ui: &mut egui::Ui, col: Rect, full: Rect, status: &Status, p: &Palette) {
         let ctx = ui.ctx().clone();
+        let bg = self.bg_toast.lock().take();
+        if let Some(m) = bg {
+            self.toast(&ctx, m);
+        }
+        self.tag_editor(&ctx, p);
         let header = Rect::from_min_size(col.min, vec2(col.width(), HEADER_H));
         // Search field in a rounded glass capsule.
         let capsule = header.shrink2(vec2(14.0, 11.0)).translate(vec2(0.0, 3.0));
@@ -950,7 +1091,11 @@ impl App {
         let sort_rect = Rect::from_min_size(pos2(full.left(), tiles_rect.bottom()), vec2(full.width(), SORT_H));
         ui.painter().hline(full.x_range().shrink(14.0), sort_rect.top(), Stroke::new(1.0, p.line));
         let cfg = self.engine.config();
-        let meta = meta_text(self.results.as_ref(), &self.query, &self.cats);
+        let meta = if self.marked.len() > 1 {
+            format!("{} {} · {}", self.marked.len(), tr("selezionati"), tr("tasto destro per le azioni"))
+        } else {
+            meta_text(self.results.as_ref(), &self.query, &self.cats)
+        };
         ui.painter().text(pos2(sort_rect.left() + 18.0, sort_rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(12.0), p.text3);
         if let Some(click) = draw_sort_menu(ui, sort_rect, &cfg, p) {
             match click {
@@ -973,7 +1118,10 @@ impl App {
             ui.painter().rect_filled(r, CornerRadius::same(10), if resp.hovered() { p.accent_soft } else { p.chip });
             let (title, sub) = match q {
                 Quick::Calc(v) => (format!("= {v}"), tr("Invio o clic per copiare il risultato")),
-                Quick::Cmd(c) => (if crate::i18n::is_english() { c.label_en } else { c.label_it }.to_string(), tr("Comando di Windows: clic per aprire")),
+                Quick::Cmd(c) => (
+                    if crate::i18n::is_english() { c.label_en } else { c.label_it }.to_string(),
+                    if c.target.starts_with("scovo:") { tr("Strumento di Scovo: clic per avviare") } else { tr("Comando di Windows: clic per aprire") },
+                ),
             };
             ui.painter().text(pos2(r.left() + 14.0, r.top() + 15.0), Align2::LEFT_CENTER, title, FontId::new(15.0, theme::bold()), p.text);
             ui.painter().text(pos2(r.left() + 14.0, r.bottom() - 11.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.0), p.text3);
@@ -1004,6 +1152,8 @@ impl App {
             let fuzzy = res.fuzzy;
             let exact = res.exact;
             let mut renaming = self.renaming.take();
+            let marked = self.marked.clone();
+            let tags = crate::tags::get();
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
                 if fuzzy {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP_H), Sense::hover());
@@ -1017,13 +1167,16 @@ impl App {
                         draw_group_header(ui, it.group, count, p);
                     }
                     let rename = renaming.as_mut().filter(|(ri, _)| *ri == i).map(|(_, s)| s);
-                    if let Some(a) = draw_row(ui, it, i == sel, scroll && i == sel, &terms, p, rename) {
+                    let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path) };
+                    if let Some(a) = draw_row(ui, it, i == sel, scroll && i == sel, &terms, p, rename, &look) {
                         action = Some((i, a));
                     }
                 }
             });
             self.renaming = renaming;
-        } else if self.query.trim().is_empty() && (!crate::assist::saved().is_empty() || !crate::assist::history().is_empty()) {
+        } else if self.query.trim().is_empty()
+            && (!crate::assist::saved().is_empty() || !crate::assist::history().is_empty() || !crate::tags::get().all().is_empty())
+        {
             // Empty box: saved searches (Alt+1..9) and recent ones.
             let saved = crate::assist::saved();
             let history = crate::assist::history();
@@ -1031,7 +1184,38 @@ impl App {
             let mut clear = false;
             let mut unsave: Option<String> = None;
             let mut child = ui.new_child(UiBuilder::new().max_rect(list_rect.shrink2(vec2(10.0, 4.0))));
+            let tags = crate::tags::get();
+            let favs = tags.with(crate::tags::FAVORITE);
+            let labels: Vec<(String, usize)> = tags.all().into_iter().filter(|(t, _)| t != crate::tags::FAVORITE).collect();
+            let mut open: Option<String> = None;
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+                if !favs.is_empty() {
+                    ui.label(RichText::new(tr("Preferiti")).size(12.0).color(p.text3).strong());
+                    for f in favs.iter().take(12) {
+                        let name = std::path::Path::new(f).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone());
+                        let b = ui.add(egui::Button::new(RichText::new(format!("        {name}")).size(14.0).color(p.text)).frame(false).min_size(vec2(ui.available_width(), 28.0)));
+                        paint_star(ui.painter(), pos2(b.rect.left() + 12.0, b.rect.center().y), 6.5, true, p.accent);
+                        if b.clicked() {
+                            open = Some(f.clone());
+                        }
+                        let _ = b.on_hover_text(f);
+                    }
+                    if favs.len() > 12 && ui.add(egui::Button::new(RichText::new(tr("Mostra tutti")).size(12.0).color(p.accent)).frame(false)).clicked() {
+                        pick = Some("fav:".into());
+                    }
+                    ui.add_space(10.0);
+                }
+                if !labels.is_empty() {
+                    ui.label(RichText::new(tr("Etichette")).size(12.0).color(p.text3).strong());
+                    ui.horizontal_wrapped(|ui| {
+                        for (t, n) in &labels {
+                            if ui.button(format!("#{t}  {n}")).clicked() {
+                                pick = Some(format!("tag:{t}"));
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+                }
                 if !saved.is_empty() {
                     ui.label(RichText::new(tr("Ricerche salvate")).size(12.0).color(p.text3).strong());
                     for (k, q) in saved.iter().enumerate() {
@@ -1074,6 +1258,11 @@ impl App {
             }
             if let Some(q) = pick {
                 self.set_query(&ctx, &q);
+            }
+            if let Some(f) = open {
+                crate::recent::record(&f);
+                self.shared.hide();
+                platform::open(&f);
             }
         } else {
             let (title, sub) = empty_text(&self.query, &self.cats, status, self.results.as_ref());
@@ -1134,11 +1323,29 @@ impl App {
                 self.finish_rename(&ctx);
             }
             if matches!(a, RowAction::Select) {
+                let m = ctx.input(|inp| inp.modifiers);
+                if m.command {
+                    // Ctrl+click: add or remove from the selection.
+                    if self.marked.is_empty() && self.sel != i && self.results.as_ref().is_some_and(|r| self.sel < r.items.len()) {
+                        self.marked.insert(self.sel);
+                    }
+                    if !self.marked.remove(&i) {
+                        self.marked.insert(i);
+                    }
+                } else if m.shift {
+                    let (a, b) = (self.sel.min(i), self.sel.max(i));
+                    self.marked = (a..=b).collect();
+                } else {
+                    self.marked.clear();
+                }
                 // One click: show it on the right.
                 if self.sel != i {
                     self.zoom = 1.0;
                 }
-                self.preview_open = true;
+                self.preview_open = self.marked.len() <= 1;
+            } else if !self.marked.is_empty() && !self.marked.contains(&i) {
+                // Right-click on an unmarked row acts on that row only.
+                self.marked.clear();
             }
             self.sel = i;
             self.act(&ctx, a);
@@ -1983,6 +2190,7 @@ fn draw_row(
     terms: &[String],
     p: &Palette,
     rename: Option<&mut String>,
+    look: &RowLook,
 ) -> Option<RowAction> {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, ROW_H), Sense::click());
     if scroll {
@@ -1992,7 +2200,10 @@ fn draw_row(
         return None;
     }
     let painter = ui.painter_at(r.expand(1.0));
-    if selected {
+    if look.marked {
+        painter.rect_filled(r, CornerRadius::same(10), p.accent_soft);
+        painter.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, p.accent), StrokeKind::Inside);
+    } else if selected {
         painter.rect_filled(r, CornerRadius::same(10), p.sel);
         painter.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, p.line), StrokeKind::Inside);
     } else if resp.hovered() {
@@ -2002,6 +2213,15 @@ fn draw_row(
     let icon = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 16.0), vec2(32.0, 32.0));
     let ext = if it.is_dir { "" } else { extension(&it.name) };
     draw_icon(&painter, icon, it.cat, ext, &it.path, it.is_dir);
+    if look.tags.iter().any(|t| t == crate::tags::FAVORITE) {
+        paint_star(&painter, icon.right_top() + vec2(-2.0, 3.0), 6.0, true, p.accent);
+    }
+    if look.marked {
+        let c = icon.left_bottom() + vec2(3.0, -3.0);
+        painter.circle_filled(c, 7.0, p.accent);
+        painter.line_segment([c + vec2(-3.2, 0.0), c + vec2(-0.8, 2.5)], Stroke::new(1.6, Color32::WHITE));
+        painter.line_segment([c + vec2(-0.8, 2.5), c + vec2(3.4, -2.6)], Stroke::new(1.6, Color32::WHITE));
+    }
 
     let side_x = r.right() - 12.0;
     let size = it.size.map(human_size).unwrap_or_default();
@@ -2041,8 +2261,16 @@ fn draw_row(
         let g = painter.layout_job(job);
         painter.galley(pos2(text_left, r.top() + 27.0), g, p.text2);
     } else {
-        let path = elide_start(&painter, &it.dir, FontId::proportional(11.5), text_w);
-        painter.text(pos2(text_left, r.top() + 27.0), Align2::LEFT_TOP, path, FontId::proportional(11.5), p.text3);
+        // Labels first (#lavoro), then the folder.
+        let labels: String = look.tags.iter().filter(|t| *t != crate::tags::FAVORITE).map(|t| format!("#{t} ")).collect();
+        let mut x = text_left;
+        if !labels.is_empty() {
+            let g = painter.layout_no_wrap(labels, FontId::new(11.5, theme::bold()), p.accent);
+            x += g.size().x + 2.0;
+            painter.galley(pos2(text_left, r.top() + 27.0), g, p.accent);
+        }
+        let path = elide_start(&painter, &it.dir, FontId::proportional(11.5), (text_w - (x - text_left)).max(30.0));
+        painter.text(pos2(x, r.top() + 27.0), Align2::LEFT_TOP, path, FontId::proportional(11.5), p.text3);
     }
     let resp = if it.snippet.is_some() { resp.on_hover_text(&it.path) } else { resp };
 
@@ -2080,6 +2308,17 @@ fn draw_row(
         }
         if item(ui, tr("Copia percorso"), "Ctrl+C") {
             action = Some(RowAction::Copy);
+        }
+        if item(ui, tr("Comprimi in ZIP"), "Ctrl+Shift+Z") {
+            action = Some(RowAction::Zip);
+        }
+        ui.separator();
+        let fav = look.tags.iter().any(|t| t == crate::tags::FAVORITE);
+        if item(ui, tr(if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" }), "Ctrl+D") {
+            action = Some(RowAction::Favorite);
+        }
+        if item(ui, tr("Etichette…"), "Ctrl+T") {
+            action = Some(RowAction::Tags);
         }
         if item(ui, tr("Rinomina"), "F2") {
             action = Some(RowAction::Rename);
@@ -2264,7 +2503,7 @@ fn thousands(n: u64) -> String {
     out
 }
 
-fn human_size(b: u64) -> String {
+pub(crate) fn human_size(b: u64) -> String {
     const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = b as f64;
     let mut u = 0;
@@ -2297,7 +2536,10 @@ fn meta_text(res: Option<&Results>, query: &str, cats: &[u8]) -> String {
     match res {
         Some(r) if !query.trim().is_empty() || !cats.is_empty() => {
             let n = if r.total == 1 { format!("1 {}", tr("risultato")) } else { format!("{} {}", thousands(r.total as u64), tr("risultati")) };
-            format!("{n} · {:.0} ms", r.took_ms.max(1.0))
+            match &r.note {
+                Some(note) => format!("{note} · {:.0} ms", r.took_ms.max(1.0)),
+                None => format!("{n} · {:.0} ms", r.took_ms.max(1.0)),
+            }
         }
         _ => String::new(),
     }

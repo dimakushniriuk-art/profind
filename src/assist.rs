@@ -273,6 +273,9 @@ pub struct Command {
 }
 
 pub const COMMANDS: &[Command] = &[
+    Command { names: &["duplicati", "doppioni", "file uguali", "duplicates"], label_it: "Trova file duplicati", label_en: "Find duplicate files", target: "scovo:dupe: " },
+    Command { names: &["file pesanti", "file grandi", "spazio", "pesanti", "biggest files", "large files"], label_it: "File più pesanti", label_en: "Biggest files", target: "scovo:big: " },
+    Command { names: &["preferiti", "favorites"], label_it: "I miei preferiti", label_en: "My favourites", target: "scovo:fav: " },
     Command { names: &["wi-fi", "wifi", "rete", "network"], label_it: "Impostazioni Wi-Fi", label_en: "Wi-Fi settings", target: "ms-settings:network-wifi" },
     Command { names: &["bluetooth", "dispositivi"], label_it: "Impostazioni Bluetooth", label_en: "Bluetooth settings", target: "ms-settings:bluetooth" },
     Command { names: &["schermo", "display", "risoluzione", "monitor"], label_it: "Impostazioni schermo", label_en: "Display settings", target: "ms-settings:display" },
@@ -303,7 +306,7 @@ pub fn commands(q: &str) -> Vec<&'static Command> {
     let t = q.trim().to_lowercase();
     let forced = t.starts_with('>');
     let t = t.trim_start_matches('>').trim().to_string();
-    if t.chars().count() < if forced { 1 } else { 3 } || t.contains(':') {
+    if t.chars().count() < if forced { 1 } else { 3 } || t.contains(':') || q.ends_with(' ') && !forced {
         return Vec::new();
     }
     let hit = |n: &str| n.starts_with(&t) || n.split(' ').any(|w| w.starts_with(&t)) || (t.contains(' ') && t.split(' ').all(|w| n.contains(w)));

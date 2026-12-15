@@ -13,6 +13,9 @@
 //! size:>10mb  size:1mb..50mb  size:<100kb
 //! date:oggi  date:settimana  date:2026  date:>2026-03-01  date:2026-01..2026-06
 //! folder:  file:        only folders / only files
+//! tag:lavoro  fav:      labelled / favourite items
+//! big:                  biggest files first
+//! dupe:                 identical files (same content)
 //! ```
 
 use crate::category as cat;
@@ -58,6 +61,18 @@ pub struct Query {
     pub raw: String,
     /// Parts of the query that could not be understood.
     pub errors: Vec<String>,
+    /// Labels every result must carry (`tag:`, `fav:`).
+    pub tags: Vec<String>,
+    /// `big:` biggest files first; `dupe:` identical files.
+    pub mode: Mode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    #[default]
+    Normal,
+    Big,
+    Dupes,
 }
 
 impl Query {
@@ -68,6 +83,8 @@ impl Query {
             && self.size.is_none()
             && self.date.is_none()
             && self.dirs.is_none()
+            && self.tags.is_empty()
+            && self.mode == Mode::Normal
     }
 
     pub fn needs_meta(&self) -> bool {
@@ -154,6 +171,24 @@ impl Query {
                             return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
                         }
                         "path" | "percorso" => return self.plain(val, negate, true, true),
+                        "tag" | "etichetta" => {
+                            self.tags.extend(val.split([',', '|']).map(crate::tags::normalize).filter(|t| !t.is_empty()));
+                            return None;
+                        }
+                        "fav" | "preferiti" | "preferito" => {
+                            self.tags.push(crate::tags::FAVORITE.to_string());
+                            return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
+                        }
+                        "big" | "pesanti" | "grandi" => {
+                            self.mode = Mode::Big;
+                            self.dirs = Some(false);
+                            return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
+                        }
+                        "dupe" | "dupes" | "duplicati" | "doppioni" => {
+                            self.mode = Mode::Dupes;
+                            self.dirs = Some(false);
+                            return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
+                        }
                         "regex" | "re" => {
                             return match regex::bytes::RegexBuilder::new(val).case_insensitive(true).build() {
                                 Ok(r) => Some(Term { alts: vec![Matcher::Re(r)], negate, path: false }),

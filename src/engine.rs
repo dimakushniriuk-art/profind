@@ -56,6 +56,8 @@ pub struct Results {
     /// Matches without typos, when `fuzzy`.
     pub exact: usize,
     pub errors: Vec<String>,
+    /// Summary shown next to the count (duplicates found, space to free).
+    pub note: Option<String>,
 }
 
 pub struct Engine {
@@ -151,7 +153,14 @@ impl Engine {
     pub fn search(&self, text: &str, cats: &[u8], limit: usize) -> Results {
         let t0 = Instant::now();
         let q = Query::parse(text, cats);
-        let cfg = self.config.read().clone();
+        let mut cfg = self.config.read().clone();
+        if q.mode == crate::query::Mode::Dupes {
+            return self.duplicates(&q, &cfg, t0);
+        }
+        if q.mode == crate::query::Mode::Big {
+            cfg.sort.key = crate::config::SortKey::Size;
+            cfg.sort.descending = true;
+        }
         let ix = self.index.read();
         let hits = search::run(&ix, &q, Order { cfg: &cfg }, limit.clamp(1, 5000));
         let mut items: Vec<Item> = hits
@@ -202,6 +211,70 @@ impl Engine {
             fuzzy: hits.fuzzy,
             exact: hits.exact,
             errors: q.errors,
+            note: None,
+        }
+    }
+
+    /// `dupe:` — files with identical content among the matches.
+    fn duplicates(&self, q: &Query, cfg: &Config, t0: Instant) -> Results {
+        let ix = self.index.read();
+        let hits = search::run(&ix, q, Order { cfg }, ix.entries.len().max(1));
+        let files: Vec<(String, u64)> = hits
+            .top
+            .iter()
+            .filter_map(|&i| {
+                let m = ix.meta[i as usize];
+                (m.mtime != 0).then(|| (ix.full_path(i), m.size))
+            })
+            .collect();
+        drop(ix);
+        // Below 1 KB identical files are mostly empty or config files.
+        let min = q.size.map_or(1024, |(lo, _)| lo.max(1));
+        let found = crate::dupes::find(files, min);
+        let mut items = Vec::new();
+        let mut copies = 0;
+        let mut waste = 0u64;
+        for (n, g) in found.groups.iter().enumerate() {
+            copies += g.paths.len();
+            waste += g.size * (g.paths.len() as u64 - 1);
+            if items.len() >= 5000 {
+                continue;
+            }
+            // Group number marked, then the folder, so copies can be told apart.
+            let tag = format!("#{}", n + 1);
+            for p in &g.paths {
+                let path = std::path::Path::new(p);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let dir = path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                let modified = std::fs::metadata(p).ok().map(|m| crate::index::mtime_ms(&m)).filter(|&t| t != 0);
+                let snippet = Some((format!("{tag} · {dir}"), vec![0..tag.len()]));
+                items.push(Item {
+                    cat: crate::category::of_name(&name),
+                    name,
+                    dir,
+                    path: p.clone(),
+                    is_dir: false,
+                    group: Group::Files,
+                    size: Some(g.size),
+                    modified,
+                    snippet,
+                });
+            }
+        }
+        let errors = q.errors.clone();
+        let mut note = format!("{} {} {} file · {} {}", found.groups.len(), crate::i18n::tr("gruppi,"), copies, crate::app::human_size(waste), crate::i18n::tr("recuperabili"));
+        if found.partial {
+            note.push_str(crate::i18n::tr(" (parziale: restringi la ricerca)"));
+        }
+        Results {
+            total: items.len(),
+            group_counts: [0, items.len(), 0, 0],
+            items,
+            took_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            fuzzy: false,
+            exact: 0,
+            errors,
+            note: Some(note),
         }
     }
 

@@ -37,6 +37,9 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Comandi di Windows**: scrivi per esempio `wifi`, `bluetooth`, `stampanti`, `gestione attività` o `cestino` e clicca la voce che compare (con `>` davanti, Invio la apre).
 - Nell'anteprima di testi e documenti le parole cercate sono evidenziate e la pagina scorre alla prima.
 - Se i risultati esatti sono pochi, Scovo aggiunge in fondo i nomi con un errore di battitura (es. `fatura` trova `fattura`).
+- **Selezione multipla**: Ctrl+clic, Shift+clic o Ctrl+A (dopo le frecce); copia, taglia, sposta, cestino e ZIP agiscono su tutti i file scelti. **Ctrl+Shift+Z** comprime in ZIP accanto al file.
+- **Preferiti ed etichette**: **Ctrl+D** aggiunge ai preferiti, **Ctrl+T** apre le etichette (`#lavoro`, `#famiglia`…). Si cercano con `fav:` e `tag:lavoro`; con la barra vuota compaiono preferiti ed etichette.
+- **Duplicati e file pesanti**: `dupe:` trova i file con contenuto identico (stessa dimensione, poi stesso contenuto verificato con SHA-256), il più spreco prima; `big:` mette i file più grandi in cima. Si combinano con gli altri filtri, es. `dupe: path:Download` o `big: type:video`. Scrivere "duplicati" o "file pesanti" propone lo strumento.
 
 ### Ricerca avanzata
 
@@ -54,6 +57,9 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 | `date:oggi`, `date:>2024-01-01` | per data di modifica |
 | `path:progetti\clienti` | nel percorso |
 | `folder:` / `file:` | solo cartelle / solo file |
+| `tag:lavoro`, `fav:` | con etichetta / preferiti |
+| `big:` | i file più grandi in cima |
+| `dupe:` | file identici (duplicati) |
 
 
 ## Indice

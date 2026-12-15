@@ -24,6 +24,8 @@ mod preview;
 mod query;
 mod recent;
 mod search;
+mod tags;
+mod dupes;
 mod semantic;
 mod theme;
 mod update;
