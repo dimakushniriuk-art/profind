@@ -556,7 +556,8 @@ mod imp {
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
         use windows_sys::Win32::System::Threading::CreateMutexW;
         let name = wide("Local\\Scovo.SingleInstance");
-        let elevated = std::env::args().any(|a| a == "--elevated");
+        // After an update or a rollback the old process is still closing: wait for it.
+        let elevated = std::env::args().any(|a| a == "--elevated" || a == "--updated" || a == "--rolled-back");
         for _ in 0..50 {
             unsafe {
                 let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());

@@ -37,6 +37,7 @@ impl Entry {
 
 /// A raw record coming from a scanner (MFT reader or directory walker).
 /// `id` and `parent_id` are scanner-specific unique keys.
+#[derive(Clone)]
 pub struct Record {
     pub id: u64,
     pub parent_id: u64,

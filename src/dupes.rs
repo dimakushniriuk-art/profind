@@ -85,6 +85,9 @@ pub fn find(files: Vec<(String, u64)>, min_size: u64) -> Found {
 }
 
 fn head(path: &str) -> Option<Vec<u8>> {
+    if crate::cloud::online_only(std::path::Path::new(path)) {
+        return None; // reading it would download it
+    }
     let mut f = std::fs::File::open(path).ok()?;
     let mut buf = vec![0u8; HEAD];
     let mut n = 0;

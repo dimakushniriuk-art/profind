@@ -107,6 +107,27 @@ pub fn drives() -> Vec<Drive> {
     out
 }
 
+/// (letter, volume label) of every mounted drive, any kind.
+pub fn volume_labels() -> Vec<(char, String)> {
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = Vec::new();
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let letter = (b'A' + i as u8) as char;
+        let root = wide(&format!("{letter}:\\"));
+        let mut label = [0u16; 64];
+        let ok = unsafe {
+            GetVolumeInformationW(root.as_ptr(), label.as_mut_ptr(), label.len() as u32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0)
+        };
+        if ok != 0 {
+            out.push((letter, String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)])));
+        }
+    }
+    out
+}
+
 pub fn tag(letter: char) -> u64 {
     (letter.to_ascii_uppercase() as u64 - 'A' as u64) << 48
 }

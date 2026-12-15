@@ -5,9 +5,9 @@ PackageLocale: it-IT
 Publisher: Kushniriuk D.
 Author: Kushniriuk D.
 PackageName: Scovo
-PackageUrl: https://github.com/dimakushniriuk-art/scovo
+PackageUrl: https://github.com/dimakushniriuk-art/profind
 License: MIT
-LicenseUrl: https://github.com/dimakushniriuk-art/scovo/blob/main/LICENSE
+LicenseUrl: https://github.com/dimakushniriuk-art/profind/blob/main/LICENSE
 Copyright: © 2026 Kushniriuk D.
 ShortDescription: Ricerca istantanea di file e contenuti per Windows, con interfaccia in vetro.
 Description: Scovo trova file e cartelle in pochi millisecondi leggendo l'indice NTFS, cerca anche dentro documenti, PDF e file Office, e si apre sopra ogni finestra con doppio Ctrl.
@@ -16,6 +16,6 @@ Tags:
   - file-search
   - everything
   - rust
-ReleaseNotesUrl: https://github.com/dimakushniriuk-art/scovo/releases/tag/v0.2.0
+ReleaseNotesUrl: https://github.com/dimakushniriuk-art/profind/releases/tag/v0.2.0
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0

@@ -44,7 +44,6 @@ pub struct Info {
 }
 
 pub struct Plugin {
-    pub file: PathBuf,
     pub info: Info,
     engine: Engine,
     module: Module,
@@ -87,7 +86,7 @@ impl Plugin {
         cfg.consume_fuel(true);
         let engine = Engine::new(&cfg);
         let module = Module::new(&engine, bytes).map_err(|_| LoadError::NotWasm)?;
-        let mut p = Plugin { file: file.to_path_buf(), info: Info { name: String::new(), version: String::new(), extensions: vec![], commands: vec![] }, engine, module, fuel };
+        let mut p = Plugin { info: Info { name: String::new(), version: String::new(), extensions: vec![], commands: vec![] }, engine, module, fuel };
         let mut c = p.start()?;
         let f = c.instance.get_typed_func::<(), i64>(&c.store, "scovo_info").map_err(|_| LoadError::MissingExport("scovo_info"))?;
         let packed = f.call(&mut c.store, ()).map_err(|e| LoadError::Trap(e.to_string()))?;

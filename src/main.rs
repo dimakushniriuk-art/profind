@@ -6,11 +6,13 @@
 mod app;
 mod assist;
 mod category;
+mod cloud;
 mod config;
 mod content;
 mod log;
 mod metadata;
 mod natural;
+mod offline;
 mod engine;
 mod extract;
 mod i18n;
@@ -63,8 +65,69 @@ pub fn icon_rgba() -> (Vec<u8>, u32, u32) {
     }
 }
 
+/// `scovo.exe --self-test`: indexes, saves, loads and searches a small
+/// folder, reads text and pictures, without opening a window. CI runs it on
+/// real x64 and ARM64 Windows machines. Exit code 0 = everything works.
+fn self_test() -> i32 {
+    use std::time::Instant;
+    let dir = std::env::temp_dir().join(format!("scovo-self-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut failed = 0;
+    let mut check = |what: &str, ok: bool, t: Instant| {
+        println!("{} {what} ({:.1} ms)", if ok { "OK  " } else { "FAIL" }, t.elapsed().as_secs_f64() * 1000.0);
+        failed += !ok as i32;
+    };
+    let t = Instant::now();
+    let made = std::fs::create_dir_all(dir.join("Foto")).is_ok()
+        && std::fs::write(dir.join("fattura 2026 marzo.txt"), "Fattura numero 12 per lavori di facciata").is_ok()
+        && std::fs::write(dir.join("note.md"), "# Note\nnulla").is_ok()
+        && {
+            let img = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, 128]));
+            img.save(dir.join("Foto").join("mare.png")).is_ok()
+        };
+    check("file di prova", made, t);
+    let root = dir.to_string_lossy().into_owned();
+    let t = Instant::now();
+    let recs = walk::scan_with(&root, &|_| false);
+    check("scansione cartella", recs.len() >= 4, t);
+    let t = Instant::now();
+    let mut ix = index::Index::new();
+    let slot = ix.add_root(root.clone());
+    ix.add_records(slot, 0, recs);
+    let snap = dir.join("indice.bin");
+    let back = ix.save(&snap, 1).ok().and_then(|_| index::Index::load(&snap, 1));
+    check("indice salvato e ricaricato", back.as_ref().is_some_and(|b| b.len() == ix.len()), t);
+    let cfg = config::Config::default();
+    for (q, want) in [("fattura", "fattura 2026 marzo.txt"), ("fatrura", "fattura 2026 marzo.txt"), ("*.png", "mare.png"), ("ext:md", "note.md")] {
+        let t = Instant::now();
+        let hits = search::run(&ix, &query::Query::parse(q, &[]), search::Order { cfg: &cfg }, 10);
+        let ok = hits.top.iter().any(|&i| ix.full_path(i).ends_with(want));
+        check(&format!("ricerca \"{q}\""), ok, t);
+    }
+    let t = Instant::now();
+    let text = extract::extract(&dir.join("fattura 2026 marzo.txt"), false).unwrap_or_default();
+    check("lettura contenuto", text.contains("facciata"), t);
+    let t = Instant::now();
+    let pic = image::open(dir.join("Foto").join("mare.png")).ok();
+    let input = pic.as_ref().and_then(|p| {
+        let rgba = p.to_rgba8();
+        vision::to_input(rgba.as_raw(), rgba.width() as usize, rgba.height() as usize)
+    });
+    check("lettura immagini", input.is_some_and(|v| v.len() == 3 * 224 * 224), t);
+    let t = Instant::now();
+    check("somiglianza immagini", vision::dhash(&dir.join("Foto").join("mare.png").to_string_lossy()).is_some(), t);
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("Scovo {} {}: {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, if failed == 0 { "tutto a posto" } else { "ci sono errori" });
+    failed
+}
+
 fn main() -> eframe::Result {
     log::install_panic_hook();
+    if std::env::args().any(|a| a == "--self-test") {
+        // A window program has no console: CI reads the output from a file
+        // (Start-Process -RedirectStandardOutput) and checks the exit code.
+        std::process::exit(self_test());
+    }
     // The small elevated copy that reads NTFS volumes for the window.
     #[cfg(windows)]
     {
