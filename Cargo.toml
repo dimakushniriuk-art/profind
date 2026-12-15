@@ -32,6 +32,11 @@ candle-transformers = "0.11"
 tokenizers = { version = "0.23", default-features = false, features = ["unstable_wasm"] }
 # Fast pure-Rust compression for the saved index.
 lz4_flex = "0.14"
+# Content of e-mails (.eml), Outlook messages (.msg) and mailboxes (.pst), 7-Zip archives: all pure Rust.
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+cfb = "0.17"
+outlook-pst = "1.2"
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["ppmd", "deflate"] }
 sha2 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
@@ -48,6 +53,7 @@ windows-sys = { version = "0.101", features = [
   "Win32_System_IO",
   "Win32_System_Ioctl",
   "Win32_System_Threading",
+  "Win32_System_Power",
   "Win32_Security",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",

@@ -1561,10 +1561,23 @@ impl App {
             if ui.button(tr("Ricostruisci indice ora")).clicked() {
                 rebuild_now = true;
             }
+            // Several PCs on one stick: settings are shared, each PC has its index.
+            let me = Config::machine_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(RichText::new(format!("{} {me}", tr("Indice di questo PC:"))).small().color(p.text3));
+            for (name, size) in Config::other_machines() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} {name} · {}", tr("Indice di"), human_size(size))).small().color(p.text3));
+                    if ui.small_button(tr("Elimina")).clicked() {
+                        if let Err(e) = Config::remove_machine(&name) {
+                            crate::log::error(&format!("remove index of {name}: {e}"));
+                        }
+                    }
+                });
+            }
 
             // ----- file contents -----
             section(ui, tr("Contenuto dei file"), p);
-            ui.checkbox(&mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument)"));
+            ui.checkbox(&mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument, ZIP, 7z, e-mail eml/msg/pst)"));
             if cfg.content {
                 let roots = cfg.content_roots();
                 let mut remove = None;
@@ -1602,6 +1615,14 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
                     ui.checkbox(&mut cfg.content_ocr, tr("Leggi anche il testo nelle immagini e nei PDF scansionati (OCR, più lento)"));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.checkbox(&mut cfg.pause_on_battery, tr("In pausa quando il PC va a batteria"));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.checkbox(&mut cfg.pause_when_busy, tr("In pausa quando il PC è occupato (CPU oltre il 70%)"));
                 });
                 if cfg.content_ocr && !crate::ocr::available() && cfg!(windows) {
                     ui.horizontal(|ui| {
@@ -2359,7 +2380,10 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
     } else {
         let mode = if st.live { tr("in tempo reale") } else { tr("scansione cartelle") };
         let tip = match content {
-            Some((done, todo)) if todo > 0 => format!("{mode} · {} {}/{}", tr("contenuti"), thousands(done as u64), thousands(todo as u64)),
+            Some((done, todo)) if todo > 0 => match crate::throttle::paused() {
+                Some(why) => format!("{mode} · {} {why}", tr("contenuti")),
+                None => format!("{mode} · {} {}/{}", tr("contenuti"), thousands(done as u64), thousands(todo as u64)),
+            },
             _ => mode.to_string(),
         };
         (p.ok, format!("{} {}", thousands(st.count as u64), tr("elementi")), tip)

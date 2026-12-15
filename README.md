@@ -21,6 +21,7 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - La chiavetta deve avere spazio per l'indice del contenuto (al massimo quanto impostato, 4 GB di default) e, se la usi, per il modello della ricerca per significato (circa 470 MB).
 - L'avvio automatico funziona solo se la chiavetta è inserita quando accedi a Windows.
 - Se la chiavetta è in sola lettura, Scovo usa `%APPDATA%\Scovo` sul PC.
+- Usata su più PC, la chiavetta tiene **impostazioni, preferiti, etichette e ricerche salvate in comune**, e un **indice separato per ogni PC** (`Scovo-data\pc\NOME-PC`). Gli indici di altri PC si vedono ed eliminano nelle impostazioni.
 
 ## Uso
 
@@ -67,7 +68,8 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Nomi**: legge direttamente la tabella NTFS (MFT) di ogni disco e segue le modifiche in tempo reale tramite il journal USN. Dischi non NTFS, esterni e di rete vengono scansionati periodicamente.
 - L'indice dei nomi viene salvato su disco (compresso, circa 40 byte per file): al riavvio la ricerca è pronta subito (circa 0,4 secondi per 3 milioni di file nei test), mentre l'aggiornamento completo prosegue in background.
 - **OCR** (facoltativo): legge il testo di immagini e PDF scansionati a 300 dpi, ingrandisce le immagini piccole e riprova le pagine girate di lato.
-- **Contenuto**: testo e codice, PDF, Word/Excel/PowerPoint, OpenDocument. Cartelle, dimensione massima per file e spazio massimo dell'indice si scelgono nelle impostazioni.
+- **Contenuto**: testo e codice, PDF, Word/Excel/PowerPoint, OpenDocument, archivi **ZIP e 7z** (nomi dei file contenuti e loro testo), **e-mail** `.eml`, Outlook `.msg` (mittente, destinatari, oggetto, testo, allegati) e caselle Outlook `.pst`. Cartelle, dimensione massima per file e spazio massimo dell'indice si scelgono nelle impostazioni. I RAR per ora non sono letti, per restare con librerie tutte in Rust.
+- L'indicizzazione del contenuto lavora a bassa priorità e **si mette in pausa** quando il PC va a batteria o quando altri programmi usano più del 70% della CPU (disattivabile nelle impostazioni).
 - **OCR** (facoltativo, spento di default): legge il testo nelle immagini e nei PDF scansionati con il motore OCR integrato in Windows, nelle lingue installate.
 - **Ricerca per significato** (facoltativa, spenta di default): trova documenti che parlano di ciò che cerchi anche con parole diverse (es. "contratto affitto" trova "locazione"). Usa il modello [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (licenza MIT, circa 470 MB), scaricato una sola volta su richiesta e poi eseguito sul PC, senza internet.
 - Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\Scovo`.

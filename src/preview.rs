@@ -200,7 +200,7 @@ fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
             return out;
         }
     }
-    if matches!(ext.as_str(), "docx" | "docm" | "odt" | "pptx" | "pptm" | "odp" | "xlsx" | "xlsm" | "ods" | "rtf") {
+    if matches!(ext.as_str(), "docx" | "docm" | "odt" | "pptx" | "pptm" | "odp" | "xlsx" | "xlsm" | "ods" | "rtf" | "eml" | "msg" | "zip" | "7z") {
         if let Some(t) = crate::extract::extract(std::path::Path::new(path), false).filter(|t| !t.trim().is_empty()) {
             out.text = Some(t);
             return out;

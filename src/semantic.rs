@@ -148,7 +148,10 @@ fn quantize(v: &[f32]) -> Vec<i8> {
 }
 
 pub struct Semantic {
+    /// The model (shared by every PC that runs Scovo from the same stick).
     dir: PathBuf,
+    /// This PC's document vectors.
+    vectors: PathBuf,
     model: Mutex<Option<Arc<Model>>>,
     store: RwLock<Store>,
     state: Mutex<State>,
@@ -168,14 +171,18 @@ pub struct Semantic {
 }
 
 impl Semantic {
-    pub fn new(dir: PathBuf) -> Arc<Self> {
+    pub fn new(dir: PathBuf, vectors: PathBuf) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&dir);
-        let store = Store::load(&dir.join("vectors.bin"));
+        if let Some(d) = vectors.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let store = Store::load(&vectors);
         let present = MODEL_FILES.iter().all(|f| dir.join(f).is_file());
         Arc::new(Semantic {
             store: RwLock::new(store),
             state: Mutex::new(if present { State::Ready } else { State::Missing }),
             dir,
+            vectors,
             model: Mutex::new(None),
             generation: AtomicUsize::new(0),
             done: AtomicUsize::new(0),
@@ -248,9 +255,10 @@ impl Semantic {
     pub fn remove(&self) {
         self.stop();
         *self.model.lock() = None;
-        for f in MODEL_FILES.iter().copied().chain(["vectors.bin"]) {
+        for f in MODEL_FILES {
             let _ = std::fs::remove_file(self.dir.join(f));
         }
+        let _ = std::fs::remove_file(&self.vectors);
         *self.store.write() = Store::default();
         self.results.lock().clear();
         *self.state.lock() = State::Missing;
@@ -299,9 +307,11 @@ impl Semantic {
         };
         self.todo.store(todo.len(), Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
-        let path = self.dir.join("vectors.bin");
+        let path = self.vectors.clone();
         let mut since_save = 0;
+        crate::throttle::background_thread();
         for batch in todo.chunks(8) {
+            crate::throttle::wait(&self.stop);
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -419,7 +429,7 @@ mod tests {
     #[test]
     fn store_roundtrip_and_nearest() {
         let dir = std::env::temp_dir().join(format!("scovo-sem-{}", std::process::id()));
-        let s = Semantic::new(dir.clone());
+        let s = Semantic::new(dir.clone(), dir.join("vectors.bin"));
         {
             let mut st = s.store.write();
             st.dim = 3;
