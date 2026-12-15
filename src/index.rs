@@ -298,6 +298,120 @@ impl Index {
     }
 }
 
+/// Saved index format; bump when `Entry` or the categories change.
+const SNAPSHOT_VERSION: u32 = 2;
+
+impl Index {
+    /// Writes the index to disk (LZ4-compressed), so the next start can
+    /// search at once while the fresh scan runs. `key` identifies the
+    /// settings it was built with; a snapshot with another key is ignored.
+    pub fn save(&self, path: &std::path::Path, key: u64) -> std::io::Result<()> {
+        let mut raw = Vec::with_capacity(self.names.len() * 2 + self.entries.len() * 36 + 64);
+        let put = |raw: &mut Vec<u8>, b: &[u8]| {
+            raw.extend_from_slice(&(b.len() as u64).to_le_bytes());
+            raw.extend_from_slice(b);
+        };
+        put(&mut raw, &self.names);
+        put(&mut raw, &self.lower);
+        raw.extend_from_slice(&(self.entries.len() as u64).to_le_bytes());
+        for e in &self.entries {
+            raw.extend_from_slice(&e.name_off.to_le_bytes());
+            raw.extend_from_slice(&e.lower_off.to_le_bytes());
+            raw.extend_from_slice(&e.name_len.to_le_bytes());
+            raw.extend_from_slice(&e.lower_len.to_le_bytes());
+            raw.extend_from_slice(&e.parent.to_le_bytes());
+            raw.extend_from_slice(&[e.root, e.cat, e.flags]);
+        }
+        for m in &self.meta {
+            raw.extend_from_slice(&m.size.to_le_bytes());
+            raw.extend_from_slice(&m.mtime.to_le_bytes());
+        }
+        raw.extend_from_slice(&(self.roots.len() as u64).to_le_bytes());
+        for r in &self.roots {
+            put(&mut raw, r.as_bytes());
+        }
+        raw.extend_from_slice(&(self.live as u64).to_le_bytes());
+
+        let packed = lz4_flex::compress_prepend_size(&raw);
+        drop(raw);
+        let tmp = path.with_extension("tmp");
+        {
+            use std::io::Write;
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+            f.write_all(b"SCIX")?;
+            f.write_all(&SNAPSHOT_VERSION.to_le_bytes())?;
+            f.write_all(&key.to_le_bytes())?;
+            f.write_all(&packed)?;
+            f.flush()?;
+        }
+        std::fs::rename(tmp, path)
+    }
+
+    /// Reads a snapshot written by [`Index::save`] with the same `key`.
+    /// Live-update ids are not saved: a full scan follows anyway.
+    pub fn load(path: &std::path::Path, key: u64) -> Option<Index> {
+        let file = std::fs::read(path).ok()?;
+        if file.len() < 16 || &file[..4] != b"SCIX" {
+            return None;
+        }
+        if u32::from_le_bytes(file[4..8].try_into().ok()?) != SNAPSHOT_VERSION || u64::from_le_bytes(file[8..16].try_into().ok()?) != key {
+            return None;
+        }
+        let raw = lz4_flex::decompress_size_prepended(&file[16..]).ok()?;
+        drop(file);
+        let mut at = 0usize;
+        let mut take = |n: usize| -> Option<&[u8]> {
+            let s = raw.get(at..at.checked_add(n)?)?;
+            at += n;
+            Some(s)
+        };
+        fn u64_of(b: &[u8]) -> u64 {
+            u64::from_le_bytes(b.try_into().unwrap())
+        }
+        let n = u64_of(take(8)?) as usize;
+        let names = take(n)?.to_vec();
+        let n = u64_of(take(8)?) as usize;
+        let lower = take(n)?.to_vec();
+        let count = u64_of(take(8)?) as usize;
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let b = take(19)?;
+            let e = Entry {
+                name_off: u32::from_le_bytes(b[0..4].try_into().unwrap()),
+                lower_off: u32::from_le_bytes(b[4..8].try_into().unwrap()),
+                name_len: u16::from_le_bytes(b[8..10].try_into().unwrap()),
+                lower_len: u16::from_le_bytes(b[10..12].try_into().unwrap()),
+                parent: u32::from_le_bytes(b[12..16].try_into().unwrap()),
+                root: b[16],
+                cat: b[17],
+                flags: b[18],
+            };
+            // Never trust offsets from disk blindly.
+            if e.name_off as usize + e.name_len as usize > names.len() || e.lower_off as usize + e.lower_len as usize > lower.len() || (e.parent != NO_PARENT && e.parent as usize >= count) {
+                return None;
+            }
+            std::str::from_utf8(&names[e.name_off as usize..e.name_off as usize + e.name_len as usize]).ok()?;
+            entries.push(e);
+        }
+        let mut meta = Vec::with_capacity(count);
+        for _ in 0..count {
+            let b = take(16)?;
+            meta.push(Meta { size: u64_of(&b[0..8]), mtime: u64_of(&b[8..16]) as i64 });
+        }
+        let nroots = u64_of(take(8)?) as usize;
+        let mut roots = Vec::with_capacity(nroots);
+        for _ in 0..nroots {
+            let n = u64_of(take(8)?) as usize;
+            roots.push(String::from_utf8(take(n)?.to_vec()).ok()?);
+        }
+        let live = u64_of(take(8)?) as usize;
+        if entries.iter().any(|e| e.root as usize >= roots.len().max(1)) {
+            return None;
+        }
+        Some(Index { names, lower, entries, meta, roots, ids: HashMap::new(), live })
+    }
+}
+
 pub fn mtime_ms(m: &std::fs::Metadata) -> i64 {
     m.modified()
         .ok()
@@ -320,6 +434,27 @@ fn truncate_utf8(s: &str, max: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_roundtrip() {
+        let mut ix = Index::new();
+        let root = ix.add_root("C:\\".into());
+        let mut recs = vec![Record::new(1, 0, "Documenti".into(), true), Record::new(2, 1, "Fattura è.pdf".into(), false)];
+        recs[1].size = 1234;
+        recs[1].mtime = 99;
+        ix.add_records(root, 0, recs);
+        let path = std::env::temp_dir().join(format!("scovo-ix-{}.bin", std::process::id()));
+        ix.save(&path, 7).unwrap();
+        assert!(Index::load(&path, 8).is_none(), "other settings key must be ignored");
+        let back = Index::load(&path, 7).unwrap();
+        assert_eq!(back.len(), 2);
+        let i = back.entries.iter().position(|e| back.name(e) == "Fattura è.pdf").unwrap();
+        assert_eq!(back.full_path(i as u32), ix.full_path(i as u32));
+        assert!(back.full_path(i as u32).ends_with("Documenti\\Fattura è.pdf") || back.full_path(i as u32).ends_with("Documenti/Fattura è.pdf"));
+        assert_eq!(back.meta[i].size, 1234);
+        assert_eq!(back.lower_name(&back.entries[i]), "fattura è.pdf".as_bytes());
+        let _ = std::fs::remove_file(path);
+    }
 
     fn rec(id: u64, parent: u64, name: &str, dir: bool) -> Record {
         Record::new(id, parent, name.into(), dir)

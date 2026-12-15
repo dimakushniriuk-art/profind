@@ -287,6 +287,86 @@ mod imp {
         shell("openas", path, None)
     }
 
+    /// Asks for a folder, starting in `start`.
+    pub fn pick_folder(title: &str, start: Option<&std::path::Path>) -> Option<String> {
+        let mut dlg = rfd::FileDialog::new().set_title(title);
+        if let Some(d) = start {
+            dlg = dlg.set_directory(d);
+        }
+        dlg.pick_folder().map(|d| d.to_string_lossy().into_owned())
+    }
+
+    /// Copies or moves a file into `dir` with the Windows file operation:
+    /// progress bar for big files, "replace or skip" if the name exists,
+    /// undo with Ctrl+Z in Explorer.
+    pub fn transfer(path: &str, dir: &str, mv: bool) -> bool {
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FO_COPY, FO_MOVE, SHFILEOPSTRUCTW};
+        let mut from: Vec<u16> = path.encode_utf16().collect();
+        from.extend([0, 0]);
+        let mut to: Vec<u16> = dir.encode_utf16().collect();
+        to.extend([0, 0]);
+        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        op.wFunc = if mv { FO_MOVE } else { FO_COPY };
+        op.pFrom = from.as_ptr();
+        op.pTo = to.as_ptr();
+        op.fFlags = FOF_ALLOWUNDO as u16;
+        unsafe { SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 }
+    }
+
+    /// Puts a file on the clipboard like Explorer's Copy (or Cut), so it
+    /// can be pasted into any folder, e-mail or chat.
+    pub fn clipboard_file(path: &str, cut: bool) -> bool {
+        use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
+        use windows_sys::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+        };
+        use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+        use windows_sys::Win32::System::Ole::CF_HDROP;
+        use windows_sys::Win32::UI::Shell::DROPFILES;
+
+        unsafe fn global(bytes: &[u8]) -> HANDLE {
+            let h = GlobalAlloc(GHND, bytes.len());
+            if h.is_null() {
+                return h;
+            }
+            let p = GlobalLock(h) as *mut u8;
+            if p.is_null() {
+                GlobalFree(h);
+                return std::ptr::null_mut();
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            GlobalUnlock(h);
+            h
+        }
+
+        // DROPFILES header followed by the wide, double-null terminated list.
+        let head = std::mem::size_of::<DROPFILES>();
+        let mut drop: DROPFILES = unsafe { std::mem::zeroed() };
+        drop.pFiles = head as u32;
+        drop.fWide = 1;
+        let mut bytes = unsafe { std::slice::from_raw_parts(&drop as *const DROPFILES as *const u8, head) }.to_vec();
+        for u in path.encode_utf16().chain([0, 0]) {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        // 1 = copy, 2 = move.
+        let effect: u32 = if cut { 2 } else { 1 };
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return false;
+            }
+            EmptyClipboard();
+            let files = global(&bytes);
+            let ok = !files.is_null() && !SetClipboardData(CF_HDROP as u32, files).is_null();
+            let fmt = RegisterClipboardFormatW(wide("Preferred DropEffect").as_ptr());
+            let eff = global(&effect.to_le_bytes());
+            if !eff.is_null() && SetClipboardData(fmt, eff).is_null() {
+                GlobalFree(eff);
+            }
+            CloseClipboard();
+            ok
+        }
+    }
+
     /// Shows the Windows "Properties" dialog of a file.
     pub fn properties(path: &str) -> bool {
         use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
@@ -400,6 +480,17 @@ mod imp {
     pub fn recycle(path: &str) -> bool {
         let _ = path;
         false
+    }
+    pub fn transfer(path: &str, dir: &str, mv: bool) -> bool {
+        let name = std::path::Path::new(path).file_name().unwrap_or_default();
+        let dest = std::path::Path::new(dir).join(name);
+        if mv { std::fs::rename(path, dest).is_ok() } else { std::fs::copy(path, dest).is_ok() }
+    }
+    pub fn clipboard_file(_: &str, _: bool) -> bool {
+        false
+    }
+    pub fn pick_folder(_: &str, _: Option<&std::path::Path>) -> Option<String> {
+        None
     }
     pub fn open_with(_: &str) -> bool {
         false

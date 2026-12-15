@@ -9,7 +9,7 @@ pub const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "bmp", "tif", "tiff", "g
 pub const MIN_IMAGE_BYTES: u64 = 16 * 1024;
 
 /// Pages of a scanned PDF read with OCR at most.
-pub const MAX_PDF_PAGES: u32 = 30;
+pub const MAX_PDF_PAGES: u32 = 300;
 
 #[cfg(windows)]
 mod imp {
@@ -18,7 +18,7 @@ mod imp {
     use windows::core::HSTRING;
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
     use windows::Graphics::Imaging::{
-        BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
+        BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapRotation, BitmapTransform, ColorManagementMode,
         ExifOrientationMode, SoftwareBitmap,
     };
     use windows::Media::Ocr::OcrEngine;
@@ -63,8 +63,11 @@ mod imp {
             let Ok(page) = doc.GetPage(i) else { continue };
             let stream = InMemoryRandomAccessStream::new().ok()?;
             let opts = PdfPageRenderOptions::new().ok()?;
-            // About 200 dpi on an A4 page: sharp enough for body text.
-            let _ = opts.SetDestinationWidth(1700);
+            // About 300 dpi on an A4 page, the resolution OCR is tuned for;
+            // landscape pages get the same dpi on their short side.
+            let size = page.Size().ok()?;
+            let target = if size.Width > size.Height { 3508 } else { 2480 };
+            let _ = opts.SetDestinationWidth(target);
             if page.RenderWithOptionsToStreamAsync(&stream, &opts).ok()?.join().is_err() {
                 continue;
             }
@@ -79,14 +82,48 @@ mod imp {
     fn recognize(stream: &IRandomAccessStream) -> Option<String> {
         let engine = engine()?;
         let decoder = BitmapDecoder::CreateAsync(stream).ok()?.join().ok()?;
+        let text = recognize_rotated(&engine, &decoder, BitmapRotation::None)?;
+        // Few words: the page may be sideways (scanned rotated). Try the
+        // two quarter turns and keep whatever reads best.
+        if words(&text) >= 8 {
+            return Some(text);
+        }
+        let mut best = text;
+        for rot in [BitmapRotation::Clockwise90Degrees, BitmapRotation::Clockwise270Degrees] {
+            if let Some(t) = recognize_rotated(&engine, &decoder, rot) {
+                if words(&t) > words(&best) {
+                    best = t;
+                }
+            }
+        }
+        Some(best)
+    }
+
+    fn words(t: &str) -> usize {
+        t.split_whitespace().filter(|w| w.chars().filter(|c| c.is_alphanumeric()).count() >= 2).count()
+    }
+
+    fn recognize_rotated(engine: &OcrEngine, decoder: &BitmapDecoder, rot: BitmapRotation) -> Option<String> {
         let (w, h) = (decoder.OrientedPixelWidth().ok()?, decoder.OrientedPixelHeight().ok()?);
         let max = OcrEngine::MaxImageDimension().ok()?;
         let transform = BitmapTransform::new().ok()?;
-        if w > max || h > max {
-            let scale = max as f64 / w.max(h) as f64;
+        // Shrink what is too big for the engine; enlarge small pictures
+        // (screenshots, photos of receipts) so letters are tall enough.
+        let long = w.max(h).max(1);
+        let scale = if long > max {
+            max as f64 / long as f64
+        } else if long < 1600 {
+            (2.0f64).min(max as f64 / long as f64)
+        } else {
+            1.0
+        };
+        if scale != 1.0 {
             transform.SetScaledWidth(((w as f64 * scale) as u32).max(1)).ok()?;
             transform.SetScaledHeight(((h as f64 * scale) as u32).max(1)).ok()?;
             transform.SetInterpolationMode(BitmapInterpolationMode::Fant).ok()?;
+        }
+        if rot != BitmapRotation::None {
+            transform.SetRotation(rot).ok()?;
         }
         let bitmap: SoftwareBitmap = decoder
             .GetSoftwareBitmapTransformedAsync(
@@ -100,7 +137,13 @@ mod imp {
             .join()
             .ok()?;
         let result = engine.RecognizeAsync(&bitmap).ok()?.join().ok()?;
-        Some(result.Text().ok()?.to_string())
+        // One line per recognised line keeps phrases together for search.
+        let mut out = String::new();
+        for line in result.Lines().ok()? {
+            out.push_str(&line.Text().ok()?.to_string());
+            out.push('\n');
+        }
+        Some(out)
     }
 
     use windows::core::Interface;

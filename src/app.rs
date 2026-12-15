@@ -84,6 +84,10 @@ enum RowAction {
     Rename,
     Recycle,
     OpenWith,
+    CopyFile,
+    CutFile,
+    CopyTo,
+    MoveTo,
     Properties,
 }
 
@@ -112,7 +116,7 @@ pub struct App {
     hotkey_error: bool,
     previewer: crate::preview::Previewer,
     /// Textures of the preview on screen: (path, pages).
-    preview_tex: Option<(String, Vec<egui::TextureHandle>)>,
+    preview_tex: Option<(usize, Vec<egui::TextureHandle>)>,
     /// Preview pane open on the right (single click on a result).
     preview_open: bool,
     /// Preview zoom; 1.0 = fit to the pane width.
@@ -288,6 +292,7 @@ impl App {
         match a {
             RowAction::Select => {}
             RowAction::Open => {
+                crate::recent::record(&path);
                 self.shared.hide();
                 platform::open(&path);
             }
@@ -313,12 +318,45 @@ impl App {
                 }
             }
             RowAction::OpenWith => {
+                crate::recent::record(&path);
                 self.shared.hold_focus();
                 platform::open_with(&path);
             }
             RowAction::Properties => {
                 self.shared.hold_focus();
                 platform::properties(&path);
+            }
+            RowAction::CopyFile | RowAction::CutFile => {
+                let cut = matches!(a, RowAction::CutFile);
+                let msg = match (platform::clipboard_file(&path, cut), cut) {
+                    (true, false) => tr("File copiato: incollalo dove vuoi"),
+                    (true, true) => tr("File tagliato: incollalo nella cartella di destinazione"),
+                    (false, _) => tr("Impossibile usare gli appunti"),
+                };
+                self.toast(ctx, msg.to_string());
+            }
+            RowAction::CopyTo | RowAction::MoveTo => {
+                let mv = matches!(a, RowAction::MoveTo);
+                self.shared.hold_focus();
+                let title = if mv { tr("Sposta in…") } else { tr("Copia in…") };
+                let picked = platform::pick_folder(title, std::path::Path::new(&path).parent());
+                self.shared.hold_focus();
+                if let Some(dir) = picked {
+                    if platform::transfer(&path, &dir, mv) {
+                        let verb = if mv { tr("Spostato in") } else { tr("Copiato in") };
+                        self.toast(ctx, format!("{verb} {dir}"));
+                        if mv {
+                            if let Some(r) = &mut self.results {
+                                let sep = if dir.ends_with(['\\', '/']) { "" } else { std::path::MAIN_SEPARATOR_STR };
+                                if let Some(it) = r.items.get_mut(self.sel) {
+                                    it.path = format!("{dir}{sep}{name}");
+                                }
+                            }
+                        }
+                    } else {
+                        self.toast(ctx, format!("{}: {name}", tr("Operazione non riuscita")));
+                    }
+                }
             }
         }
     }
@@ -450,6 +488,18 @@ impl App {
             }
             if i.consume_key(Modifiers::NONE, Key::F2) {
                 action = Some(RowAction::Rename);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C) {
+                action = Some(RowAction::CopyFile);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
+                action = Some(RowAction::CutFile);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M) {
+                action = Some(RowAction::MoveTo);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
+                action = Some(RowAction::CopyTo);
             }
             if i.consume_key(Modifiers::NONE, Key::Escape) {
                 esc = true;
@@ -881,14 +931,17 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
             return (Vec::new(), None);
         };
+        // Keyed by the preview itself: a PDF's first page is replaced by
+        // all its pages once they are ready.
+        let id = Arc::as_ptr(&pv) as usize;
         if let Some((p, t)) = &self.preview_tex {
-            if p == path {
+            if *p == id {
                 return (t.clone(), Some(pv));
             }
         }
         let opts = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
         let tex: Vec<egui::TextureHandle> = pv.pages.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("preview{i}"), img.clone(), opts)).collect();
-        self.preview_tex = Some((path.to_string(), tex.clone()));
+        self.preview_tex = Some((id, tex.clone()));
         (tex, Some(pv))
     }
 
@@ -941,6 +994,16 @@ impl App {
         }
 
         let (tex, pv) = self.preview_textures(&ctx, &path);
+        // Get the neighbours ready, so arrow keys show them at once.
+        if let Some(res) = &self.results {
+            let n = res.items.len();
+            let near: Vec<String> = [1isize, -1, 2, -2, 3]
+                .iter()
+                .filter_map(|d| usize::try_from(self.sel as isize + d).ok().filter(|&i| i < n))
+                .map(|i| res.items[i].path.clone())
+                .collect();
+            self.previewer.prefetch(near);
+        }
         ui.painter().rect_filled(body, CornerRadius::same(12), p.chip);
         let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink(6.0)));
         let inner_w = body.width() - 12.0;
@@ -1749,6 +1812,18 @@ fn draw_row(
             action = Some(RowAction::OpenWith);
         }
         ui.separator();
+        if item(ui, tr("Copia file"), "Ctrl+Shift+C") {
+            action = Some(RowAction::CopyFile);
+        }
+        if item(ui, tr("Taglia file"), "Ctrl+Shift+X") {
+            action = Some(RowAction::CutFile);
+        }
+        if item(ui, tr("Copia in…"), "Ctrl+Shift+K") {
+            action = Some(RowAction::CopyTo);
+        }
+        if item(ui, tr("Sposta in…"), "Ctrl+Shift+M") {
+            action = Some(RowAction::MoveTo);
+        }
         if item(ui, tr("Copia percorso"), "Ctrl+C") {
             action = Some(RowAction::Copy);
         }

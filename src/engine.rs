@@ -62,6 +62,9 @@ pub struct Engine {
     config: RwLock<Config>,
     status: Mutex<Status>,
     generation: AtomicU64,
+    /// Live changes applied so far, and the count at the last saved snapshot.
+    changes: AtomicU64,
+    saved_changes: AtomicU64,
 }
 
 impl Engine {
@@ -75,6 +78,8 @@ impl Engine {
             config: RwLock::new(config),
             status: Mutex::new(Status { indexing: true, ..Default::default() }),
             generation: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
+            saved_changes: AtomicU64::new(0),
         });
         spawn_rescan_timer(e.clone());
         e
@@ -248,6 +253,18 @@ impl Engine {
         std::thread::spawn(move || {
             let t0 = Instant::now();
             let cfg = me.config();
+            // First start: show the index saved last time right away; the
+            // fresh scan below replaces it a few seconds later.
+            if me.index.read().len() == 0 {
+                if let Some(saved) = Index::load(&snapshot_path(), snapshot_key(&cfg)) {
+                    let mut st = me.status.lock();
+                    st.count = saved.len();
+                    st.meta_ready = true;
+                    *me.index.write() = saved;
+                    let st = st.clone();
+                    notify(st);
+                }
+            }
             let (mut ix, mut st, monitors) = build_index(&cfg);
             ix.apply_excludes(|ix, i| cfg.is_excluded(ix.name(&ix.entries[i as usize]), || ix.full_path(i)));
             st.elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -264,6 +281,7 @@ impl Engine {
                 load_metadata(&me, gen);
             }
             if me.generation() == gen {
+                me.save_snapshot();
                 me.refresh_content();
             }
         });
@@ -272,6 +290,44 @@ impl Engine {
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
+
+    /// Saves the current index for a fast next start.
+    fn save_snapshot(&self) {
+        let key = snapshot_key(&self.config());
+        let changes = self.changes.load(Ordering::Relaxed);
+        let t0 = Instant::now();
+        let res = {
+            let ix = self.index.read();
+            ix.save(&snapshot_path(), key)
+        };
+        match res {
+            Ok(()) => {
+                self.saved_changes.store(changes, Ordering::Relaxed);
+                if cfg!(debug_assertions) {
+                    eprintln!("[scovo] index saved in {} ms", t0.elapsed().as_millis());
+                }
+            }
+            Err(e) => crate::log::error(&format!("cannot save index: {e}")),
+        }
+    }
+}
+
+fn snapshot_path() -> std::path::PathBuf {
+    let dir = Config::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("index.bin")
+}
+
+/// Identifies what the index covers; a saved index for other settings is not used.
+fn snapshot_key(cfg: &Config) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cfg.all_drives.hash(&mut h);
+    for l in cfg.locations.iter().filter(|l| l.enabled) {
+        l.path.hash(&mut h);
+    }
+    cfg.exclude.hash(&mut h);
+    h.finish()
 }
 
 /// Reads size and date of every file whose values are still unknown (NTFS
@@ -321,8 +377,19 @@ fn load_metadata(engine: &Arc<Engine>, gen: u64) {
 fn spawn_rescan_timer(engine: Arc<Engine>) {
     std::thread::spawn(move || {
         let mut last = Instant::now();
+        let mut last_save = Instant::now();
         loop {
             std::thread::sleep(Duration::from_secs(30));
+            // Keep the saved index fresh: at most every 10 minutes, only if
+            // files changed meanwhile.
+            let st = engine.status.lock().clone();
+            if !st.indexing
+                && engine.changes.load(Ordering::Relaxed) != engine.saved_changes.load(Ordering::Relaxed)
+                && last_save.elapsed() > Duration::from_secs(600)
+            {
+                last_save = Instant::now();
+                engine.save_snapshot();
+            }
             let minutes = engine.config.read().rescan_minutes;
             let st = engine.status.lock().clone();
             if minutes == 0 || st.indexing || last.elapsed() < Duration::from_secs(minutes as u64 * 60) {
@@ -539,6 +606,7 @@ fn spawn_monitor(engine: Arc<Engine>, gen: u64, slot: u8, mut vol: crate::mft::V
             for (i, m) in metas {
                 ix.meta[i as usize] = m;
             }
+            engine.changes.fetch_add(1, Ordering::Relaxed);
         }
     });
 }
