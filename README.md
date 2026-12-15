@@ -38,6 +38,9 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Comandi di Windows**: scrivi per esempio `wifi`, `bluetooth`, `stampanti`, `gestione attività` o `cestino` e clicca la voce che compare (con `>` davanti, Invio la apre).
 - Nell'anteprima di testi e documenti le parole cercate sono evidenziate e la pagina scorre alla prima.
 - Se i risultati esatti sono pochi, Scovo aggiunge in fondo i nomi con un errore di battitura (es. `fatura` trova `fattura`).
+- **Linguaggio naturale**, in italiano o inglese: `pdf di marzo sulle fatture`, `foto della settimana scorsa scattate con iphone`, `video più lunghi di 10 minuti`, `documenti scritti da Mario Rossi`. Sotto la barra compare come Scovo ha letto la richiesta.
+- **Proprietà dei file** (con la ricerca nel contenuto attiva): `autore:rossi` e `titolo:` (Office, PDF, musica), `fotocamera:canon` e `gps:` (EXIF delle foto), `durata:>10m` (audio e video). I nomi dei luoghi non si possono cercare: servirebbe un database geografico, che Scovo non scarica.
+- Operatori: spazio o `AND` = tutte le parole, `|` o `OR` = una delle due, `-parola` o `NOT parola` = escludi, `/regex/` = espressione regolare.
 - **Trascina** uno o più risultati in Esplora file, sul desktop, in una mail o in un'altra app, come da Esplora file.
 - Sopra l'anteprima: **Apri**, **Mostra nella cartella**, "pagina X di Y" nei PDF e le frecce (o **F3** / **Shift+F3**) per passare da una parola trovata alla successiva.
 - Con più file selezionati compare in basso una barra con Copia, Taglia, Sposta, ZIP e Cestino. Passando sopra una riga compaiono i pulsanti "apri cartella" e "copia".

@@ -30,6 +30,28 @@ struct Fields {
     path: Field,
     body: Field,
     mtime: Field,
+    /// File properties (see `metadata`), each searchable on its own.
+    people: Field,
+    title: Field,
+    camera: Field,
+    duration: Field,
+    gps: Field,
+}
+
+/// `autore:`, `fotocamera:`, `titolo:`, `durata:`, `gps:` in the query.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct MetaFilter {
+    pub people: Vec<String>,
+    pub title: Vec<String>,
+    pub camera: Vec<String>,
+    pub duration: Option<(u64, u64)>,
+    pub gps: bool,
+}
+
+impl MetaFilter {
+    pub fn is_empty(&self) -> bool {
+        *self == MetaFilter::default()
+    }
 }
 
 pub struct Content {
@@ -65,7 +87,14 @@ fn schema() -> (Schema, Fields) {
         .set_stored();
     let body = sb.add_text_field("body", text);
     let mtime = sb.add_i64_field("mtime", INDEXED | STORED | FAST);
-    (sb.build(), Fields { path, body, mtime })
+    let short = TextOptions::default()
+        .set_indexing_options(TextFieldIndexing::default().set_tokenizer(TOKENIZER).set_index_option(IndexRecordOption::WithFreqsAndPositions));
+    let people = sb.add_text_field("people", short.clone());
+    let title = sb.add_text_field("title", short.clone());
+    let camera = sb.add_text_field("camera", short);
+    let duration = sb.add_u64_field("duration", INDEXED | FAST);
+    let gps = sb.add_u64_field("gps", INDEXED);
+    (sb.build(), Fields { path, body, mtime, people, title, camera, duration, gps })
 }
 
 impl Content {
@@ -149,6 +178,43 @@ impl Content {
             .collect()
     }
 
+    /// Paths of the files whose properties match every part of `f`.
+    pub fn meta_paths(&self, f: &MetaFilter, limit: usize) -> std::collections::HashSet<String> {
+        use std::ops::Bound;
+        use tantivy::query::{BooleanQuery, Occur, Query, RangeQuery, TermQuery};
+        let searcher = self.reader.searcher();
+        let mut parts: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+        let mut text = |field: Field, values: &[String]| {
+            for v in values {
+                let mut qp = QueryParser::for_index(&self.index, vec![field]);
+                qp.set_conjunction_by_default();
+                let (q, _) = qp.parse_query_lenient(&format!("\"{}\"", v.replace('"', " ")));
+                parts.push((Occur::Must, q));
+            }
+        };
+        text(self.fields.people, &f.people);
+        text(self.fields.title, &f.title);
+        text(self.fields.camera, &f.camera);
+        if let Some((lo, hi)) = f.duration {
+            let q = RangeQuery::new(Bound::Included(Term::from_field_u64(self.fields.duration, lo)), Bound::Included(Term::from_field_u64(self.fields.duration, hi)));
+            parts.push((Occur::Must, Box::new(q)));
+        }
+        if f.gps {
+            parts.push((Occur::Must, Box::new(TermQuery::new(Term::from_field_u64(self.fields.gps, 1), IndexRecordOption::Basic))));
+        }
+        if parts.is_empty() {
+            return Default::default();
+        }
+        let q = BooleanQuery::new(parts);
+        let Ok(top) = searcher.search(&q, &TopDocs::with_limit(limit).order_by_score()) else { return Default::default() };
+        top.into_iter()
+            .filter_map(|(_, addr)| {
+                let d: TantivyDocument = searcher.doc(addr).ok()?;
+                Some(d.get_first(self.fields.path)?.as_str()?.to_string())
+            })
+            .collect()
+    }
+
     /// Paths and modification times already in the index.
     pub fn known(&self) -> HashMap<String, i64> {
         let searcher = self.reader.searcher();
@@ -193,7 +259,7 @@ impl Content {
                     }
                     let name = ix.name(e);
                     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
-                    if !extract::supported(&ext, limits.ocr) {
+                    if !extract::supported(&ext, limits.ocr) && !crate::metadata::supported(&ext) {
                         return None;
                     }
                     let m = ix.meta[i as usize];
@@ -252,13 +318,40 @@ impl Content {
             }
             writer.delete_term(Term::from_field_text(self.fields.path, path));
             self.read.fetch_add(1, Ordering::Relaxed);
-            if let Some(text) = extract::extract(p, limits.ocr) {
-                total += text.len() as u64;
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let text = if extract::supported(&ext, limits.ocr) { extract::extract(p, limits.ocr) } else { None };
+            let meta = if crate::metadata::supported(&ext) { crate::metadata::read(p) } else { None };
+            if text.is_some() || meta.is_some() {
+                let mut body = text.unwrap_or_default();
+                if let Some(m) = &meta {
+                    body.push('\n');
+                    body.push_str(&m.text());
+                }
+                total += body.len() as u64;
                 if total > limits.max_total_bytes {
                     crate::log::error("content index: size limit reached, stopping");
                     break;
                 }
-                writer.add_document(doc!(self.fields.path => path.as_str(), self.fields.body => text, self.fields.mtime => mtime))?;
+                let f = self.fields;
+                let mut d = doc!(f.path => path.as_str(), f.body => body, f.mtime => mtime);
+                if let Some(m) = meta {
+                    for person in &m.people {
+                        d.add_text(f.people, person);
+                    }
+                    if let Some(t) = &m.title {
+                        d.add_text(f.title, t);
+                    }
+                    if let Some(c) = &m.camera {
+                        d.add_text(f.camera, c);
+                    }
+                    if let Some(sec) = m.duration_s {
+                        d.add_u64(f.duration, sec);
+                    }
+                    if m.gps.is_some() {
+                        d.add_u64(f.gps, 1);
+                    }
+                }
+                writer.add_document(d)?;
             }
             self.done.fetch_add(1, Ordering::Relaxed);
             since_commit += 1;

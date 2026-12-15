@@ -1313,7 +1313,18 @@ impl App {
         } else {
             meta_text(self.results.as_ref(), &self.query, &self.cats)
         };
-        ui.painter().text(pos2(sort_rect.left() + 18.0, sort_rect.center().y), Align2::LEFT_CENTER, meta, FontId::proportional(13.0), p.text3);
+        // One line, cut with "…" before the sort button; the full text on hover.
+        let max_w = sort_rect.width() * 0.6;
+        let mut job = LayoutJob::simple(meta.clone(), FontId::proportional(13.0), p.text3, max_w);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let g = ui.painter().layout_job(job);
+        let meta_rect = Rect::from_min_size(pos2(sort_rect.left() + 18.0, sort_rect.center().y - g.size().y / 2.0), g.size());
+        let cut = g.elided;
+        ui.painter().galley(meta_rect.min, g, p.text3);
+        if cut {
+            ui.interact(meta_rect, ui.scope_id().with("meta-tip"), Sense::hover()).on_hover_text(meta);
+        }
         if let Some(click) = draw_sort_menu(ui, sort_rect, &cfg, p) {
             match click {
                 BarClick::Sort(key) => self.set_sort(key),
@@ -2280,14 +2291,18 @@ const SYNTAX: &[(&str, &str, &str)] = &[
     ("fattura 2026", "tutte le parole nel nome, in qualsiasi ordine", "all words in the name, any order"),
     ("\"rapporto finale\"", "frase esatta", "exact phrase"),
     ("foto|video   foto OR video", "una delle alternative", "either alternative"),
-    ("-bozza", "escludi i nomi che contengono la parola", "exclude names containing the word"),
+    ("-bozza   NOT bozza", "escludi i nomi che contengono la parola", "exclude names containing the word"),
     ("*.pdf   img_????.jpg", "caratteri jolly sul nome intero", "wildcards on the whole name"),
-    ("regex:^IMG_\\d+", "espressione regolare", "regular expression"),
+    ("regex:^IMG_\\d+   /^IMG_\\d+$/", "espressione regolare", "regular expression"),
     ("clienti\\2026   path:progetti", "cerca nel percorso completo", "search the full path"),
     ("ext:pdf,docx", "estensioni", "extensions"),
     ("type:immagine", "tipo (cartella, pdf, documento, foglio…)", "type (folder, pdf, document, sheet…)"),
     ("size:>10mb   size:1mb..50mb", "dimensione", "size"),
-    ("date:oggi   date:settimana   date:2026-03", "data di modifica", "date modified"),
+    ("date:oggi   date:settimana-scorsa   date:marzo", "data di modifica", "date modified"),
+    ("autore:rossi   titolo:bilancio", "autore o artista, titolo (Office, PDF, musica)", "author or artist, title (Office, PDF, music)"),
+    ("fotocamera:canon   gps:", "fotocamera e foto con posizione (EXIF)", "camera and photos with location (EXIF)"),
+    ("durata:>10m   durata:1m..5m", "durata di audio e video", "length of audio and video"),
+    ("pdf di marzo sulle fatture", "linguaggio naturale, in italiano o inglese", "plain language, Italian or English"),
     ("folder:   file:", "solo cartelle / solo file", "folders only / files only"),
 ];
 
@@ -3056,6 +3071,7 @@ fn meta_text(res: Option<&Results>, query: &str, cats: &[u8]) -> String {
         Some(r) if !query.trim().is_empty() || !cats.is_empty() => {
             let n = if r.total == 1 { format!("1 {}", tr("risultato")) } else { format!("{} {}", thousands(r.total as u64), tr("risultati")) };
             match &r.note {
+                Some(note) if note.starts_with(tr("Inteso come:")) => format!("{n} · {note}"),
                 Some(note) => format!("{note} · {:.0} ms", r.took_ms.max(1.0)),
                 None => format!("{n} · {:.0} ms", r.took_ms.max(1.0)),
             }

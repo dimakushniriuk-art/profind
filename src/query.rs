@@ -65,6 +65,13 @@ pub struct Query {
     pub tags: Vec<String>,
     /// `big:` biggest files first; `dupe:` identical files.
     pub mode: Mode,
+    /// File properties: author, camera, title, duration, GPS.
+    pub meta: crate::content::MetaFilter,
+    /// How the query was read when written in plain language.
+    pub understood: Option<String>,
+    /// Set by the engine for property filters: only these files (lowercase
+    /// names for a cheap first check, then lowercase full paths).
+    pub only: Option<(std::collections::HashSet<Vec<u8>>, std::collections::HashSet<String>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -85,6 +92,8 @@ impl Query {
             && self.dirs.is_none()
             && self.tags.is_empty()
             && self.mode == Mode::Normal
+            && self.meta.is_empty()
+            && self.only.is_none()
     }
 
     pub fn needs_meta(&self) -> bool {
@@ -92,13 +101,29 @@ impl Query {
     }
 
     pub fn parse(text: &str, chip_cats: &[u8]) -> Query {
-        let mut q = Query { raw: text.trim().to_lowercase(), ..Default::default() };
+        // "pdf di marzo sulle fatture" → `type:pdf date:marzo fattur*`.
+        let rewritten = crate::natural::rewrite(text, Local::now().date_naive());
+        let text = rewritten.as_deref().unwrap_or(text);
+        let mut q = Query { raw: text.trim().to_lowercase(), understood: rewritten.clone(), ..Default::default() };
         q.cat_mask = chip_cats.iter().fold(0, |m, c| m | (1 << *c as u32));
         let mut join_next = false;
-        for tok in tokenize(text) {
-            if !tok.quoted && (tok.text == "|" || tok.text == "OR") {
+        let mut not_next = false;
+        for mut tok in tokenize(text) {
+            if !tok.quoted && (tok.text == "|" || tok.text == "OR" || tok.text == "O") {
                 join_next = true;
                 continue;
+            }
+            // AND is what spaces already mean; NOT / NON excludes the next word.
+            if !tok.quoted && (tok.text == "AND" || tok.text == "E" || tok.text == "&&") {
+                continue;
+            }
+            if !tok.quoted && (tok.text == "NOT" || tok.text == "NON") {
+                not_next = true;
+                continue;
+            }
+            if std::mem::take(&mut not_next) {
+                tok.text.insert(0, '-');
+                tok.quoted = false;
             }
             let Some(term) = q.token(&tok) else { continue };
             if join_next {
@@ -123,6 +148,17 @@ impl Query {
         if !tok.quoted && s.len() > 1 && (s.starts_with('-') || s.starts_with('!')) {
             negate = true;
             s = &s[1..];
+        }
+        // `/regex/` is a regular expression on the name.
+        if !tok.quoted && s.len() > 2 && s.starts_with('/') && s.ends_with('/') {
+            let pat = &s[1..s.len() - 1];
+            return match regex::bytes::RegexBuilder::new(pat).case_insensitive(true).build() {
+                Ok(r) => Some(Term { alts: vec![Matcher::Re(r)], negate, path: false }),
+                Err(_) => {
+                    self.errors.push(format!("regex non valida: {pat}"));
+                    None
+                }
+            };
         }
         if !tok.quoted {
             if let Some((key, val)) = s.split_once(':') {
@@ -189,6 +225,35 @@ impl Query {
                             self.dirs = Some(false);
                             return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
                         }
+                        "autore" | "author" | "artista" | "artist" | "by" => {
+                            if !val.is_empty() {
+                                self.meta.people.push(val.to_string());
+                            }
+                            return None;
+                        }
+                        "titolo" | "title" => {
+                            if !val.is_empty() {
+                                self.meta.title.push(val.to_string());
+                            }
+                            return None;
+                        }
+                        "fotocamera" | "camera" | "macchina" => {
+                            if !val.is_empty() {
+                                self.meta.camera.push(val.to_string());
+                            }
+                            return None;
+                        }
+                        "durata" | "duration" | "lungo" => {
+                            match parse_duration(val) {
+                                Some(r) => self.meta.duration = Some(r),
+                                None => self.errors.push(format!("durata non valida: {val}")),
+                            }
+                            return None;
+                        }
+                        "gps" | "luogo" | "posizione" | "geo" => {
+                            self.meta.gps = true;
+                            return None;
+                        }
                         "regex" | "re" => {
                             return match regex::bytes::RegexBuilder::new(val).case_insensitive(true).build() {
                                 Ok(r) => Some(Term { alts: vec![Matcher::Re(r)], negate, path: false }),
@@ -207,6 +272,15 @@ impl Query {
     }
 
     fn plain(&mut self, s: &str, negate: bool, force_path: bool, quoted: bool) -> Option<Term> {
+        // `~parola`: from a plain-language query; the name may be singular or plural.
+        if let Some(w) = s.strip_prefix('~').filter(|w| !w.is_empty() && !quoted) {
+            let w = w.to_lowercase();
+            if !negate {
+                self.words.push(w.clone());
+            }
+            let st = crate::natural::stem(&w).to_string();
+            return Some(Term { alts: vec![Matcher::Sub(Finder::new(st.as_bytes()).into_owned())], negate, path: false });
+        }
         let low = s.to_lowercase();
         if low.is_empty() {
             return None;
@@ -310,6 +384,52 @@ fn category_named(v: &str) -> Option<u8> {
     })
 }
 
+/// Seconds from `90`, `90s`, `3m`, `1h30m`, `1:30`, `1:02:03`.
+fn seconds(s: &str) -> Option<u64> {
+    let s = s.trim().to_lowercase();
+    if s.contains(':') {
+        return s.split(':').try_fold(0u64, |acc, p| Some(acc * 60 + p.parse::<u64>().ok()?));
+    }
+    let mut total = 0u64;
+    let mut num = String::new();
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let n: u64 = num.parse().ok()?;
+        num.clear();
+        total += n * match c {
+            'h' | 'o' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+    }
+    if !num.is_empty() {
+        total += num.parse::<u64>().ok()?;
+    }
+    Some(total)
+}
+
+/// `durata:>3m`, `<30s`, `1m..5m`, `10m` (about ten minutes).
+pub fn parse_duration(v: &str) -> Option<(u64, u64)> {
+    let v = v.trim();
+    if let Some((a, b)) = v.split_once("..") {
+        return Some((seconds(a)?, seconds(b)?));
+    }
+    if let Some(x) = v.strip_prefix(">=").or_else(|| v.strip_prefix('>')) {
+        return Some((seconds(x)?, u64::MAX));
+    }
+    if let Some(x) = v.strip_prefix("<=").or_else(|| v.strip_prefix('<')) {
+        return Some((0, seconds(x)?));
+    }
+    let s = seconds(v)?;
+    // A single value: within 10% (at least 5 seconds) of it.
+    let d = (s / 10).max(5);
+    Some((s.saturating_sub(d), s + d))
+}
+
 fn parse_bytes(s: &str) -> Option<u64> {
     let s = s.trim().to_lowercase().replace(',', ".");
     let split = s.find(|c: char| c.is_alphabetic()).unwrap_or(s.len());
@@ -402,6 +522,10 @@ pub fn parse_date(v: &str, now_ms: i64) -> Option<(i64, i64)> {
     if rel.is_some() {
         return rel;
     }
+    // "settimana-scorsa", "mese scorso", "marzo", "ultimi-3-giorni"…
+    if let Some((a, b)) = crate::natural::date_range(&v, today) {
+        return Some((local_ms(a), local_ms(b.succ_opt()?) - 1));
+    }
     if let Some((a, b)) = v.split_once("..") {
         return Some((date_span(a)?.0, date_span(b)?.1 - 1));
     }
@@ -431,6 +555,28 @@ mod tests {
         assert_eq!(q.size, Some(((1 << 20) + 1, u64::MAX)));
         assert_eq!(q.cat_mask, 1 << cat::IMAGE);
         assert!(q.errors.is_empty());
+    }
+
+    #[test]
+    fn operators_regex_and_properties() {
+        let q = Query::parse("relazione NOT bozza AND /^rel.*\\.pdf$/ autore:rossi durata:>3m gps:", &[]);
+        assert_eq!(q.terms.len(), 3);
+        assert!(q.terms[1].negate);
+        assert!(q.terms[2].alts[0].is_match(b"relazione.pdf"));
+        assert_eq!(q.meta.people, ["rossi"]);
+        assert_eq!(q.meta.duration, Some((180, u64::MAX)));
+        assert!(q.meta.gps);
+        assert_eq!(parse_duration("1:30"), Some((81, 99)));
+        assert_eq!(parse_duration("1m..5m"), Some((60, 300)));
+    }
+
+    #[test]
+    fn plain_language_matches_plurals() {
+        let q = Query::parse("pdf di marzo sulle fatture", &[]);
+        assert_eq!(q.cat_mask, 1 << cat::PDF);
+        assert!(q.date.is_some());
+        assert!(q.terms[0].alts[0].is_match(b"fattura-2026-03.pdf"));
+        assert!(q.understood.is_some());
     }
 
     #[test]
