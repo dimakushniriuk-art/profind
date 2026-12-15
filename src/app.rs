@@ -26,6 +26,8 @@ const PREVIEW_RATIO: f32 = 1.45;
 
 const HEADER_H: f32 = 64.0;
 const TILES_H: f32 = 196.0;
+/// The tiles as one small row while results are shown.
+const TILES_COMPACT_H: f32 = 68.0;
 const SORT_H: f32 = 30.0;
 const FOOTER_H: f32 = 34.0;
 const ROW_H: f32 = 48.0;
@@ -161,6 +163,8 @@ pub struct App {
     tag_edit: Option<(Vec<String>, String)>,
     /// Message from a background job (ZIP), shown as a toast.
     bg_toast: Arc<Mutex<Option<String>>>,
+    /// The keyboard shortcuts page (F1 or "?").
+    help_open: bool,
     content_commits: usize,
     semantic_generation: usize,
     /// Newer release found on GitHub, and install progress text.
@@ -244,6 +248,7 @@ impl App {
             marked: Default::default(),
             tag_edit: None,
             bg_toast: Default::default(),
+            help_open: false,
             content_commits: 0,
             semantic_generation: 0,
             update: Arc::new(Mutex::new(None)),
@@ -507,6 +512,43 @@ impl App {
         self.start_search();
     }
 
+    /// Every keyboard shortcut, grouped.
+    fn help_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        const GROUPS: &[(&str, &[(&str, &str)])] = &[
+            ("Finestra", &[("Ctrl Ctrl", "Mostra o nasconde Scovo"), ("Esc", "Chiude (o annulla la selezione)"), ("F1  ·  ?", "Questa pagina")]),
+            ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
+            ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima")]),
+            ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
+            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette")]),
+        ];
+        let mut open = true;
+        egui::Window::new(tr("Scorciatoie da tastiera"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .default_width(400.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(600.0).show(ui, |ui| {
+                    for (title, rows) in GROUPS {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(tr(title)).strong().size(13.0).color(p.text2));
+                        egui::Grid::new(*title).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+                            for (keys, what) in *rows {
+                                ui.label(RichText::new(*keys).monospace().size(12.5).color(p.accent));
+                                ui.label(RichText::new(tr(what)).size(13.0));
+                                ui.end_row();
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+        if !open {
+            self.help_open = false;
+        }
+    }
+
     /// Small window to add or remove labels on the chosen items.
     fn tag_editor(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some((paths, mut buf)) = self.tag_edit.take() else { return };
@@ -673,6 +715,22 @@ impl App {
         }
         if self.tag_edit.is_some() {
             return; // the label editor has the keyboard
+        }
+        let f1 = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1));
+        // "?" opens the shortcuts only when nothing is typed (it is a wildcard in searches).
+        let question = self.query.is_empty() && ctx.input_mut(|i| {
+            let hit = i.events.iter().any(|e| matches!(e, Event::Text(t) if t == "?"));
+            i.events.retain(|e| !matches!(e, Event::Text(t) if t == "?"));
+            hit
+        });
+        if f1 || question {
+            self.help_open = !self.help_open;
+        }
+        if self.help_open {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.help_open = false;
+            }
+            return;
         }
         if self.view == View::Search && self.list_mode && n > 0 && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
             self.marked = (0..n).collect();
@@ -959,6 +1017,20 @@ impl eframe::App for App {
         // ---------- footer: status, credit, settings ----------
         let footer = Rect::from_min_max(pos2(col.left(), col.bottom() - FOOTER_H), col.max);
         let gear = Rect::from_center_size(pos2(footer.right() - 26.0, footer.center().y), vec2(30.0, 30.0));
+        // "?" next to the gear: the keyboard shortcuts.
+        let help = gear.translate(vec2(-34.0, 0.0));
+        let help_resp = ui.interact(help, ui.scope_id().with("help"), Sense::click()).on_hover_text(tr("Scorciatoie da tastiera (F1)"));
+        help_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Scorciatoie da tastiera (F1)")));
+        if help_resp.hovered() || self.help_open {
+            ui.painter().rect_filled(help, CornerRadius::same(8), if self.help_open { p.accent_soft } else { p.chip_hover });
+        }
+        ui.painter().text(help.center(), Align2::CENTER_CENTER, "?", FontId::new(16.0, theme::bold()), if self.help_open { p.text } else { p.text2 });
+        if help_resp.clicked() {
+            self.help_open = !self.help_open;
+        }
+        if self.help_open {
+            self.help_window(&ctx, &p);
+        }
         let gear_resp = ui.interact(gear, ui.scope_id().with("gear"), Sense::click()).on_hover_text(tr("Impostazioni"));
         gear_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Impostazioni")));
         let on = self.view == View::Settings;
@@ -989,7 +1061,7 @@ impl eframe::App for App {
         if content.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        let credit_left = gear.left() - 8.0;
+        let credit_left = gear.left() - 42.0;
         if draw_footer(ui, footer, credit_left, &status, &p, toast.as_deref(), content) && platform::relaunch_as_admin() {
             std::process::exit(0);
         }
@@ -1106,7 +1178,10 @@ impl App {
         }
 
         // ---------- file type tiles: 4 + 4 ----------
-        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), TILES_H));
+        let typing = !self.query.trim().is_empty();
+        let anim = if platform::animations_off() { 0.0 } else { 0.18 };
+        let tiles_h = ctx.animate_value_with_time(egui::Id::unique("tiles-h"), if typing { TILES_COMPACT_H } else { TILES_H }, anim);
+        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(full.width(), tiles_h));
         let filters: Vec<u8> = self.engine.config().filters.iter().filter(|f| f.visible).map(|f| f.cat).collect();
         let (main, others) = filters.split_at(filters.len().min(7));
         let (main, others) = (main.to_vec(), others.to_vec());
@@ -1168,6 +1243,48 @@ impl App {
         }
         if let Some(k) = run {
             self.run_quick(&ctx, k);
+        }
+        // ---------- actions for several picked results ----------
+        if self.marked.len() > 1 {
+            let bar = Rect::from_min_max(pos2(list_rect.left() + 6.0, list_rect.bottom() - 46.0), pos2(list_rect.right() - 6.0, list_rect.bottom() - 4.0));
+            list_rect.max.y = bar.top() - 2.0;
+            ui.painter().rect_filled(bar, CornerRadius::same(12), p.menu);
+            ui.painter().rect_stroke(bar, CornerRadius::same(12), Stroke::new(1.0, p.accent.gamma_multiply(0.6)), StrokeKind::Inside);
+            let mut child = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 6.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            child.spacing_mut().item_spacing.x = 4.0;
+            child.label(RichText::new(format!("{}", self.marked.len())).strong().color(p.accent));
+            let mut act = None;
+            for (label, a) in [
+                (tr("Copia"), RowAction::CopyFile),
+                (tr("Taglia"), RowAction::CutFile),
+                (tr("Sposta in…"), RowAction::MoveTo),
+                (tr("ZIP"), RowAction::Zip),
+                (tr("Cestino"), RowAction::Recycle),
+            ] {
+                if child.button(label).clicked() {
+                    act = Some(a);
+                }
+            }
+            child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("✕").on_hover_text(tr("Annulla la selezione (Esc)")).clicked() {
+                    self.marked.clear();
+                }
+                ui.menu_button("…", |ui| {
+                    for (label, a) in [
+                        (tr("Copia in…"), RowAction::CopyTo),
+                        (tr("Aggiungi ai preferiti"), RowAction::Favorite),
+                        (tr("Etichette…"), RowAction::Tags),
+                    ] {
+                        if ui.button(label).clicked() {
+                            act = Some(a);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if let Some(a) = act {
+                self.act(&ctx, a);
+            }
         }
         if self.preview_open && self.selected().is_some() {
             let pane = Rect::from_min_max(pos2(full.right(), outer.top()), outer.max);
@@ -1308,9 +1425,59 @@ impl App {
             job.halign = egui::Align::Center;
             let g = ui.painter().layout_job(job);
             ui.painter().galley(pos2(c.x, c.y + 18.0), g, p.text3);
+            let mut y = c.y + 52.0;
             if let Some(r) = &self.results {
-                for (n, e) in r.errors.iter().enumerate() {
-                    ui.painter().text(c + vec2(0.0, 52.0 + 18.0 * n as f32), Align2::CENTER_CENTER, e, FontId::proportional(13.0), p.busy);
+                for e in &r.errors {
+                    ui.painter().text(pos2(c.x, y), Align2::CENTER_CENTER, e, FontId::proportional(13.0), p.busy);
+                    y += 18.0;
+                }
+            }
+            // Nothing found: offer the ways to widen the search.
+            if self.results.as_ref().is_some_and(|r| r.items.is_empty()) && !self.query.trim().is_empty() {
+                let cfg = self.engine.config();
+                let mut offers: Vec<(&str, u8)> = Vec::new();
+                if !self.cats.is_empty() {
+                    offers.push((tr("Togli il filtro per tipo"), 0));
+                }
+                if !cfg.content {
+                    offers.push((tr("Cerca anche dentro i file"), 1));
+                }
+                if !cfg.all_drives {
+                    offers.push((tr("Cerca in tutti i dischi"), 2));
+                }
+                if self.query.contains(':') {
+                    offers.push((tr("Cerca solo le parole, senza filtri"), 3));
+                }
+                let mut pick = None;
+                for (k, (label, what)) in offers.iter().enumerate() {
+                    let r = Rect::from_center_size(pos2(c.x, y + 12.0 + 40.0 * k as f32), vec2(260.0, 32.0));
+                    let resp = ui.interact(r, ui.scope_id().with(("offer", k)), Sense::click());
+                    ui.painter().rect_filled(r, CornerRadius::same(10), if resp.hovered() { p.accent_soft } else { p.chip });
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(13.5), p.text);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *label));
+                    if resp.clicked() {
+                        pick = Some(*what);
+                    }
+                }
+                match pick {
+                    Some(0) => {
+                        self.cats.clear();
+                        self.start_search();
+                    }
+                    Some(1) => {
+                        let _ = self.engine.update_config(|c| c.content = true);
+                        self.start_search();
+                    }
+                    Some(2) => {
+                        let _ = self.engine.update_config(|c| c.all_drives = true);
+                        self.start_search();
+                    }
+                    Some(3) => {
+                        let plain: Vec<&str> = self.query.split_whitespace().filter(|w| !w.contains(':')).collect();
+                        let q = plain.join(" ");
+                        self.set_query(&ctx, &q);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1977,6 +2144,23 @@ fn paint_backdrop(painter: &egui::Painter, r: Rect, p: &Palette) {
     painter.rect_stroke(r.shrink(0.5), radius, Stroke::new(1.0, p.edge), StrokeKind::Inside);
 }
 
+/// A small folder outline.
+fn paint_folder_outline(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    let body = Rect::from_center_size(c + vec2(0.0, 1.5), vec2(15.0, 10.5));
+    painter.rect_stroke(body, CornerRadius::same(2), s, StrokeKind::Middle);
+    painter.line_segment([body.left_top() + vec2(1.0, 0.0), body.left_top() + vec2(4.0, -3.0)], s);
+    painter.line_segment([body.left_top() + vec2(4.0, -3.0), body.left_top() + vec2(7.5, -3.0)], s);
+    painter.line_segment([body.left_top() + vec2(7.5, -3.0), body.left_top() + vec2(9.0, 0.0)], s);
+}
+
+/// Two overlapping sheets.
+fn paint_copy_glyph(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    painter.rect_stroke(Rect::from_center_size(c + vec2(2.0, 2.0), vec2(10.0, 12.0)), CornerRadius::same(2), s, StrokeKind::Middle);
+    painter.rect_stroke(Rect::from_center_size(c + vec2(-2.0, -2.0), vec2(10.0, 12.0)), CornerRadius::same(2), s, StrokeKind::Middle);
+}
+
 /// A five-pointed star, filled or outlined.
 fn paint_star(painter: &egui::Painter, c: Pos2, r: f32, filled: bool, color: Color32) {
     let pts: Vec<Pos2> = (0..10)
@@ -2065,16 +2249,19 @@ enum TileClick {
 /// Big file-type tiles under the search box, four per row: the real Windows
 /// icon and a short label. The eighth tile, "Altro", lists the other types.
 fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active: &[u8], more_open: bool, p: &Palette) -> TileClick {
+    // Big 4+4 tiles on the empty screen; one row of small ones while
+    // results are shown, so the list gets the room.
+    let compact = area.height() < 120.0;
     let pad = 14.0;
-    let gap = 10.0;
-    let cols = 4.0;
-    let tw = (area.width() - 2.0 * pad - (cols - 1.0) * gap) / cols;
-    let th = (area.height() - 16.0 - gap) / 2.0;
+    let gap = if compact { 6.0 } else { 10.0 };
+    let (cols, rows) = if compact { (8usize, 1.0) } else { (4usize, 2.0) };
+    let tw = (area.width() - 2.0 * pad - (cols as f32 - 1.0) * gap) / cols as f32;
+    let th = (area.height() - 16.0 - (rows - 1.0) * gap) / rows;
     let mut out = TileClick::None(Rect::NOTHING);
     let mut more_rect = Rect::NOTHING;
     let painter = ui.painter().clone();
     for i in 0..8 {
-        let (row, colm) = ((i / 4) as f32, (i % 4) as f32);
+        let (row, colm) = ((i / cols) as f32, (i % cols) as f32);
         let r = Rect::from_min_size(pos2(area.left() + pad + colm * (tw + gap), area.top() + 8.0 + row * (th + gap)), vec2(tw, th));
         let cat = main.get(i).copied();
         let is_more = i == 7 || cat.is_none();
@@ -2099,11 +2286,13 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
         } else {
             p.chip
         };
-        painter.rect_filled(r, CornerRadius::same(16), fill);
+        let radius = if compact { 10 } else { 16 };
+        painter.rect_filled(r, CornerRadius::same(radius), fill);
         if on {
-            painter.rect_stroke(r, CornerRadius::same(16), Stroke::new(1.2, p.accent.gamma_multiply(0.7)), StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(radius), Stroke::new(1.2, p.accent.gamma_multiply(0.7)), StrokeKind::Inside);
         }
-        let icon = Rect::from_center_size(pos2(r.center().x, r.top() + th * 0.42), vec2(th * 0.46, th * 0.46));
+        let side = if compact { (th * 0.5).min(tw * 0.6) } else { th * 0.46 };
+        let icon = Rect::from_center_size(pos2(r.center().x, r.top() + th * 0.40), vec2(side, side));
         let label = if is_more {
             // Show which other type is active, if one is.
             match active.iter().find(|c| others.contains(c)) {
@@ -2125,7 +2314,7 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
             let sample = sample_name(c);
             draw_icon(&painter, icon, c, extension(sample), sample, c == cat::FOLDER);
         }
-        let font = FontId::new(12.5, if on { theme::bold() } else { FontFamily::Proportional });
+        let font = FontId::new(if compact { 10.5 } else { 12.5 }, if on { theme::bold() } else { FontFamily::Proportional });
         painter.text(pos2(r.center().x, r.bottom() - th * 0.17), Align2::CENTER_CENTER, label, font, if on { p.text } else { p.text2 });
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2288,10 +2477,30 @@ fn draw_row(
     }
 
     let side_x = r.right() - 12.0;
-    let size = it.size.map(human_size).unwrap_or_default();
-    let date = it.modified.map(human_date).unwrap_or_default();
-    painter.text(pos2(side_x, r.top() + 15.0), Align2::RIGHT_CENTER, size, FontId::proportional(12.5), p.text3);
-    painter.text(pos2(side_x, r.top() + 32.0), Align2::RIGHT_CENTER, date, FontId::proportional(12.5), p.text3);
+    let mut quick = None;
+    if ui.rect_contains_pointer(r) && rename.is_none() {
+        // Pointer over the row: "show in folder" and "copy" instead of size and date.
+        let b1 = Rect::from_center_size(pos2(side_x - 14.0, r.center().y), vec2(28.0, 28.0));
+        let b2 = b1.translate(vec2(-34.0, 0.0));
+        for (b, a, tip) in [(b1, RowAction::Reveal, tr("Mostra nella cartella")), (b2, RowAction::CopyFile, tr("Copia file"))] {
+            let br = ui.interact(b, ui.scope_id().with((&it.path, tip)), Sense::click()).on_hover_text(tip);
+            br.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+            painter.rect_filled(b, CornerRadius::same(8), if br.hovered() { p.accent_soft } else { p.chip_hover });
+            if matches!(a, RowAction::Reveal) {
+                paint_folder_outline(&painter, b.center(), p.text2);
+            } else {
+                paint_copy_glyph(&painter, b.center(), p.text2);
+            }
+            if br.clicked() {
+                quick = Some(a);
+            }
+        }
+    } else {
+        let size = it.size.map(human_size).unwrap_or_default();
+        let date = it.modified.map(human_date).unwrap_or_default();
+        painter.text(pos2(side_x, r.top() + 15.0), Align2::RIGHT_CENTER, size, FontId::proportional(12.5), p.text3);
+        painter.text(pos2(side_x, r.top() + 32.0), Align2::RIGHT_CENTER, date, FontId::proportional(12.5), p.text3);
+    }
 
     let text_left = icon.right() + 12.0;
     let text_w = (side_x - 110.0 - text_left).max(50.0);
@@ -2338,8 +2547,8 @@ fn draw_row(
     }
     let resp = if it.snippet.is_some() { resp.on_hover_text(&it.path) } else { resp };
 
-    let mut action = None;
-    if resp.clicked() {
+    let mut action = quick;
+    if resp.clicked() && action.is_none() {
         action = Some(RowAction::Select);
     }
     if resp.double_clicked() {
