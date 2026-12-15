@@ -128,6 +128,10 @@ pub struct App {
     /// True after arrow-key navigation: Space then opens Quick Look
     /// instead of typing a space.
     list_mode: bool,
+    /// Suggestions are hidden for this exact query (Esc or accepted).
+    sugg_off: Option<String>,
+    /// The text preview already scrolled to the first searched word.
+    pv_scrolled: Option<String>,
     content_commits: usize,
     semantic_generation: usize,
     /// Newer release found on GitHub, and install progress text.
@@ -206,6 +210,8 @@ impl App {
             layout: None,
             more_open: false,
             list_mode: false,
+            sugg_off: None,
+            pv_scrolled: None,
             content_commits: 0,
             semantic_generation: 0,
             update: Arc::new(Mutex::new(None)),
@@ -295,6 +301,7 @@ impl App {
             RowAction::Select => {}
             RowAction::Open => {
                 crate::recent::record(&path);
+                crate::assist::remember(&self.query);
                 self.shared.hide();
                 platform::open(&path);
             }
@@ -423,6 +430,57 @@ impl App {
         self.start_search();
     }
 
+    fn suggestions(&self) -> Vec<crate::assist::Suggestion> {
+        if self.sugg_off.as_deref() == Some(self.query.as_str()) {
+            return Vec::new();
+        }
+        crate::assist::suggest(&self.query, &crate::assist::history())
+    }
+
+    fn accept_suggestion(&mut self, ctx: &egui::Context, q: &str) {
+        self.set_query(ctx, q);
+        self.sugg_off = Some(q.to_string());
+    }
+
+    /// Replaces the search text, puts the caret at the end and searches.
+    fn set_query(&mut self, ctx: &egui::Context, q: &str) {
+        self.query = q.to_string();
+        let id = egui::Id::unique("search-box");
+        if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+            let end = egui::text::CCursor::new(self.query.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ctx, id);
+        }
+        self.list_mode = false;
+        self.preview_open = false;
+        self.start_search();
+    }
+
+    fn quick_answer(&self) -> Vec<Quick> {
+        let mut v = Vec::new();
+        if let Some(x) = crate::assist::calculate(&self.query) {
+            v.push(Quick::Calc(crate::assist::format_number(x)));
+        }
+        if cfg!(windows) || std::env::var_os("SCOVO_COMMANDS").is_some() {
+            v.extend(crate::assist::commands(&self.query).into_iter().map(Quick::Cmd));
+        }
+        v
+    }
+
+    fn run_quick(&mut self, ctx: &egui::Context, i: usize) {
+        match self.quick_answer().into_iter().nth(i) {
+            Some(Quick::Calc(r)) => {
+                ctx.copy_text(r.clone());
+                self.toast(ctx, format!("{} {r}", tr("Risultato copiato:")));
+            }
+            Some(Quick::Cmd(c)) => {
+                self.shared.hide();
+                platform::open(c.target);
+            }
+            None => {}
+        }
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if self.renaming.is_some() {
             let (enter, esc) = ctx.input_mut(|i| {
@@ -435,6 +493,31 @@ impl App {
                 self.renaming = None;
             }
             return;
+        }
+        if self.view == View::Search {
+            let sugg = if !self.list_mode && !self.preview_open { self.suggestions() } else { Vec::new() };
+            if !sugg.is_empty() {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+                    self.accept_suggestion(ctx, &sugg[0].query);
+                } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.sugg_off = Some(self.query.clone());
+                }
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) && !self.query.trim().is_empty() {
+                let on = crate::assist::toggle_saved(&self.query);
+                self.toast(ctx, tr(if on { "Ricerca salvata" } else { "Ricerca rimossa dalle salvate" }).to_string());
+            }
+            let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+            let saved_hit = ctx.input_mut(|i| digits.iter().position(|k| i.consume_key(Modifiers::ALT, *k)));
+            if let Some(k) = saved_hit {
+                if let Some(q) = crate::assist::saved().get(k) {
+                    self.set_query(ctx, q);
+                }
+            }
+            let quick_enter = self.results.as_ref().is_none_or(|r| r.items.is_empty()) || self.query.trim_start().starts_with(['=', '>']);
+            if quick_enter && !self.quick_answer().is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                self.run_quick(ctx, 0);
+            }
         }
         let n = self.results.as_ref().map_or(0, |r| r.items.len());
         if self.view == View::Search && n > 0 {
@@ -569,6 +652,12 @@ impl App {
             }
         }
     }
+}
+
+/// A calculator result or a Windows command shown above the results.
+enum Quick {
+    Calc(String),
+    Cmd(&'static crate::assist::Command),
 }
 
 #[cfg(windows)]
@@ -750,10 +839,26 @@ impl App {
         let capsule = header.shrink2(vec2(14.0, 11.0)).translate(vec2(0.0, 3.0));
         ui.painter().rect_filled(capsule, CornerRadius::same(14), p.chip);
         paint_magnifier(ui.painter(), pos2(capsule.left() + 20.0, capsule.center().y), p.text2);
-        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - 12.0, capsule.bottom() - 5.0));
+        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - 40.0, capsule.bottom() - 5.0));
+        // Star: save or forget this search (Ctrl+S).
+        let star_r = Rect::from_center_size(pos2(capsule.right() - 22.0, capsule.center().y), vec2(28.0, 28.0));
+        if !self.query.trim().is_empty() {
+            let star = ui.interact(star_r, ui.scope_id().with("star"), Sense::click());
+            let on = crate::assist::is_saved(&self.query);
+            if star.hovered() {
+                ui.painter().rect_filled(star_r, CornerRadius::same(8), p.chip_hover);
+            }
+            paint_star(ui.painter(), star_r.center(), 8.0, on, if on { p.accent } else { p.text3 });
+            if star.clicked() {
+                let on = crate::assist::toggle_saved(&self.query);
+                self.toast(&ctx, tr(if on { "Ricerca salvata" } else { "Ricerca rimossa dalle salvate" }).to_string());
+            }
+            let _ = star.on_hover_text(tr("Salva questa ricerca (Ctrl+S)"));
+        }
         let edit = ui.put(
             input_rect,
             egui::TextEdit::singleline(&mut self.query)
+                .id(egui::Id::unique("search-box"))
                 .frame(egui::Frame::NONE)
                 .font(FontId::proportional(19.0))
                 .text_color(p.text)
@@ -858,7 +963,28 @@ impl App {
         }
 
         // ---------- results ----------
-        let list_rect = Rect::from_min_max(pos2(full.left() + 6.0, sort_rect.bottom() + 2.0), pos2(full.right() - 4.0, full.bottom() - FOOTER_H - 2.0));
+        let mut list_rect = Rect::from_min_max(pos2(full.left() + 6.0, sort_rect.bottom() + 2.0), pos2(full.right() - 4.0, full.bottom() - FOOTER_H - 2.0));
+        // ---------- calculator and commands ----------
+        let quick = self.quick_answer();
+        let mut run = None;
+        for (k, q) in quick.iter().enumerate() {
+            let r = Rect::from_min_size(list_rect.min + vec2(8.0, 4.0), vec2(list_rect.width() - 16.0, 44.0));
+            let resp = ui.interact(r, ui.scope_id().with(("quick", k)), Sense::click());
+            ui.painter().rect_filled(r, CornerRadius::same(10), if resp.hovered() { p.accent_soft } else { p.chip });
+            let (title, sub) = match q {
+                Quick::Calc(v) => (format!("= {v}"), tr("Invio o clic per copiare il risultato")),
+                Quick::Cmd(c) => (if crate::i18n::is_english() { c.label_en } else { c.label_it }.to_string(), tr("Comando di Windows: clic per aprire")),
+            };
+            ui.painter().text(pos2(r.left() + 14.0, r.top() + 15.0), Align2::LEFT_CENTER, title, FontId::new(15.0, theme::bold()), p.text);
+            ui.painter().text(pos2(r.left() + 14.0, r.bottom() - 11.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.0), p.text3);
+            if resp.clicked() {
+                run = Some(k);
+            }
+            list_rect.min.y = r.bottom() + 2.0;
+        }
+        if let Some(k) = run {
+            self.run_quick(&ctx, k);
+        }
         if self.preview_open && self.selected().is_some() {
             let pane = Rect::from_min_max(pos2(full.right(), outer.top()), outer.max);
             if pane.width() > 120.0 {
@@ -876,11 +1002,12 @@ impl App {
             let scroll = std::mem::take(&mut self.scroll_to_sel);
             let grouped = cfg.group;
             let fuzzy = res.fuzzy;
+            let exact = res.exact;
             let mut renaming = self.renaming.take();
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
                 if fuzzy {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP_H), Sense::hover());
-                    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, tr("Nessuna corrispondenza esatta: risultati simili"), FontId::proportional(12.0), p.busy);
+                    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, if exact == 0 { tr("Nessuna corrispondenza esatta: risultati simili") } else { tr("Inclusi nomi simili (errori di battitura)") }, FontId::proportional(12.0), p.busy);
                 }
                 let mut last_group: Option<Group> = None;
                 for (i, it) in res.items.iter().enumerate() {
@@ -896,6 +1023,58 @@ impl App {
                 }
             });
             self.renaming = renaming;
+        } else if self.query.trim().is_empty() && (!crate::assist::saved().is_empty() || !crate::assist::history().is_empty()) {
+            // Empty box: saved searches (Alt+1..9) and recent ones.
+            let saved = crate::assist::saved();
+            let history = crate::assist::history();
+            let mut pick: Option<String> = None;
+            let mut clear = false;
+            let mut unsave: Option<String> = None;
+            let mut child = ui.new_child(UiBuilder::new().max_rect(list_rect.shrink2(vec2(10.0, 4.0))));
+            egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+                if !saved.is_empty() {
+                    ui.label(RichText::new(tr("Ricerche salvate")).size(12.0).color(p.text3).strong());
+                    for (k, q) in saved.iter().enumerate() {
+                        let keys = if k < 9 { format!("Alt+{}", k + 1) } else { String::new() };
+                        let b = ui.add(egui::Button::new(RichText::new(format!("        {q}")).size(14.0).color(p.text)).frame(false).shortcut_text(keys).min_size(vec2(ui.available_width(), 28.0)));
+                        paint_star(ui.painter(), pos2(b.rect.left() + 12.0, b.rect.center().y), 6.5, true, p.accent);
+                        if b.clicked() {
+                            pick = Some(q.clone());
+                        }
+                        b.context_menu(|ui| {
+                            if ui.button(tr("Rimuovi dalle salvate")).clicked() {
+                                unsave = Some(q.clone());
+                                ui.close();
+                            }
+                        });
+                    }
+                    ui.add_space(10.0);
+                }
+                if !history.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr("Ricerche recenti")).size(12.0).color(p.text3).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Button::new(RichText::new(tr("Cancella")).size(11.5).color(p.text3)).frame(false)).clicked() {
+                                clear = true;
+                            }
+                        });
+                    });
+                    for q in history.iter().take(15) {
+                        if ui.add(egui::Button::new(RichText::new(q).size(14.0).color(p.text2)).frame(false).min_size(vec2(ui.available_width(), 28.0))).clicked() {
+                            pick = Some(q.clone());
+                        }
+                    }
+                }
+            });
+            if let Some(q) = unsave {
+                crate::assist::toggle_saved(&q);
+            }
+            if clear {
+                crate::assist::clear_history();
+            }
+            if let Some(q) = pick {
+                self.set_query(&ctx, &q);
+            }
         } else {
             let (title, sub) = empty_text(&self.query, &self.cats, status, self.results.as_ref());
             let c = pos2(full.center().x, list_rect.top() + 90.0);
@@ -910,6 +1089,31 @@ impl App {
                 }
             }
         }
+        // ---------- suggestions under the search box ----------
+        // Hidden once the user moves into the results or opens a preview.
+        let sugg = if !self.list_mode && !self.preview_open { self.suggestions() } else { Vec::new() };
+        if !sugg.is_empty() {
+            let mut picked = None;
+            egui::Area::new(egui::Id::unique("suggestions"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos2(capsule.left() + 6.0, capsule.bottom() + 4.0))
+                .show(&ctx, |ui| {
+                    egui::Frame::new().fill(p.menu).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, p.line)).inner_margin(6.0).show(ui, |ui| {
+                        ui.set_width(capsule.width() - 12.0);
+                        for (k, sg) in sugg.iter().enumerate() {
+                            let text = RichText::new(&sg.label).size(13.5).color(p.text);
+                            let b = ui.add(egui::Button::new(text).frame(false).shortcut_text(if k == 0 { "Tab" } else { "" }).min_size(vec2(ui.available_width(), 26.0)));
+                            if b.clicked() {
+                                picked = Some(sg.query.clone());
+                            }
+                        }
+                    });
+                });
+            if let Some(q) = picked {
+                self.accept_suggestion(&ctx, &q);
+            }
+        }
+
         // ---------- "Altro": the other file types ----------
         if self.more_open {
             if let Some(tile) = more_tile {
@@ -1042,11 +1246,25 @@ impl App {
         } else if let Some(pv) = pv.as_ref().filter(|v| v.text.is_some()) {
             let text = pv.text.as_deref().unwrap_or_default();
             let font = if pv.mono { FontId::monospace(12.0 * zoom) } else { FontId::proportional(14.0 * zoom) };
+            let terms = highlight_terms(&self.query);
+            let scroll_key = format!("{path}\n{}", self.query);
+            let first_time = self.pv_scrolled.as_deref() != Some(scroll_key.as_str());
+            let mut scrolled = false;
             egui::ScrollArea::both().id_salt(("pvt", &path)).auto_shrink(false).show(&mut child, |ui| {
                 let wrap = if pv.mono { f32::INFINITY } else { inner_w - 16.0 };
-                let job = LayoutJob::simple(text.to_string(), font, p.text, wrap);
-                ui.label(job);
+                // The searched words are marked; the first one is scrolled into view.
+                let (job, first) = marked_text(text, &terms, font, wrap, p);
+                let galley = ui.painter().layout_job(job);
+                let resp = ui.add(egui::Label::new(galley.clone()));
+                if let (true, Some(ch)) = (first_time, first) {
+                    let at = galley.pos_from_cursor(egui::text::CCursor::new(ch)).translate(resp.rect.min.to_vec2());
+                    ui.scroll_to_rect(at.expand(4.0), Some(egui::Align::Center));
+                    scrolled = true;
+                }
             });
+            if first_time && (scrolled || terms.is_empty()) {
+                self.pv_scrolled = Some(scroll_key);
+            }
         } else {
             let icon = Rect::from_center_size(body.center() - vec2(0.0, 20.0), vec2(128.0, 128.0));
             draw_icon(&ui.painter_at(body), icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
@@ -1495,6 +1713,25 @@ fn paint_backdrop(painter: &egui::Painter, r: Rect, p: &Palette) {
     painter.rect_stroke(r.shrink(0.5), radius, Stroke::new(1.0, p.edge), StrokeKind::Inside);
 }
 
+/// A five-pointed star, filled or outlined.
+fn paint_star(painter: &egui::Painter, c: Pos2, r: f32, filled: bool, color: Color32) {
+    let pts: Vec<Pos2> = (0..10)
+        .map(|k| {
+            let a = std::f32::consts::PI * (k as f32) / 5.0 - std::f32::consts::FRAC_PI_2;
+            let rr = if k % 2 == 0 { r } else { r * 0.45 };
+            c + vec2(a.cos() * rr, a.sin() * rr)
+        })
+        .collect();
+    if filled {
+        // Convex fan from the centre: the star itself is not convex.
+        for k in 0..10 {
+            painter.add(egui::Shape::convex_polygon(vec![c, pts[k], pts[(k + 1) % 10]], color, Stroke::NONE));
+        }
+    } else {
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.4, color)));
+    }
+}
+
 fn paint_magnifier(painter: &egui::Painter, c: Pos2, color: Color32) {
     let stroke = Stroke::new(2.2, color);
     painter.circle_stroke(c - vec2(2.0, 2.0), 7.0, stroke);
@@ -1921,6 +2158,38 @@ fn highlight_terms(query: &str) -> Vec<String> {
         .map(|t| t.to_lowercase())
         .filter(|t| t != "or")
         .collect()
+}
+
+/// Preview text with the searched words marked. Also returns the character
+/// index of the first match.
+fn marked_text(text: &str, terms: &[String], font: FontId, wrap: f32, p: &Palette) -> (LayoutJob, Option<usize>) {
+    let normal = TextFormat { font_id: font.clone(), color: p.text, ..Default::default() };
+    let marked = TextFormat { font_id: font, color: p.text, background: p.mark.gamma_multiply(0.35), ..Default::default() };
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    // ASCII lowercase keeps byte offsets identical to the original text.
+    let lower = text.to_ascii_lowercase();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for t in terms.iter().filter(|t| !t.is_empty()) {
+        let t = t.to_ascii_lowercase();
+        for (pos, _) in lower.match_indices(t.as_str()).take(2000) {
+            spans.push((pos, pos + t.len()));
+        }
+    }
+    spans.sort_unstable();
+    let mut at = 0;
+    let mut first = None;
+    for (a, b) in spans {
+        if a < at || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
+            continue;
+        }
+        first.get_or_insert_with(|| text[..a].chars().count());
+        job.append(&text[at..a], 0.0, normal.clone());
+        job.append(&text[a..b], 0.0, marked.clone());
+        at = b;
+    }
+    job.append(&text[at..], 0.0, normal);
+    (job, first)
 }
 
 fn highlight(name: &str, terms: &[String], p: &Palette) -> LayoutJob {

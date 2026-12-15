@@ -53,6 +53,8 @@ pub struct Results {
     pub items: Vec<Item>,
     pub took_ms: f64,
     pub fuzzy: bool,
+    /// Matches without typos, when `fuzzy`.
+    pub exact: usize,
     pub errors: Vec<String>,
 }
 
@@ -198,6 +200,7 @@ impl Engine {
             items,
             took_ms: t0.elapsed().as_secs_f64() * 1000.0,
             fuzzy: hits.fuzzy,
+            exact: hits.exact,
             errors: q.errors,
         }
     }
