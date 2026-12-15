@@ -4,7 +4,7 @@
 //! thread; the UI asks again on the next frame until the preview is ready.
 
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 
@@ -17,6 +17,8 @@ pub struct Preview {
     pub mono: bool,
     /// More pages exist than were rendered.
     pub truncated: bool,
+    /// Only the first page of a PDF, shown while the rest is rendered.
+    partial: bool,
 }
 
 /// PDF pages rendered at most, and their width in pixels.
@@ -29,10 +31,41 @@ struct Key {
     big: bool,
 }
 
+enum Msg {
+    /// The item on screen: render it fully, first.
+    Show(Key),
+    /// Its neighbours: render them quickly (first PDF page) in idle time,
+    /// so moving through the results shows them at once.
+    Prefetch(Vec<Key>),
+}
+
+/// Previews kept in memory.
+const CACHE: usize = 32;
+
+#[derive(Default)]
+struct Cache {
+    map: HashMap<Key, Arc<Preview>>,
+    order: VecDeque<Key>,
+}
+
+impl Cache {
+    fn insert(&mut self, k: Key, p: Preview) {
+        self.order.retain(|o| o != &k);
+        self.order.push_back(k.clone());
+        self.map.insert(k, Arc::new(p));
+        while self.order.len() > CACHE {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
+}
+
 pub struct Previewer {
-    tx: Sender<Key>,
-    done: Arc<Mutex<HashMap<Key, Arc<Preview>>>>,
+    tx: Sender<Msg>,
+    done: Arc<Mutex<Cache>>,
     asked: Mutex<Option<Key>>,
+    prefetched: Mutex<Vec<String>>,
 }
 
 const TEXT_EXTS: &[&str] = &[
@@ -41,10 +74,14 @@ const TEXT_EXTS: &[&str] = &[
     "rb", "kt", "swift", "lua", "dart", "vue", "tex", "bas", "vbs", "reg", "srt",
 ];
 
+fn px(k: &Key) -> u32 {
+    if k.big { 1600 } else { 1200 }
+}
+
 impl Previewer {
     pub fn new(ctx: egui::Context) -> Self {
-        let (tx, rx) = channel::<Key>();
-        let done: Arc<Mutex<HashMap<Key, Arc<Preview>>>> = Arc::default();
+        let (tx, rx) = channel::<Msg>();
+        let done: Arc<Mutex<Cache>> = Arc::default();
         let out = done.clone();
         std::thread::spawn(move || {
             #[cfg(windows)]
@@ -52,46 +89,91 @@ impl Previewer {
                 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             }
-            while let Ok(mut key) = rx.recv() {
-                // Skip to the newest request when the user moves quickly.
-                while let Ok(k) = rx.try_recv() {
-                    key = k;
+            let mut want: Option<Key> = None;
+            let mut queue: VecDeque<Key> = VecDeque::new();
+            let take = |m: Msg, want: &mut Option<Key>, queue: &mut VecDeque<Key>| match m {
+                Msg::Show(k) => *want = Some(k),
+                Msg::Prefetch(v) => *queue = v.into(),
+            };
+            loop {
+                // Wait only when there is nothing to do.
+                if want.is_none() && queue.is_empty() {
+                    match rx.recv() {
+                        Ok(m) => take(m, &mut want, &mut queue),
+                        Err(_) => return,
+                    }
                 }
-                if out.lock().contains_key(&key) {
-                    continue;
+                while let Ok(m) = rx.try_recv() {
+                    take(m, &mut want, &mut queue);
                 }
-                let p = build(&key.path, if key.big { 1600 } else { 1200 });
-                let mut map = out.lock();
-                if map.len() > 6 {
-                    map.clear();
+                let cached = |k: &Key| out.lock().map.get(k).map(|p| p.partial);
+                if let Some(key) = want.take() {
+                    match cached(&key) {
+                        Some(false) => continue,
+                        None => {
+                            // First page right away, the rest after.
+                            let quick = build(&key.path, px(&key), 1);
+                            let more = quick.partial;
+                            out.lock().insert(key.clone(), quick);
+                            ctx.request_repaint();
+                            if !more {
+                                continue;
+                            }
+                            // The user moved on: do not render pages nobody sees.
+                            if let Ok(m) = rx.try_recv() {
+                                take(m, &mut want, &mut queue);
+                                if want.as_ref().is_some_and(|w| w != &key) {
+                                    continue;
+                                }
+                            }
+                        }
+                        Some(true) => {}
+                    }
+                    let full = build(&key.path, px(&key), PDF_PAGES);
+                    out.lock().insert(key, full);
+                    ctx.request_repaint();
+                } else if let Some(key) = queue.pop_front() {
+                    if cached(&key).is_none() {
+                        let p = build(&key.path, px(&key), 1);
+                        out.lock().insert(key, p);
+                    }
                 }
-                map.insert(key, Arc::new(p));
-                drop(map);
-                ctx.request_repaint();
             }
         });
-        Previewer { tx, done, asked: Mutex::new(None) }
+        Previewer { tx, done, asked: Mutex::new(None), prefetched: Mutex::default() }
     }
 
-    /// Returns the preview if ready; otherwise requests it and returns None.
+    /// Returns the preview if ready (perhaps only its first page while the
+    /// rest renders); otherwise requests it and returns None.
     pub fn get(&self, path: &str, big: bool) -> Option<Arc<Preview>> {
         let key = Key { path: path.to_string(), big };
-        if let Some(p) = self.done.lock().get(&key) {
-            return Some(p.clone());
+        let found = self.done.lock().map.get(&key).cloned();
+        if found.as_ref().is_some_and(|p| !p.partial) {
+            return found;
         }
         let mut asked = self.asked.lock();
         if asked.as_ref() != Some(&key) {
             *asked = Some(key.clone());
-            let _ = self.tx.send(key);
+            let _ = self.tx.send(Msg::Show(key));
         }
-        None
+        found
+    }
+
+    /// Prepares previews of these items (nearest first) in the background.
+    pub fn prefetch(&self, paths: Vec<String>) {
+        let mut last = self.prefetched.lock();
+        if *last == paths {
+            return;
+        }
+        *last = paths.clone();
+        let _ = self.tx.send(Msg::Prefetch(paths.into_iter().map(|path| Key { path, big: false }).collect()));
     }
 }
 
-fn build(path: &str, px: u32) -> Preview {
+fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
     let meta = std::fs::metadata(path).ok();
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false };
+    let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false };
     let Some(meta) = meta else { return out };
     if meta.is_dir() {
         // A folder: its contents, folders first.
@@ -103,10 +185,11 @@ fn build(path: &str, px: u32) -> Preview {
         return out;
     }
     if ext == "pdf" {
-        let (pages, more) = pdf_pages(path);
+        let (pages, more) = pdf_pages(path, pdf_pages_max);
         if !pages.is_empty() {
             out.pages = pages;
             out.truncated = more;
+            out.partial = more && pdf_pages_max < PDF_PAGES;
             return out;
         }
     }
@@ -202,7 +285,7 @@ fn thumbnail(path: &str, px: u32) -> Option<egui::ColorImage> {
 
 /// Renders the first pages of a PDF with the PDF engine built into Windows.
 #[cfg(windows)]
-fn pdf_pages(path: &str) -> (Vec<egui::ColorImage>, bool) {
+fn pdf_pages(path: &str, max: u32) -> (Vec<egui::ColorImage>, bool) {
     use windows::core::HSTRING;
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
     use windows::Storage::StorageFile;
@@ -213,7 +296,7 @@ fn pdf_pages(path: &str) -> (Vec<egui::ColorImage>, bool) {
         let doc = PdfDocument::LoadFromFileAsync(&file)?.join()?;
         let count = doc.PageCount()?;
         let mut pages = Vec::new();
-        for i in 0..count.min(PDF_PAGES) {
+        for i in 0..count.min(max) {
             let page = doc.GetPage(i)?;
             let stream = InMemoryRandomAccessStream::new()?;
             let opts = PdfPageRenderOptions::new()?;
@@ -230,12 +313,12 @@ fn pdf_pages(path: &str) -> (Vec<egui::ColorImage>, bool) {
                 pages.push(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()));
             }
         }
-        Ok((pages, count > PDF_PAGES))
+        Ok((pages, count > max))
     };
     render().unwrap_or_default()
 }
 
 #[cfg(not(windows))]
-fn pdf_pages(_: &str) -> (Vec<egui::ColorImage>, bool) {
+fn pdf_pages(_: &str, _: u32) -> (Vec<egui::ColorImage>, bool) {
     (Vec::new(), false)
 }

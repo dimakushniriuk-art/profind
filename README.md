@@ -28,7 +28,9 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - Scrivi una o più parole: compaiono i file e le cartelle che le contengono nel nome e, sotto, i file che le contengono nel testo.
 - Filtri in alto: Cartelle, PDF, Documenti, Fogli, Presentazioni, Immagini, Video, Audio, Archivi, Codice, Eseguibili. Clic = un filtro, **Ctrl+clic** ne aggiunge altri. Visibilità e ordine si scelgono nelle impostazioni.
 - Ordinamento per nome, data, dimensione, tipo o percorso; raggruppamento predefinito cartelle, poi file, poi immagini.
-- **Invio** apre, **Ctrl+Invio** mostra nella cartella, **Ctrl+C** copia il percorso, **F2** rinomina, **Canc** sposta nel cestino, **Spazio** anteprima grande, tasto destro per il menu completo.
+- **Doppio clic** o **Invio** apre, **Ctrl+Invio** mostra nella cartella, **Ctrl+C** copia il percorso, **F2** rinomina, **Canc** sposta nel cestino, tasto destro per il menu completo.
+- **Ctrl+Shift+C** copia il file e **Ctrl+Shift+X** lo taglia, da incollare in Esplora file, in una mail o in una chat; **Ctrl+Shift+K** lo copia e **Ctrl+Shift+M** lo sposta in una cartella a scelta.
+- I file che apri spesso e di recente salgono in cima ai risultati.
 
 ### Ricerca avanzata
 
@@ -52,6 +54,8 @@ Se non trova nulla, Scovo prova da solo a correggere gli errori di battitura.
 ## Indice
 
 - **Nomi**: legge direttamente la tabella NTFS (MFT) di ogni disco e segue le modifiche in tempo reale tramite il journal USN. Dischi non NTFS, esterni e di rete vengono scansionati periodicamente.
+- L'indice dei nomi viene salvato su disco (compresso, circa 40 byte per file): al riavvio la ricerca è pronta subito (circa 0,4 secondi per 3 milioni di file nei test), mentre l'aggiornamento completo prosegue in background.
+- **OCR** (facoltativo): legge il testo di immagini e PDF scansionati a 300 dpi, ingrandisce le immagini piccole e riprova le pagine girate di lato.
 - **Contenuto**: testo e codice, PDF, Word/Excel/PowerPoint, OpenDocument. Cartelle, dimensione massima per file e spazio massimo dell'indice si scelgono nelle impostazioni.
 - **OCR** (facoltativo, spento di default): legge il testo nelle immagini e nei PDF scansionati con il motore OCR integrato in Windows, nelle lingue installate.
 - **Ricerca per significato** (facoltativa, spenta di default): trova documenti che parlano di ciò che cerchi anche con parole diverse (es. "contratto affitto" trova "locazione"). Usa il modello [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (licenza MIT, circa 470 MB), scaricato una sola volta su richiesta e poi eseguito sul PC, senza internet.
@@ -73,7 +77,7 @@ Windows 10 22H2 o Windows 11, x64 o ARM64. Schermi ad alta risoluzione e più mo
 
 ## Limiti noti
 
-- Poiché Scovo gira come amministratore, Windows non permette di trascinare i file dai risultati verso Esplora file (che non è amministratore). Usa **Ctrl+C** sul percorso o "Mostra nella cartella".
+- Poiché Scovo gira come amministratore, Windows non permette di trascinare i file dai risultati verso Esplora file (che non è amministratore). Usa **Ctrl+Shift+C** e incolla, oppure "Mostra nella cartella".
 - Gli exe non sono ancora firmati digitalmente: al primo avvio SmartScreen può mostrare un avviso.
 
 ## Sviluppo

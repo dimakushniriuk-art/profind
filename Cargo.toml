@@ -30,6 +30,8 @@ candle-nn = "0.11"
 candle-transformers = "0.11"
 # Without the C regex engine (onig): pure-Rust fancy-regex.
 tokenizers = { version = "0.23", default-features = false, features = ["unstable_wasm"] }
+# Fast pure-Rust compression for the saved index.
+lz4_flex = "0.14"
 sha2 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
@@ -55,6 +57,9 @@ windows-sys = { version = "0.101", features = [
   "Win32_Graphics_Gdi",
   "Win32_Globalization",
   "Win32_System_Registry",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
 ] }
 
 # Development builds on Linux only.

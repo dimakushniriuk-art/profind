@@ -21,6 +21,7 @@ mod os_ui;
 mod platform;
 mod preview;
 mod query;
+mod recent;
 mod search;
 mod semantic;
 mod theme;

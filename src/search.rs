@@ -37,6 +37,8 @@ pub fn run(ix: &Index, q: &Query, order: Order<'_>, limit: usize) -> Hits {
 
 fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) -> Hits {
     let cfg = order.cfg;
+    let recent = crate::recent::get();
+    let now = crate::recent::now_secs();
     let mut matches: Vec<(u32, u32)> = ix
         .entries
         .par_iter()
@@ -88,7 +90,13 @@ fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) 
             }
             let g = Group::of(e.is_dir(), e.cat);
             let rank = cfg.group_rank(g) as u32;
-            Some(((rank << 29) | score(name, q) | ((g as u32) << 27), i as u32))
+            // Files opened often and recently come first (bits 19-21).
+            let frec = if recent.has_name(name) {
+                recent.level(&ix.full_path(i as u32).to_lowercase(), now)
+            } else {
+                7
+            };
+            Some(((rank << 29) | (frec << 19) | score(name, q) | ((g as u32) << 27), i as u32))
         })
         .collect();
 
@@ -305,6 +313,14 @@ mod bench {
         let t = Instant::now();
         ix.add_records(root, 0, recs);
         println!("index build: {:?} ({} entries)", t.elapsed(), ix.len());
+        let snap = std::env::temp_dir().join("scovo-bench.bin");
+        let t = Instant::now();
+        ix.save(&snap, 1).unwrap();
+        println!("snapshot save: {:?} ({} MB)", t.elapsed(), std::fs::metadata(&snap).unwrap().len() >> 20);
+        let t = Instant::now();
+        let back = Index::load(&snap, 1).unwrap();
+        println!("snapshot load: {:?} ({} entries)", t.elapsed(), back.len());
+        let _ = std::fs::remove_file(snap);
         let mut cfg = Config::default();
         let cases = ["warmup", "fattura", "fattura 123", "type:immagine vacanze", "zzz", "a", "*.pdf", "size:>9mb", "fatrura", "path:report"];
         for q in cases {
