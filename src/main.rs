@@ -24,9 +24,11 @@ mod ocr;
 #[cfg(windows)]
 mod os_ui;
 mod platform;
+mod player;
 mod preview;
 mod query;
 mod recent;
+mod rich;
 mod search;
 mod tags;
 mod dupes;

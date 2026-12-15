@@ -114,6 +114,8 @@ enum RowAction {
     Zip,
     Favorite,
     Tags,
+    /// Two files side by side, differences marked.
+    Compare,
     /// Dragged out of the list, into Explorer or another app.
     Drag,
 }
@@ -161,6 +163,14 @@ pub struct App {
     pv_scrolled: Option<String>,
     /// Which match of the searched words the text preview shows.
     pv_hit: usize,
+    /// Audio or video playing in the preview, and its current frame.
+    player: Option<crate::player::Player>,
+    player_tex: Option<egui::TextureHandle>,
+    player_seen: u64,
+    /// Table preview: shown table, sorted column and direction.
+    table_view: (String, usize, Option<(usize, bool)>),
+    /// Two files compared side by side.
+    diff: Option<(String, String, Vec<crate::rich::DiffLine>)>,
     /// For the fade-in of the window and of new results.
     shown_at: std::time::Instant,
     results_at: std::time::Instant,
@@ -261,6 +271,17 @@ impl App {
             sugg_off: None,
             pv_scrolled: None,
             pv_hit: 0,
+            player: None,
+            player_tex: None,
+            player_seen: 0,
+            table_view: (String::new(), 0, None),
+            // Development screenshots only: SCOVO_DIFF=fileA|fileB.
+            diff: std::env::var("SCOVO_DIFF").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| {
+                let (a, b) = v.split_once('|')?;
+                let (ta, tb) = (std::fs::read_to_string(a).ok()?, std::fs::read_to_string(b).ok()?);
+                let name = |p: &str| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                Some((name(a), name(b), crate::rich::diff(&ta, &tb)))
+            }),
             shown_at: std::time::Instant::now(),
             results_at: std::time::Instant::now(),
             anim_off: platform::animations_off(),
@@ -378,6 +399,25 @@ impl App {
         let what = if many { format!("{} {}", targets.len(), tr("elementi")) } else { name.clone() };
         match a {
             RowAction::Select => {}
+            RowAction::Compare => {
+                if let [a, b] = targets.as_slice() {
+                    let read = |p: &str| -> String {
+                        let path = std::path::Path::new(p);
+                        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                        if crate::extract::supported(&ext, false) {
+                            if let Some(t) = crate::extract::extract(path, false) {
+                                return t;
+                            }
+                        }
+                        let bytes = std::fs::read(p).unwrap_or_default();
+                        String::from_utf8_lossy(&bytes[..bytes.len().min(4 << 20)]).into_owned()
+                    };
+                    let lines = crate::rich::diff(&read(a), &read(b));
+                    let name = |p: &str| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.diff = Some((name(a), name(b), lines));
+                    self.preview_open = true;
+                }
+            }
             RowAction::Drag => {
                 platform::drag_out(&targets);
                 // Windows took the mouse-up during the drag: forget the press.
@@ -1382,6 +1422,9 @@ impl App {
                     act = Some(a);
                 }
             }
+            if self.marked.len() == 2 && child.button(tr("Confronta")).on_hover_text(tr("Mostra le differenze tra i due file")).clicked() {
+                act = Some(RowAction::Compare);
+            }
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("×").on_hover_text(tr("Annulla la selezione (Esc)")).clicked() {
                     self.marked.clear();
@@ -1403,7 +1446,7 @@ impl App {
                 self.act(&ctx, a);
             }
         }
-        if self.preview_open && self.selected().is_some() {
+        if self.preview_open && (self.selected().is_some() || self.diff.is_some()) {
             let pane = Rect::from_min_max(pos2(full.right(), outer.top()), outer.max);
             if pane.width() > 120.0 {
                 ui.painter().vline(full.right(), outer.y_range().shrink(14.0), Stroke::new(1.0, p.line));
@@ -1674,6 +1717,7 @@ impl App {
                     self.zoom = 1.0;
                 }
                 self.preview_open = self.marked.len() <= 1;
+                self.diff = None;
             } else if !self.marked.is_empty() && !self.marked.contains(&i) {
                 // Right-click on an unmarked row acts on that row only.
                 self.marked.clear();
@@ -1707,7 +1751,16 @@ impl App {
     /// scrollable, zoomable with Ctrl+wheel or the buttons.
     fn preview_pane(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
         let ctx = ui.ctx().clone();
+        if self.diff.is_some() {
+            self.diff_view(ui, r, p);
+            return;
+        }
         let Some((path, name, c, is_dir)) = self.selected().map(|i| (i.path.clone(), i.name.clone(), i.cat, i.is_dir)) else { return };
+        // Another file selected: stop what was playing.
+        if self.player.as_ref().is_some_and(|pl| pl.path != path) {
+            self.player = None;
+            self.player_tex = None;
+        }
 
         // Title and zoom buttons.
         let title_h = 40.0;
@@ -1769,7 +1822,20 @@ impl App {
         ui.painter().rect_filled(body, CornerRadius::same(12), p.chip);
         let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink(6.0)));
         let inner_w = body.width() - 12.0;
-        if !tex.is_empty() {
+        let rich = pv.as_ref().map(|v| match &v.rich {
+            crate::rich::Rich::Tables(_) => 1,
+            crate::rich::Rich::Media { .. } => 2,
+            _ => 0,
+        });
+        if rich == Some(1) {
+            if let Some(v) = &pv {
+                self.table_view(&mut child, v, &path, p);
+            }
+        } else if rich == Some(2) {
+            if let Some(v) = pv.clone() {
+                self.media_view(&mut child, &ctx, &path, &v, tex.first(), inner_w, p);
+            }
+        } else if !tex.is_empty() {
             let truncated = pv.as_ref().is_some_and(|v| v.truncated);
             let mut tops = Vec::with_capacity(tex.len());
             let out = egui::ScrollArea::both().id_salt(("pv", &path)).auto_shrink(false).show(&mut child, |ui| {
@@ -1809,7 +1875,12 @@ impl App {
             egui::ScrollArea::both().id_salt(("pvt", &path)).auto_shrink(false).show(&mut child, |ui| {
                 let wrap = if pv.mono { f32::INFINITY } else { inner_w - 16.0 };
                 // The searched words are marked; the first one is scrolled into view.
-                let (job, hits) = marked_text(text, &terms, font, wrap, p);
+                let dark = ui.visuals().dark_mode;
+                let (job, hits) = match &pv.rich {
+                    crate::rich::Rich::Code(spans) => code_text(text, spans, dark, &terms, font, wrap, p),
+                    crate::rich::Rich::Markdown => (crate::rich::markdown_job(text, 14.5 * zoom, wrap, p.text, p.accent, p.text2), Vec::new()),
+                    _ => marked_text(text, &terms, font, wrap, p),
+                };
                 hits_n = hits.len();
                 let galley = ui.painter().layout_job(job);
                 let resp = ui.add(egui::Label::new(galley.clone()));
@@ -1887,6 +1958,239 @@ impl App {
             self.pv_hit = if back { (self.pv_hit + hits - 1) % hits } else { (self.pv_hit + 1) % hits };
             self.pv_jump = true;
             ctx.request_repaint();
+        }
+    }
+
+    /// CSV and Access tables: a grid; click a column header to sort.
+    fn table_view(&mut self, ui: &mut egui::Ui, pv: &crate::preview::Preview, path: &str, p: &Palette) {
+        let crate::rich::Rich::Tables(tables) = &pv.rich else { return };
+        if self.table_view.0 != path {
+            self.table_view = (path.to_string(), 0, None);
+        }
+        let sheet = self.table_view.1.min(tables.len().saturating_sub(1));
+        if tables.len() > 1 {
+            egui::ScrollArea::horizontal().id_salt(("sheets", path)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (k, t) in tables.iter().enumerate() {
+                        if ui.selectable_label(k == sheet, &t.name).clicked() {
+                            self.table_view.1 = k;
+                            self.table_view.2 = None;
+                        }
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        let Some(t) = tables.get(sheet) else { return };
+        let mut order: Vec<usize> = (0..t.rows.len()).collect();
+        if let Some((col, asc)) = self.table_view.2 {
+            order.sort_by(|&a, &b| {
+                let o = crate::rich::cell_cmp(t.rows[a].get(col).map_or("", String::as_str), t.rows[b].get(col).map_or("", String::as_str));
+                if asc { o } else { o.reverse() }
+            });
+        }
+        let info = if t.more > 0 { format!("{} {} · {} {}", thousands(t.rows.len() as u64), tr("righe mostrate"), thousands(t.more as u64), tr("altre")) } else { format!("{} {}", thousands(t.rows.len() as u64), tr("righe")) };
+        ui.label(RichText::new(info).size(12.5).color(p.text2));
+        let mut click = None;
+        egui::ScrollArea::both().id_salt(("table", path, sheet)).auto_shrink(false).show(ui, |ui| {
+            egui::Grid::new(("grid", path, sheet)).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                for (k, h) in t.header.iter().enumerate() {
+                    let arrow = match self.table_view.2 {
+                        Some((c, true)) if c == k => " ▲",
+                        Some((c, false)) if c == k => " ▼",
+                        _ => "",
+                    };
+                    if ui.add(egui::Button::new(RichText::new(format!("{h}{arrow}")).strong().size(13.0)).frame(false)).on_hover_text(tr("Clic per ordinare")).clicked() {
+                        click = Some(k);
+                    }
+                }
+                ui.end_row();
+                for &i in order.iter().take(2000) {
+                    for k in 0..t.header.len().max(t.rows[i].len()) {
+                        let cell = t.rows[i].get(k).map_or("", String::as_str);
+                        let short: String = cell.chars().take(80).collect();
+                        let resp = ui.label(RichText::new(short).size(13.0));
+                        if cell.chars().count() > 80 {
+                            resp.on_hover_text(cell);
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(k) = click {
+            self.table_view.2 = match self.table_view.2 {
+                Some((c, true)) if c == k => Some((k, false)),
+                Some((c, false)) if c == k => None,
+                _ => Some((k, true)),
+            };
+        }
+    }
+
+    /// Audio and video: picture or cover, play/pause, position bar, time.
+    fn media_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, path: &str, pv: &crate::preview::Preview, poster: Option<&egui::TextureHandle>, width: f32, p: &Palette) {
+        let crate::rich::Rich::Media { video, seconds } = pv.rich else { return };
+        if let Some(pl) = &self.player {
+            if let Some(img) = pl.take_frame(&mut self.player_seen) {
+                match &mut self.player_tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => self.player_tex = Some(ctx.load_texture("video-frame", img, egui::TextureOptions::LINEAR)),
+                }
+            }
+            if pl.playing() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+        let pic = self.player_tex.as_ref().or(poster);
+        let avail = ui.available_size();
+        let controls_h = 64.0;
+        if let Some(t) = pic {
+            let size = t.resolution_vec2();
+            let s = ((width - 10.0) / size.x).min((avail.y - controls_h) / size.y).min(if video { 4.0 } else { 1.0 });
+            let resp = ui.vertical_centered(|ui| ui.add(egui::Image::new((t.id(), size * s)).corner_radius(6).sense(Sense::click()))).inner;
+            if resp.clicked() {
+                self.toggle_play(path, video, seconds, ctx);
+            }
+        } else {
+            // No cover: the file type's own icon.
+            ui.add_space(24.0);
+            let (r, _) = ui.allocate_exact_size(vec2(width, 128.0), Sense::hover());
+            let icon = Rect::from_center_size(r.center(), vec2(128.0, 128.0));
+            let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            draw_icon(&ui.painter_at(r), icon, crate::category::of_name(&name), extension(&name), path, false);
+        }
+        ui.add_space(10.0);
+        let playing = self.player.as_ref().is_some_and(|pl| pl.playing());
+        let (pos, len) = match &self.player {
+            Some(pl) => (pl.position(), pl.length.or(seconds.map(std::time::Duration::from_secs))),
+            None => (std::time::Duration::ZERO, seconds.map(std::time::Duration::from_secs)),
+        };
+        ui.horizontal(|ui| {
+            let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if playing { tr("Pausa") } else { tr("Riproduci") }));
+            ui.painter().circle_filled(r.center(), 20.0, if resp.hovered() { p.accent } else { p.accent_soft });
+            let c = r.center();
+            if playing {
+                for dx in [-5.0, 5.0] {
+                    ui.painter().rect_filled(Rect::from_center_size(c + vec2(dx, 0.0), vec2(5.0, 16.0)), CornerRadius::same(1), p.text);
+                }
+            } else {
+                ui.painter().add(Shape::convex_polygon(vec![c + vec2(-5.0, -9.0), c + vec2(-5.0, 9.0), c + vec2(10.0, 0.0)], p.text, Stroke::NONE));
+            }
+            if resp.clicked() || (ui.input(|i| i.key_pressed(Key::K))) {
+                self.toggle_play(path, video, seconds, ctx);
+            }
+            // Position bar: click or drag to jump.
+            let w = ui.available_width() - 110.0;
+            let (bar, bresp) = ui.allocate_exact_size(vec2(w.max(60.0), 24.0), Sense::click_and_drag());
+            let line = Rect::from_center_size(bar.center(), vec2(bar.width(), 4.0));
+            ui.painter().rect_filled(line, CornerRadius::same(2), p.chip_hover);
+            if let Some(l) = len.filter(|l| !l.is_zero()) {
+                let f = (pos.as_secs_f32() / l.as_secs_f32()).clamp(0.0, 1.0);
+                ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width() * f, 4.0)), CornerRadius::same(2), p.accent);
+                ui.painter().circle_filled(pos2(line.left() + line.width() * f, line.center().y), 6.0, p.text);
+                if let Some(at) = bresp.interact_pointer_pos().filter(|_| bresp.clicked() || bresp.dragged()) {
+                    let to = l.mul_f32(((at.x - line.left()) / line.width()).clamp(0.0, 1.0));
+                    if self.player.is_none() {
+                        self.toggle_play(path, video, seconds, ctx);
+                    }
+                    if let Some(pl) = &mut self.player {
+                        pl.seek(to);
+                    }
+                }
+            }
+            let time = match len {
+                Some(l) => format!("{} / {}", crate::player::clock_text(pos), crate::player::clock_text(l)),
+                None => crate::player::clock_text(pos),
+            };
+            ui.label(RichText::new(time).size(12.5).color(p.text2));
+        });
+        if !cfg!(windows) {
+            ui.label(RichText::new(tr("La riproduzione funziona su Windows")).size(12.5).color(p.text3));
+        }
+    }
+
+    fn toggle_play(&mut self, path: &str, video: bool, seconds: Option<u64>, ctx: &egui::Context) {
+        if self.player.is_none() {
+            self.player = crate::player::Player::open(path, video, seconds, ctx.clone());
+            self.player_seen = 0;
+            if self.player.is_none() {
+                self.toast(ctx, tr("Impossibile riprodurre questo file").to_string());
+                return;
+            }
+        }
+        if let Some(pl) = &mut self.player {
+            pl.toggle();
+        }
+    }
+
+    /// Two files side by side: removed lines red on the left, added green on the right.
+    fn diff_view(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
+        let Some((a, b, lines)) = &self.diff else { return };
+        let bar = Rect::from_min_size(r.min, vec2(r.width(), 40.0));
+        let close = Rect::from_center_size(pos2(bar.right() - 16.0, bar.center().y), vec2(28.0, 28.0));
+        let cr = ui.interact(close, ui.scope_id().with("diff-close"), Sense::click()).on_hover_text(tr("Chiudi il confronto (Esc)"));
+        ui.painter().rect_filled(close, CornerRadius::same(8), if cr.hovered() { p.chip_hover } else { p.chip });
+        ui.painter().text(close.center(), Align2::CENTER_CENTER, "×", FontId::proportional(18.0), p.text2);
+        let changed = lines.iter().filter(|l| !matches!(l, crate::rich::DiffLine::Same(_))).count();
+        let title = format!("{a}  ·  {b}");
+        let mut job = LayoutJob::simple(title, FontId::new(15.0, theme::bold()), p.text, bar.width() - 50.0);
+        job.wrap.max_rows = 1;
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(bar.left(), bar.top() + 2.0), g, p.text);
+        let sub = if changed == 0 { tr("I due file sono uguali").to_string() } else { format!("{changed} {}", tr("righe diverse")) };
+        ui.painter().text(pos2(bar.left(), bar.bottom() - 6.0), Align2::LEFT_BOTTOM, sub, FontId::proportional(12.5), p.text2);
+        let body = Rect::from_min_max(pos2(r.left(), bar.bottom() + 6.0), r.max);
+        ui.painter().rect_filled(body, CornerRadius::same(12), p.chip);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink(6.0)));
+        let half = (body.width() - 20.0) / 2.0;
+        let red = Color32::from_rgba_unmultiplied(230, 80, 80, 60);
+        let green = Color32::from_rgba_unmultiplied(80, 200, 110, 60);
+        egui::ScrollArea::both().id_salt("diff").auto_shrink(false).show(&mut child, |ui| {
+            use crate::rich::DiffLine;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let font = FontId::monospace(12.0);
+            let mut i = 0;
+            while i < lines.len() {
+                // A run of removed lines faces the run of added lines after it.
+                let (mut left, mut right): (Vec<(&str, bool)>, Vec<(&str, bool)>) = (Vec::new(), Vec::new());
+                match &lines[i] {
+                    DiffLine::Same(s) => {
+                        left.push((s, false));
+                        right.push((s, false));
+                        i += 1;
+                    }
+                    _ => {
+                        while let Some(DiffLine::Removed(s)) = lines.get(i) {
+                            left.push((s, true));
+                            i += 1;
+                        }
+                        while let Some(DiffLine::Added(s)) = lines.get(i) {
+                            right.push((s, true));
+                            i += 1;
+                        }
+                    }
+                }
+                for k in 0..left.len().max(right.len()) {
+                    ui.horizontal(|ui| {
+                        for (side, bg) in [(left.get(k), red), (right.get(k), green)] {
+                            let (rect, _) = ui.allocate_exact_size(vec2(half, 16.0), Sense::hover());
+                            if let Some((t, changed)) = side {
+                                if *changed {
+                                    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+                                }
+                                let mut job = LayoutJob::simple(t.to_string(), font.clone(), p.text, half - 6.0);
+                                job.wrap.max_rows = 1;
+                                let g = ui.painter().layout_job(job);
+                                ui.painter().galley(rect.min + vec2(4.0, 1.0), g, p.text);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        if cr.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.diff = None;
         }
     }
 
@@ -2962,6 +3266,54 @@ fn marked_text(text: &str, terms: &[String], font: FontId, wrap: f32, p: &Palett
         at = b;
     }
     job.append(&text[at..], 0.0, normal);
+    (job, hits)
+}
+
+/// Code with syntax colours, the searched words marked on top.
+fn code_text(text: &str, spans: &[(std::ops::Range<usize>, [u8; 3], [u8; 3])], dark: bool, terms: &[String], font: FontId, wrap: f32, p: &Palette) -> (LayoutJob, Vec<usize>) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    let lower = text.to_ascii_lowercase();
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    for t in terms.iter().filter(|t| !t.is_empty()) {
+        let t = t.to_ascii_lowercase();
+        marks.extend(lower.match_indices(t.as_str()).take(2000).map(|(a, _)| (a, a + t.len())));
+    }
+    marks.sort_unstable();
+    let hits: Vec<usize> = marks.iter().filter(|(a, _)| text.is_char_boundary(*a)).map(|(a, _)| text[..*a].chars().count()).collect();
+    let marked = |a: usize, b: usize| marks.iter().any(|(x, y)| *x < b && a < *y);
+    let fmt = |color: Color32, mark: bool| TextFormat { font_id: font.clone(), color, background: if mark { p.mark.gamma_multiply(0.35) } else { Color32::TRANSPARENT }, ..Default::default() };
+    let mut at = 0;
+    let push = |job: &mut LayoutJob, a: usize, b: usize, color: Color32| {
+        // Cut the span where a mark starts or ends.
+        let mut cuts: Vec<usize> = vec![a, b];
+        for (x, y) in &marks {
+            for c in [*x, *y] {
+                if c > a && c < b && text.is_char_boundary(c) {
+                    cuts.push(c);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            job.append(&text[w[0]..w[1]], 0.0, fmt(color, marked(w[0], w[1])));
+        }
+    };
+    for (range, d, l) in spans {
+        if range.start < at || range.end > text.len() || !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
+            continue;
+        }
+        if range.start > at {
+            push(&mut job, at, range.start, p.text);
+        }
+        let c = if dark { d } else { l };
+        push(&mut job, range.start, range.end, Color32::from_rgb(c[0], c[1], c[2]));
+        at = range.end;
+    }
+    if at < text.len() {
+        push(&mut job, at, text.len(), p.text);
+    }
     (job, hits)
 }
 
