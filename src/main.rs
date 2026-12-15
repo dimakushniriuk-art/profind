@@ -25,6 +25,7 @@ mod ocr;
 mod os_ui;
 mod platform;
 mod player;
+mod plugins;
 mod preview;
 mod query;
 mod recent;
@@ -80,6 +81,7 @@ fn main() -> eframe::Result {
     }
 
     let cfg = config::Config::load();
+    plugins::reload(&cfg.plugins_off);
     let geom = cfg.window;
     let start_hidden = std::env::args().any(|a| a == "--background");
     let engine = engine::Engine::new(cfg);

@@ -539,6 +539,15 @@ const EN: &[(&str, &str)] = &[
     ("Simili a", "Similar to"),
     ("foto per quello che mostrano", "photos by what they show"),
     ("file simili a un percorso", "files similar to a path"),
+    ("Plugin", "Plugins"),
+    ("Il plugin sta lavorando…", "The plugin is working…"),
+    ("Plugin scritti in Rust e compilati in WebAssembly (.wasm): leggono nuovi tipi di file o aggiungono comandi al menu. Girano isolati, senza accesso a file, rete o sistema.", "Plugins written in Rust and compiled to WebAssembly (.wasm): they read new file types or add commands to the menu. They run isolated, with no access to files, network or system."),
+    ("Nessun plugin installato", "No plugins installed"),
+    ("legge", "reads"),
+    ("comandi:", "commands:"),
+    ("spento", "off"),
+    ("Apri la cartella dei plugin", "Open the plugins folder"),
+    ("Ricarica", "Reload"),
 ];
 
 #[cfg(test)]

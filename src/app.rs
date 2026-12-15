@@ -133,6 +133,8 @@ enum RowAction {
     Shred,
     /// Files that look like this one (photos, documents, names).
     Similar,
+    /// A command from a plugin, by its place in `plugins::commands()`.
+    Plugin(usize),
 }
 
 /// "Copia percorso come": label and how to write the path.
@@ -263,6 +265,8 @@ pub struct App {
     rule_preview: Option<(usize, Vec<(String, String)>)>,
     /// Message from a background job (ZIP), shown as a toast.
     bg_toast: Arc<Mutex<Option<String>>>,
+    /// What a plugin command answered: (title, text, still running).
+    plugin_out: Arc<Mutex<Option<(String, String, bool)>>>,
     /// The keyboard shortcuts page (F1 or "?").
     help_open: bool,
     /// Settings page shown: 0 general, 1 index, 2 contents, 3 results, 4 about.
@@ -383,6 +387,7 @@ impl App {
                 (v.split('|').map(String::from).collect(), r)
             }),
             bg_toast: Default::default(),
+            plugin_out: Default::default(),
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
             settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0) } else { 0 },
             welcome_step: 0,
@@ -564,6 +569,19 @@ impl App {
             RowAction::Rename if many => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Rename => self.renaming = Some((self.sel, name)),
             RowAction::Shred => self.shred_confirm = Some(targets),
+            RowAction::Plugin(k) => {
+                if let Some((plugin, cmd)) = crate::plugins::commands().into_iter().nth(k) {
+                    let out = self.plugin_out.clone();
+                    let title = format!("{} · {}", cmd.label, file_name(&path));
+                    *out.lock() = Some((title.clone(), String::new(), true));
+                    let c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let text = crate::plugins::run(&plugin, &cmd.id, &path).unwrap_or_else(|e| format!("{}: {e}", tr("Errore")));
+                        *out.lock() = Some((title, text, false));
+                        c.request_repaint();
+                    });
+                }
+            }
             RowAction::Similar => {
                 let q = format!("simili:\"{path}\" ");
                 self.set_query(ctx, &q);
@@ -1201,6 +1219,40 @@ impl App {
                 self.shred_confirm = Some(paths);
             }
         }
+        // Answer of a plugin command.
+        let shown = self.plugin_out.lock().clone();
+        if let Some((title, text, running)) = shown {
+            let mut open = true;
+            egui::Window::new(title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 120.0))
+                .default_width(340.0)
+                .show(ctx, |ui| {
+                    if running {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(tr("Il plugin sta lavorando…")).color(p.text2));
+                        });
+                    } else {
+                        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&text).color(p.text)).selectable(true));
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if !running && ui.button(tr("Copia")).clicked() {
+                            ctx.copy_text(text.clone());
+                        }
+                        if ui.button(tr("Chiudi")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            open = false;
+                        }
+                    });
+                });
+            if !open {
+                *self.plugin_out.lock() = None;
+            }
+        }
         // Suspicious activity.
         if self.alert.is_none() {
             if let Some(a) = crate::guard::take().into_iter().next() {
@@ -1711,7 +1763,7 @@ impl App {
                 self.zoom = 1.0;
             }
         }
-        if self.tag_edit.is_some() || self.bulk.is_some() || self.coll_edit.is_some() || self.cleanup.is_some() || self.pin_prompt.is_some() || self.shred_confirm.is_some() || self.alert.is_some() {
+        if self.tag_edit.is_some() || self.bulk.is_some() || self.coll_edit.is_some() || self.cleanup.is_some() || self.pin_prompt.is_some() || self.shred_confirm.is_some() || self.alert.is_some() || self.plugin_out.lock().is_some() {
             return; // the label editor / bulk rename has the keyboard
         }
         // Ctrl+Z undoes the last file operation; with nothing to undo it
@@ -3441,6 +3493,7 @@ impl App {
                 }
                 self.semantic_settings(ui, &mut cfg, p);
                 self.vision_settings(ui, &mut cfg, p);
+                self.plugin_settings(ui, &mut cfg, p);
             }
 
             }
@@ -4389,6 +4442,16 @@ fn row_menu(resp: &egui::Response, it: &Item, look: &RowLook) -> Option<RowActio
         if item(ui, tr("Trova simili"), "Ctrl+Shift+S") {
             action = Some(RowAction::Similar);
         }
+        let cmds = crate::plugins::commands();
+        if !cmds.is_empty() {
+            ui.menu_button(tr("Plugin"), |ui| {
+                for (k, (p, c)) in cmds.iter().enumerate() {
+                    if ui.add(egui::Button::new(&c.label).shortcut_text(&p.info.name)).clicked() {
+                        action = Some(RowAction::Plugin(k));
+                    }
+                }
+            });
+        }
         ui.separator();
         let fav = look.tags.iter().any(|t| t == crate::tags::FAVORITE);
         if item(ui, tr(if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" }), "Ctrl+D") {
@@ -4820,6 +4883,63 @@ impl App {
                 }
             }
         });
+    }
+
+    fn plugin_settings(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &crate::theme::Palette) {
+        section(ui, tr("Plugin"), p);
+        ui.label(RichText::new(tr("Plugin scritti in Rust e compilati in WebAssembly (.wasm): leggono nuovi tipi di file o aggiungono comandi al menu. Girano isolati, senza accesso a file, rete o sistema.")).size(12.5).color(p.text3));
+        let list = crate::plugins::list();
+        let mut changed = false;
+        if list.is_empty() {
+            ui.label(RichText::new(tr("Nessun plugin installato")).color(p.text2));
+        }
+        for (file, info, error) in &list {
+            let mut on = !cfg.plugins_off.iter().any(|o| o.eq_ignore_ascii_case(file));
+            ui.horizontal(|ui| {
+                let label = match info {
+                    Some(i) => format!("{} {}", i.name, i.version),
+                    None => file.clone(),
+                };
+                if ui.checkbox(&mut on, label).changed() {
+                    cfg.plugins_off.retain(|o| !o.eq_ignore_ascii_case(file));
+                    if !on {
+                        cfg.plugins_off.push(file.clone());
+                    }
+                    changed = true;
+                }
+            });
+            let detail = match (info, error) {
+                (_, Some(e)) => format!("{}: {e}", tr("Errore")),
+                (Some(i), _) => {
+                    let mut parts = Vec::new();
+                    if !i.extensions.is_empty() {
+                        parts.push(format!("{} {}", tr("legge"), i.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ")));
+                    }
+                    if !i.commands.is_empty() {
+                        parts.push(format!("{} {}", tr("comandi:"), i.commands.iter().map(|c| c.label.as_str()).collect::<Vec<_>>().join(", ")));
+                    }
+                    parts.join(" · ")
+                }
+                (None, None) => tr("spento").to_string(),
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                ui.label(RichText::new(detail).size(12.5).color(if error.is_some() { Color32::from_rgb(230, 110, 90) } else { p.text3 }));
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.button(tr("Apri la cartella dei plugin")).clicked() {
+                let d = crate::plugins::dir();
+                let _ = std::fs::create_dir_all(&d);
+                platform::open(&d.to_string_lossy());
+            }
+            if ui.button(tr("Ricarica")).clicked() {
+                changed = true;
+            }
+        });
+        if changed {
+            crate::plugins::reload(&cfg.plugins_off);
+        }
     }
 
     fn download_vision(&self) {

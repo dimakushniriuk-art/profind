@@ -65,6 +65,8 @@ pub struct Config {
     pub semantic: bool,
     /// Search inside photos with a local AI model (downloaded on request).
     pub vision: bool,
+    /// Plugin files (`*.wasm`) the user turned off.
+    pub plugins_off: Vec<String>,
     /// Look for new versions on GitHub Releases (install only on request).
     pub check_updates: bool,
     /// Last update check, ms since epoch (checks at most once a day).
@@ -222,6 +224,7 @@ impl Default for Config {
             pause_when_busy: true,
             semantic: false,
             vision: false,
+            plugins_off: Vec::new(),
             check_updates: true,
             last_update_check: 0,
             rules: Vec::new(),

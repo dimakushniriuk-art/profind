@@ -263,6 +263,12 @@ fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
         }
         return out;
     }
+    if crate::plugins::for_extension(e).is_some() {
+        if let Some(t) = crate::plugins::extract(std::path::Path::new(path)) {
+            out.text = Some(t);
+            return out;
+        }
+    }
     if TEXT_EXTS.contains(&e) || e == "dat" || e == "markdown" {
         if let Some(t) = read_text(path) {
             if matches!(e, "md" | "markdown") {

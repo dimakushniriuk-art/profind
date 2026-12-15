@@ -24,7 +24,8 @@ const MAX_MAILBOX_CHARS: usize = 16 * MAX_CHARS;
 const MAX_INNER_BYTES: u64 = 32 << 20;
 
 pub fn supported(ext: &str, ocr: bool) -> bool {
-    TEXT_EXTS.contains(&ext)
+    crate::plugins::for_extension(ext).is_some()
+        || TEXT_EXTS.contains(&ext)
         || DOC_EXTS.contains(&ext)
         || ARCHIVE_EXTS.contains(&ext)
         || MAIL_EXTS.contains(&ext)
@@ -36,6 +37,8 @@ pub fn supported(ext: &str, ocr: bool) -> bool {
 pub fn extract(path: &std::path::Path, ocr: bool) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
     let text = match ext.as_str() {
+        // A plugin for the extension comes first: the user added it on purpose.
+        e if crate::plugins::for_extension(e).is_some() => crate::plugins::extract(path)?,
         "pdf" => {
             let text = pdf(path).unwrap_or_default();
             if ocr && text.trim().len() < 32 {
