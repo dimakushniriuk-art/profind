@@ -317,6 +317,97 @@ mod imp {
         shell("openas", path, None)
     }
 
+    /// Puts a file back from the Recycle Bin. Reads the bin's own records
+    /// (`$I…` files: original path and deletion time) and moves the newest
+    /// matching `$R…` item back.
+    pub fn restore(path: &str) -> bool {
+        let Some(sid) = crate::elevate::user_sid() else { return false };
+        let root: String = path.chars().take(3).collect();
+        let bin = std::path::Path::new(&root).join("$Recycle.Bin").join(sid);
+        let Ok(rd) = std::fs::read_dir(&bin) else { return false };
+        let want = path.to_lowercase();
+        let mut best: Option<(u64, std::path::PathBuf)> = None;
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("$I") {
+                continue;
+            }
+            let Ok(b) = std::fs::read(e.path()) else { continue };
+            if b.len() < 28 {
+                continue;
+            }
+            let version = u64::from_le_bytes(b[0..8].try_into().unwrap());
+            let when = u64::from_le_bytes(b[16..24].try_into().unwrap());
+            // Version 2 (Windows 10+): length, then the path; version 1: fixed 260 chars.
+            let units: Vec<u16> = if version >= 2 {
+                let n = u32::from_le_bytes(b[24..28].try_into().unwrap()) as usize;
+                b.get(28..28 + n * 2).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+            } else {
+                b.get(24..24 + 520).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+            };
+            let orig = String::from_utf16_lossy(&units).trim_end_matches('\0').to_lowercase();
+            if orig == want && best.as_ref().is_none_or(|(t, _)| when > *t) {
+                best = Some((when, e.path()));
+            }
+        }
+        let Some((_, info)) = best else { return false };
+        let data = info.with_file_name(info.file_name().unwrap().to_string_lossy().replacen("$I", "$R", 1));
+        if std::path::Path::new(path).exists() || std::fs::rename(&data, path).is_err() {
+            return false;
+        }
+        let _ = std::fs::remove_file(&info);
+        true
+    }
+
+    /// Windows Terminal in the folder, or PowerShell if it is not installed.
+    pub fn open_terminal(dir: &str) -> bool {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        std::process::Command::new("wt.exe").arg("-d").arg(dir).spawn().is_ok()
+            || std::process::Command::new("powershell.exe").current_dir(dir).creation_flags(CREATE_NEW_CONSOLE).spawn().is_ok()
+    }
+
+    /// The Windows share sheet (mail, nearby sharing, apps) for the files.
+    pub fn share(hwnd: isize, paths: Vec<String>) -> bool {
+        use windows::core::{Interface, HSTRING};
+        use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
+        use windows::Foundation::TypedEventHandler;
+        use windows::Storage::{IStorageItem, StorageFile};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::IDataTransferManagerInterop;
+        let run = || -> windows::core::Result<()> {
+            let items: Vec<Option<IStorageItem>> = paths
+                .iter()
+                .filter_map(|p| StorageFile::GetFileFromPathAsync(&HSTRING::from(p.as_str())).ok()?.join().ok()?.cast::<IStorageItem>().ok())
+                .map(Some)
+                .collect();
+            if items.is_empty() {
+                return Err(windows::core::Error::empty());
+            }
+            let title = if items.len() == 1 {
+                std::path::Path::new(&paths[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            } else {
+                format!("{} file", items.len())
+            };
+            let interop = windows::core::factory::<DataTransferManager, IDataTransferManagerInterop>()?;
+            let hwnd = HWND(hwnd as _);
+            let dtm: DataTransferManager = unsafe { interop.GetForWindow(hwnd)? };
+            let list: windows_collections::IIterable<IStorageItem> = items.into();
+            let list = windows::core::AgileReference::new(&list)?;
+            let handler = TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(move |_, args| {
+                if let Some(args) = args.as_ref() {
+                    let data = args.Request()?.Data()?;
+                    data.Properties()?.SetTitle(&HSTRING::from(title.as_str()))?;
+                    data.SetStorageItemsReadOnly(&list.resolve()?)?;
+                }
+                Ok(())
+            });
+            dtm.DataRequested(&handler)?;
+            unsafe { interop.ShowShareUIForWindow(hwnd) }
+        };
+        run().is_ok()
+    }
+
     /// Asks for a folder, starting in `start`.
     pub fn pick_folder(title: &str, start: Option<&std::path::Path>) -> Option<String> {
         let mut dlg = rfd::FileDialog::new().set_title(title);
@@ -534,6 +625,15 @@ mod imp {
         None
     }
     pub fn open_with(_: &str) -> bool {
+        false
+    }
+    pub fn restore(_: &str) -> bool {
+        false
+    }
+    pub fn open_terminal(dir: &str) -> bool {
+        std::process::Command::new("x-terminal-emulator").current_dir(dir).spawn().is_ok()
+    }
+    pub fn share(_: isize, _: Vec<String>) -> bool {
         false
     }
     pub fn properties(_: &str) -> bool {

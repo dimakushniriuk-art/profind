@@ -4815,6 +4815,7 @@ dependencies = [
  "tray-icon",
  "window-vibrancy",
  "windows",
+ "windows-collections",
  "windows-sys 0.101.0",
  "winresource",
  "zip",

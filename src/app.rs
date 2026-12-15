@@ -118,6 +118,51 @@ enum RowAction {
     Compare,
     /// Dragged out of the list, into Explorer or another app.
     Drag,
+    /// Windows Terminal (or PowerShell) in the file's folder.
+    Terminal,
+    /// Copies the path written in one of `PATH_FORMATS`.
+    CopyPathAs(usize),
+    /// Windows share window (Nearby sharing, Mail, apps).
+    Share,
+    /// Many names at once, with a preview.
+    BulkRename,
+}
+
+/// "Copia percorso come": label and how to write the path.
+const PATH_FORMATS: &[(&str, fn(&str) -> String)] = &[
+    ("Percorso completo", |p| p.to_string()),
+    ("Tra virgolette", |p| format!("\"{p}\"")),
+    ("Solo il nome", |p| file_name(p)),
+    ("Nome senza estensione", |p| std::path::Path::new(p).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+    ("Cartella", |p| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()),
+    ("Barre /", |p| p.replace('\\', "/")),
+    ("Indirizzo file:///", |p| format!("file:///{}", url_escape(&p.replace('\\', "/")))),
+    ("Percorso WSL (/mnt/c/…)", wsl_path),
+    ("Link Markdown", |p| format!("[{}](<{}>)", file_name(p), p.replace('\\', "/"))),
+];
+
+fn file_name(p: &str) -> String {
+    std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
+}
+
+fn url_escape(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn wsl_path(p: &str) -> String {
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        format!("/mnt/{}{}", (b[0] as char).to_ascii_lowercase(), p[2..].replace('\\', "/"))
+    } else {
+        p.replace('\\', "/")
+    }
 }
 
 pub struct App {
@@ -181,6 +226,8 @@ pub struct App {
     marked: std::collections::BTreeSet<usize>,
     /// Label editor: the items and the text being typed.
     tag_edit: Option<(Vec<String>, String)>,
+    /// Bulk rename window: files and the rules being edited.
+    bulk: Option<(Vec<String>, crate::bulkrename::Rules)>,
     /// Message from a background job (ZIP), shown as a toast.
     bg_toast: Arc<Mutex<Option<String>>>,
     /// The keyboard shortcuts page (F1 or "?").
@@ -289,6 +336,14 @@ impl App {
             pv_jump: false,
             marked: Default::default(),
             tag_edit: None,
+            // Development screenshots only: SCOVO_BULK=fileA|fileB|… with rules find>replace.
+            bulk: std::env::var("SCOVO_BULK").ok().filter(|_| cfg!(debug_assertions)).map(|v| {
+                let mut r = crate::bulkrename::Rules::new();
+                r.find = "IMG_".into();
+                r.replace = "Vacanze ".into();
+                r.number = true;
+                (v.split('|').map(String::from).collect(), r)
+            }),
             bg_toast: Default::default(),
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
             settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0) } else { 0 },
@@ -437,9 +492,33 @@ impl App {
                 ctx.copy_text(path.clone());
                 self.toast(ctx, tr("Percorso copiato").to_string());
             }
+            RowAction::Rename if many => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Rename => self.renaming = Some((self.sel, name)),
+            RowAction::BulkRename => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
+            RowAction::Terminal => {
+                let dir = if std::path::Path::new(&path).is_dir() { path.clone() } else { std::path::Path::new(&path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default() };
+                self.shared.hide();
+                if !platform::open_terminal(&dir) {
+                    self.toast(ctx, tr("Impossibile aprire il terminale").to_string());
+                }
+            }
+            RowAction::CopyPathAs(k) => {
+                let (label, f) = PATH_FORMATS[k.min(PATH_FORMATS.len() - 1)];
+                let text: Vec<String> = targets.iter().map(|t| f(t)).collect();
+                ctx.copy_text(text.join("\r\n"));
+                self.toast(ctx, format!("{}: {}", tr("Copiato"), tr(label)));
+            }
+            RowAction::Share => {
+                self.shared.hold_focus();
+                if !platform::share(self.shared.hwnd, targets.clone()) {
+                    self.toast(ctx, tr("Condivisione non disponibile").to_string());
+                }
+            }
             RowAction::Recycle => {
                 let gone: Vec<String> = targets.iter().filter(|p| platform::recycle(p)).cloned().collect();
+                if !gone.is_empty() {
+                    crate::undo::push(format!("{}: {what}", tr("Spostato nel cestino")), crate::undo::Op::Recycled(gone.clone()));
+                }
                 if let Some(r) = &mut self.results {
                     let before = r.items.len();
                     r.items.retain(|i| !gone.contains(&i.path));
@@ -448,7 +527,7 @@ impl App {
                 }
                 self.marked.clear();
                 if gone.len() == targets.len() {
-                    self.toast(ctx, format!("{}: {what}", tr("Spostato nel cestino")));
+                    self.toast(ctx, format!("{}: {what} · {}", tr("Spostato nel cestino"), tr("Ctrl+Z per annullare")));
                 } else {
                     self.toast(ctx, format!("{}: {}", tr("Impossibile spostare nel cestino"), targets.len() - gone.len()));
                 }
@@ -481,7 +560,15 @@ impl App {
                 if let Some(dir) = picked {
                     if platform::transfer(&targets, &dir, mv) {
                         let verb = if mv { tr("Spostato in") } else { tr("Copiato in") };
-                        self.toast(ctx, format!("{what} · {verb} {dir}"));
+                        self.toast(ctx, format!("{what} · {verb} {dir} · {}", tr("Ctrl+Z per annullare")));
+                        let sep = if dir.ends_with(['\\', '/']) { "" } else { std::path::MAIN_SEPARATOR_STR };
+                        let dest = |p: &String| format!("{dir}{sep}{}", file_name(p));
+                        let op = if mv {
+                            crate::undo::Op::Moved(targets.iter().map(|p| (p.clone(), dest(p))).collect())
+                        } else {
+                            crate::undo::Op::Created(targets.iter().map(dest).collect())
+                        };
+                        crate::undo::push(format!("{verb} {dir}: {what}"), op);
                         if mv {
                             let sep = if dir.ends_with(['\\', '/']) { "" } else { std::path::MAIN_SEPARATOR_STR };
                             if let Some(r) = &mut self.results {
@@ -504,7 +591,10 @@ impl App {
                 let toast = self.bg_toast.clone();
                 std::thread::spawn(move || {
                     let msg = match platform::zip(&targets) {
-                        Ok(dest) => format!("{} {dest}", tr("Creato")),
+                        Ok(dest) => {
+                            crate::undo::push(format!("{} {dest}", tr("Creato")), crate::undo::Op::Created(vec![dest.clone()]));
+                            format!("{} {dest} · {}", tr("Creato"), tr("Ctrl+Z per annullare"))
+                        }
                         Err(e) => format!("{}: {e}", tr("Impossibile creare lo ZIP")),
                     };
                     *toast.lock() = Some(msg);
@@ -516,6 +606,119 @@ impl App {
                 self.toast(ctx, format!("{what}: {}", tr(if on { "aggiunto ai preferiti" } else { "tolto dai preferiti" })));
             }
             RowAction::Tags => self.tag_edit = Some((targets, String::new())),
+        }
+    }
+
+    fn undo(&mut self, ctx: &egui::Context) {
+        let msg = match crate::undo::undo() {
+            Ok(what) => format!("{}: {what}", tr("Annullato")),
+            Err(e) => e,
+        };
+        self.toast(ctx, msg);
+        self.marked.clear();
+        self.start_search();
+    }
+
+    /// Bulk rename: rules on top, live preview of old → new below.
+    fn bulk_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        use crate::bulkrename::{self as br, Case};
+        let Some((paths, mut r)) = self.bulk.take() else { return };
+        let rows = br::plan(&r, &paths);
+        let ok = rows.iter().filter(|x| x.problem.is_none()).count();
+        let blocked = rows.iter().filter(|x| x.problem.as_ref().is_some_and(|p| p.blocks())).count();
+        let mut keep = true;
+        let mut go = false;
+        egui::Window::new(tr("Rinomina in blocco"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 70.0))
+            .min_width(370.0)
+            .max_width(370.0)
+            .show(ctx, |ui| {
+                let field = |ui: &mut egui::Ui, label: &'static str, v: &mut String, hint: &'static str| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([78.0, 22.0], egui::Label::new(RichText::new(tr(label)).color(p.text2)));
+                        ui.add(egui::TextEdit::singleline(v).hint_text(tr(hint)).desired_width(f32::INFINITY));
+                    });
+                };
+                field(ui, "Trova", &mut r.find, "testo da cercare nel nome");
+                field(ui, "Sostituisci", &mut r.replace, "con… (vuoto = togli)");
+                ui.horizontal(|ui| {
+                    ui.add_space(82.0);
+                    ui.checkbox(&mut r.regex, tr("Espressione regolare")).on_hover_text(tr("Gruppi: $1, $2…"));
+                    ui.checkbox(&mut r.match_case, tr("Maiuscole esatte"));
+                });
+                field(ui, "Prefisso", &mut r.prefix, "all'inizio");
+                field(ui, "Suffisso", &mut r.suffix, "alla fine, prima dell'estensione");
+                ui.horizontal(|ui| {
+                    ui.add_space(82.0);
+                    ui.checkbox(&mut r.number, tr("Numera"));
+                    ui.add_enabled(r.number, egui::DragValue::new(&mut r.start).range(0..=999_999).prefix(tr("da ")));
+                    ui.add_enabled(r.number, egui::DragValue::new(&mut r.digits).range(1..=9).suffix(tr(" cifre")));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized([78.0, 22.0], egui::Label::new(RichText::new(tr("Lettere")).color(p.text2)));
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (c, l) in [(Case::Keep, "come sono"), (Case::Lower, "minuscole"), (Case::Upper, "MAIUSCOLE"), (Case::Title, "Iniziali")] {
+                        ui.selectable_value(&mut r.case, c, tr(l));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(82.0);
+                    ui.checkbox(&mut r.keep_ext, tr("Non toccare l'estensione"));
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                    // One row per file: old name above, new name (or the problem) below.
+                    for (k, row) in rows.iter().enumerate() {
+                        let fill = if k % 2 == 0 { p.chip } else { Color32::TRANSPARENT };
+                        egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(&row.old).size(12.5).color(p.text3)).truncate());
+                            match &row.problem {
+                                None => ui.add(egui::Label::new(RichText::new(&row.new).color(p.text).strong()).truncate()),
+                                Some(pr) if !pr.blocks() => ui.label(RichText::new(tr(pr.label())).color(p.text3).italics()),
+                                Some(pr) => ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", row.new, tr(pr.label()))).color(p.busy).strong()).truncate()),
+                            };
+                        });
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let msg = if blocked > 0 { format!("{}: {blocked}", tr("Nomi da correggere")) } else { format!("{ok} {}", tr("file da rinominare")) };
+                    ui.label(RichText::new(msg).color(if blocked > 0 { p.busy } else { p.text2 }));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(ok > 0 && blocked == 0, egui::Button::new(tr("Rinomina"))).clicked() {
+                            go = true;
+                        }
+                        if ui.button(tr("Annulla")).clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    keep = false;
+                }
+                if ui.input(|i| i.key_pressed(Key::Enter)) && ok > 0 && blocked == 0 {
+                    go = true;
+                }
+            });
+        if go {
+            let (steps, failed) = br::apply(&rows);
+            let done = ok - failed.len();
+            if !steps.is_empty() {
+                crate::undo::push(format!("{} {done} file", tr("Rinominati")), crate::undo::Op::Moved(steps));
+            }
+            let msg = if failed.is_empty() {
+                format!("{} {done} file · {}", tr("Rinominati"), tr("Ctrl+Z per annullare"))
+            } else {
+                format!("{} {done} · {}: {}", tr("Rinominati"), tr("non riusciti"), failed.join(", "))
+            };
+            self.toast(ctx, msg);
+            self.marked.clear();
+            self.start_search();
+        } else if keep {
+            self.bulk = Some((paths, r));
         }
     }
 
@@ -531,6 +734,7 @@ impl App {
             Ok(()) => {
                 let to = target.to_string_lossy().into_owned();
                 crate::tags::moved(&it.path, &to);
+                crate::undo::push(format!("{}: {new_name}", tr("Rinominato")), crate::undo::Op::Moved(vec![(it.path.clone(), to.clone())]));
                 it.name = new_name;
                 it.path = to;
             }
@@ -666,7 +870,7 @@ impl App {
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
             ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
-            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette")]),
+            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette")]),
         ];
         let mut open = true;
         egui::Window::new(tr("Scorciatoie da tastiera"))
@@ -860,8 +1064,13 @@ impl App {
                 self.zoom = 1.0;
             }
         }
-        if self.tag_edit.is_some() {
-            return; // the label editor has the keyboard
+        if self.tag_edit.is_some() || self.bulk.is_some() {
+            return; // the label editor / bulk rename has the keyboard
+        }
+        // Ctrl+Z undoes the last file operation; with nothing to undo it
+        // stays with the search box.
+        if crate::undo::can_undo() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+            self.undo(ctx);
         }
         let f1 = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1));
         // "?" opens the shortcuts only when nothing is typed (it is a wildcard in searches).
@@ -945,6 +1154,12 @@ impl App {
             }
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
                 action = Some(RowAction::Zip);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
+                action = Some(RowAction::Terminal);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
+                action = Some(RowAction::BulkRename);
             }
             if i.consume_key(Modifiers::NONE, Key::Escape) {
                 esc = true;
@@ -1252,6 +1467,7 @@ impl App {
             self.toast(&ctx, m);
         }
         self.tag_editor(&ctx, p);
+        self.bulk_window(&ctx, p);
         let header = Rect::from_min_size(col.min, vec2(col.width(), HEADER_H));
         // Search field in a rounded glass capsule.
         let capsule = header.shrink2(vec2(14.0, 11.0)).translate(vec2(0.0, 3.0));
@@ -3140,8 +3356,21 @@ fn draw_row(
         if item(ui, tr("Copia percorso"), "Ctrl+C") {
             action = Some(RowAction::Copy);
         }
+        ui.menu_button(tr("Copia percorso come"), |ui| {
+            for (k, (label, f)) in PATH_FORMATS.iter().enumerate() {
+                if ui.add(egui::Button::new(tr(label)).shortcut_text(f(&it.path))).on_hover_text(f(&it.path)).clicked() {
+                    action = Some(RowAction::CopyPathAs(k));
+                }
+            }
+        });
         if item(ui, tr("Comprimi in ZIP"), "Ctrl+Shift+Z") {
             action = Some(RowAction::Zip);
+        }
+        if cfg!(windows) && item(ui, tr("Condividi…"), "") {
+            action = Some(RowAction::Share);
+        }
+        if item(ui, tr("Apri nel terminale"), "Ctrl+Shift+T") {
+            action = Some(RowAction::Terminal);
         }
         ui.separator();
         let fav = look.tags.iter().any(|t| t == crate::tags::FAVORITE);
@@ -3153,6 +3382,9 @@ fn draw_row(
         }
         if item(ui, tr("Rinomina"), "F2") {
             action = Some(RowAction::Rename);
+        }
+        if item(ui, tr("Rinomina in blocco…"), "Ctrl+Shift+R") {
+            action = Some(RowAction::BulkRename);
         }
         if item(ui, tr("Sposta nel cestino"), "Shift+Canc") {
             action = Some(RowAction::Recycle);
