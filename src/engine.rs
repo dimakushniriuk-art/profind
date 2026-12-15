@@ -58,6 +58,8 @@ pub struct Results {
     pub errors: Vec<String>,
     /// Summary shown next to the count (duplicates found, space to free).
     pub note: Option<String>,
+    /// Results left out because they are in locked private folders.
+    pub hidden: usize,
 }
 
 pub struct Engine {
@@ -159,6 +161,27 @@ impl Engine {
     }
 
     pub fn search(&self, text: &str, cats: &[u8], limit: usize) -> Results {
+        let mut r = self.search_all(text, cats, limit);
+        let folders = self.config.read().private_folders.clone();
+        if !folders.is_empty() && !crate::private::unlocked() {
+            let before = r.items.len();
+            let mut counts = r.group_counts;
+            r.items.retain(|it| {
+                let keep = !crate::private::is_private(&it.path, &folders);
+                if !keep {
+                    let g = &mut counts[(it.group as usize).min(3)];
+                    *g = g.saturating_sub(1);
+                }
+                keep
+            });
+            r.group_counts = counts;
+            r.hidden = before - r.items.len();
+            r.total = r.total.saturating_sub(r.hidden);
+        }
+        r
+    }
+
+    fn search_all(&self, text: &str, cats: &[u8], limit: usize) -> Results {
         let t0 = Instant::now();
         let mut q = Query::parse(text, cats);
         let mut cfg = self.config.read().clone();
@@ -261,6 +284,7 @@ impl Engine {
             exact: hits.exact,
             note: meta_note.or_else(|| q.understood.as_ref().map(|u| format!("{} {u}", crate::i18n::tr("Inteso come:")))),
             errors: q.errors,
+            hidden: 0,
         }
     }
 
@@ -324,6 +348,7 @@ impl Engine {
             exact: 0,
             errors,
             note: Some(note),
+            hidden: 0,
         }
     }
 
@@ -773,6 +798,9 @@ fn spawn_monitor(engine: Arc<Engine>, gen: u64, slot: u8, mut vol: crate::mft::V
                 let ix = engine.index.read();
                 touched.iter().filter_map(|id| ix.lookup(*id)).map(|i| (i, ix.full_path(i))).collect()
             };
+            if engine.config.read().guard {
+                crate::guard::observe(&paths.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>());
+            }
             let metas: Vec<(u32, crate::index::Meta)> = paths
                 .into_iter()
                 .filter_map(|(i, p)| {

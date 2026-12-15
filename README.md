@@ -55,6 +55,9 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Raccolte**: tasto destro › "Aggiungi a raccolta" (Ctrl+Shift+A) mette insieme file sparsi senza spostarli; `raccolta:viaggio` li mostra come un'unica cartella, `raccolta:` mostra tutte le raccolte.
 - **Cronologia**: `recenti:` elenca i file aperti da Scovo, dal più recente (anche `recenti:pdf`).
 - **Aspetto** (Impostazioni › Generale): colore di accento (quello di Windows o 9 colori), vetro più pieno o più trasparente, contrasto elevato (segue i temi a contrasto di Windows), righe comode o compatte. Le date recenti si leggono come "Oggi 14:32", "Ieri", "Lunedì".
+- **Cartelle private** (Impostazioni › Indice): i file dentro non compaiono nei risultati, nel contenuto o in anteprima finché non le sblocchi con Windows Hello o con un PIN (Ctrl+L). Si richiudono dopo 5 minuti o alla chiusura. Il PIN è salvato solo come hash con sale.
+- **Elimina in modo sicuro** (tasto destro, Ctrl+Shift+Canc): sovrascrive il contenuto, cambia il nome e cancella; non passa dal cestino. Sicuro su dischi tradizionali e chiavette, "il più possibile" sugli SSD (che possono tenere copie interne).
+- **Avvisi su attività sospette** (con l'indice istantaneo): file rinominati in `.locked`/`.encrypted` o note di riscatto, centinaia di file cambiati in un minuto, raffiche di copie. Scovo avvisa soltanto; si spegne in Impostazioni › Indice.
 - **Griglia di miniature** per foto e video: pulsante accanto a "Ordina" o **Ctrl+G**; nella griglia le frecce si muovono tra le miniature.
 - **Tieni premuto Ctrl** per vedere cosa fa ogni tasto con Ctrl; **Ctrl+,** apre le impostazioni. Il messaggio "Ctrl+Z per annullare" in basso si può anche cliccare.
 - Apertura e chiusura con una breve dissolvenza e un leggero ingrandimento (spente se in Windows sono disattivati gli effetti di animazione).

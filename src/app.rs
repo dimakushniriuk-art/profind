@@ -67,6 +67,7 @@ impl Shared {
     }
 
     pub fn hide(&self) {
+        crate::private::lock();
         platform::hide(self.hwnd);
     }
 
@@ -128,6 +129,8 @@ enum RowAction {
     BulkRename,
     /// Add to (or take out of) a collection.
     Collection,
+    /// Overwrite and delete for good (asks first).
+    Shred,
 }
 
 /// "Copia percorso come": label and how to write the path.
@@ -241,6 +244,17 @@ pub struct App {
     /// "Aggiungi a raccolta" window: files and the name being typed.
     coll_edit: Option<(Vec<String>, String)>,
     thumbs: crate::thumbs::Thumbs,
+    /// PIN window for private folders: the digits typed and a wrong-PIN flag.
+    pin_prompt: Option<(String, bool)>,
+    /// Windows Hello answer from its thread: Some(None) = not available.
+    hello: Arc<Mutex<Option<Option<bool>>>>,
+    /// Secure delete waiting for confirmation.
+    shred_confirm: Option<Vec<String>>,
+    /// Suspicious activity warning on screen.
+    alert: Option<crate::guard::Alert>,
+    /// Settings drafts: new private folder, new PIN.
+    new_private: String,
+    new_pin: String,
     /// Downloads clean-up: None = closed; the list arrives from a thread.
     cleanup: Option<Arc<Mutex<Option<Vec<crate::cleanup::Item>>>>>,
     /// Rule whose preview is shown in settings, and its moves.
@@ -376,6 +390,12 @@ impl App {
             update_state: Arc::new(Mutex::new(None)),
             coll_edit: None,
             thumbs: crate::thumbs::Thumbs::new(cc.egui_ctx.clone()),
+            pin_prompt: None,
+            hello: Default::default(),
+            shred_confirm: None,
+            alert: None,
+            new_private: String::new(),
+            new_pin: String::new(),
             cleanup: None,
             rule_preview: None,
         };
@@ -538,6 +558,7 @@ impl App {
             }
             RowAction::Rename if many => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Rename => self.renaming = Some((self.sel, name)),
+            RowAction::Shred => self.shred_confirm = Some(targets),
             RowAction::Collection => self.coll_edit = Some((targets, String::new())),
             RowAction::BulkRename => self.bulk = Some((targets, crate::bulkrename::Rules::new())),
             RowAction::Terminal => {
@@ -1012,6 +1033,175 @@ impl App {
         }
     }
 
+    /// Windows Hello first; if it is not set up, the PIN window.
+    fn unlock_private(&mut self) {
+        let (slot, hwnd, ctx) = (self.hello.clone(), self.shared.hwnd, self.shared.ctx.clone());
+        self.shared.hold_focus();
+        std::thread::spawn(move || {
+            let r = platform::hello(hwnd, crate::i18n::tr("Sblocca le cartelle private di Scovo"));
+            *slot.lock() = Some(r);
+            ctx.request_repaint();
+        });
+    }
+
+    fn privacy_windows(&mut self, ctx: &egui::Context, p: &Palette) {
+        // Windows Hello answered.
+        let answer = self.hello.lock().take();
+        match answer {
+            Some(Some(true)) => {
+                crate::private::unlock();
+                self.toast(ctx, tr("Cartelle private sbloccate per 5 minuti (Ctrl+L per bloccarle)").to_string());
+                self.start_search();
+            }
+            Some(Some(false)) => self.toast(ctx, tr("Sblocco annullato").to_string()),
+            Some(None) => {
+                if self.engine.config().private_pin.is_empty() {
+                    self.toast(ctx, tr("Imposta un PIN in Impostazioni › Indice › Cartelle private").to_string());
+                } else {
+                    self.pin_prompt = Some((String::new(), false));
+                }
+            }
+            None => {}
+        }
+        // PIN window.
+        if let Some((mut pin, wrong)) = self.pin_prompt.take() {
+            let mut keep = true;
+            let mut ok = false;
+            let mut try_now = false;
+            egui::Window::new(tr("Cartelle private"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 140.0))
+                .default_width(280.0)
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(tr("Scrivi il PIN per vedere i file privati")).color(p.text2));
+                    let r = ui.add(egui::TextEdit::singleline(&mut pin).password(true).desired_width(f32::INFINITY));
+                    r.request_focus();
+                    if wrong {
+                        ui.label(RichText::new(tr("PIN sbagliato")).color(p.busy));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Sblocca")).clicked() {
+                            try_now = true;
+                        }
+                        if ui.button(tr("Annulla")).clicked() {
+                            keep = false;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(Key::Enter)) {
+                        try_now = true;
+                    }
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            if try_now {
+                ok = crate::private::check_pin(&pin, &self.engine.config().private_pin);
+                if ok {
+                    crate::private::unlock();
+                    self.toast(ctx, tr("Cartelle private sbloccate per 5 minuti (Ctrl+L per bloccarle)").to_string());
+                    self.start_search();
+                } else {
+                    // A short pause after each wrong PIN slows guessing down.
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    self.pin_prompt = Some((String::new(), true));
+                }
+            } else if keep {
+                self.pin_prompt = Some((pin, wrong));
+            }
+            let _ = ok;
+        }
+        // Secure delete confirmation.
+        if let Some(paths) = self.shred_confirm.take() {
+            let mut keep = true;
+            let mut go = false;
+            egui::Window::new(tr("Elimina in modo sicuro"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 120.0))
+                .default_width(330.0)
+                .show(ctx, |ui| {
+                    let what = if paths.len() == 1 { file_name(&paths[0]) } else { format!("{} {}", paths.len(), tr("elementi")) };
+                    ui.label(RichText::new(what).strong());
+                    ui.label(RichText::new(tr("Il contenuto viene sovrascritto e poi cancellato: non andrà nel cestino e non si potrà recuperare, nemmeno con Ctrl+Z.")).color(p.text2));
+                    ui.label(RichText::new(tr("Sugli SSD il disco può conservare copie interne dei dati: la cancellazione è sicura su dischi tradizionali e chiavette, il più possibile sugli SSD.")).size(12.5).color(p.text3));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Annulla")).clicked() {
+                            keep = false;
+                        }
+                        let b = egui::Button::new(RichText::new(tr("Elimina per sempre")).color(Color32::WHITE)).fill(Color32::from_rgb(215, 50, 45));
+                        if ui.add(b).clicked() {
+                            go = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            if go {
+                let (toast, c) = (self.bg_toast.clone(), ctx.clone());
+                let n = paths.len();
+                if let Some(r) = &mut self.results {
+                    r.items.retain(|i| !paths.contains(&i.path));
+                }
+                std::thread::spawn(move || {
+                    let mut files = 0;
+                    let mut failed = Vec::new();
+                    for p in &paths {
+                        match crate::shred::shred(std::path::Path::new(p)) {
+                            Ok(k) => files += k,
+                            Err(e) => failed.push(format!("{}: {e}", file_name(p))),
+                        }
+                    }
+                    *toast.lock() = Some(if failed.is_empty() {
+                        format!("{} {files} file", tr("Eliminati in modo sicuro:"))
+                    } else {
+                        format!("{} {}/{n} · {}", tr("Non riuscito per"), failed.len(), failed.join(", "))
+                    });
+                    c.request_repaint();
+                });
+                self.marked.clear();
+                self.start_search();
+            } else if keep {
+                self.shred_confirm = Some(paths);
+            }
+        }
+        // Suspicious activity.
+        if self.alert.is_none() {
+            if let Some(a) = crate::guard::take().into_iter().next() {
+                if a.serious() {
+                    self.shared.show();
+                }
+                self.alert = Some(a);
+            }
+        }
+        if let Some(a) = self.alert.clone() {
+            let mut keep = true;
+            egui::Window::new(tr(if a.serious() { "Attenzione" } else { "Attività sui file" }))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 120.0))
+                .default_width(340.0)
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(a.text()).color(if a.serious() { p.busy } else { p.text }));
+                    ui.label(RichText::new(tr("Scovo ha solo notato le modifiche: non ha cambiato niente. Puoi spegnere questi avvisi in Impostazioni › Indice.")).size(12.5).color(p.text3));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Mostra i file modificati")).clicked() {
+                            self.set_query(ctx, "date:oggi ");
+                            keep = false;
+                        }
+                        if ui.button(tr("Ok")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            keep = false;
+                        }
+                    });
+                });
+            if !keep {
+                self.alert = None;
+            }
+        }
+    }
+
     /// Hides the window with a short fade (or at once if animations are off).
     fn close(&mut self) {
         if self.anim_off {
@@ -1283,7 +1473,7 @@ impl App {
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
             ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
-            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta")]),
+            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta"), ("Ctrl+Shift+Canc", "Elimina in modo sicuro"), ("Ctrl+L", "Sblocca / blocca le cartelle private")]),
             ("Vista", &[("Ctrl (tenuto premuto)", "Mostra le scorciatoie con Ctrl"), ("Ctrl+G", "Griglia di miniature / elenco"), ("← → ↑ ↓", "Nella griglia: muove tra le miniature"), ("Ctrl+,", "Impostazioni")]),
         ];
         let mut open = true;
@@ -1487,7 +1677,7 @@ impl App {
                 self.zoom = 1.0;
             }
         }
-        if self.tag_edit.is_some() || self.bulk.is_some() || self.coll_edit.is_some() || self.cleanup.is_some() {
+        if self.tag_edit.is_some() || self.bulk.is_some() || self.coll_edit.is_some() || self.cleanup.is_some() || self.pin_prompt.is_some() || self.shred_confirm.is_some() || self.alert.is_some() {
             return; // the label editor / bulk rename has the keyboard
         }
         // Ctrl+Z undoes the last file operation; with nothing to undo it
@@ -1626,6 +1816,18 @@ impl App {
         // Delete moves the selected result to the Recycle Bin only when the
         // search box is empty of a selection-to-delete, i.e. via Shift+Del or
         // Del when the caret is at the end of the text.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Delete)) {
+            action = Some(RowAction::Shred);
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+            if crate::private::unlocked() {
+                crate::private::lock();
+                self.toast(ctx, tr("Cartelle private bloccate").to_string());
+                self.start_search();
+            } else if !self.engine.config().private_folders.is_empty() {
+                self.unlock_private();
+            }
+        }
         let del = ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Delete))
             || (self.query.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)));
         if del {
@@ -1957,6 +2159,7 @@ impl App {
         self.bulk_window(&ctx, p);
         self.collection_editor(&ctx, p);
         self.cleanup_window(&ctx, p);
+        self.privacy_windows(&ctx, p);
         let header = Rect::from_min_size(col.min, vec2(col.width(), HEADER_H));
         // Search field in a rounded glass capsule.
         let capsule = header.shrink2(vec2(14.0, 11.0)).translate(vec2(0.0, 3.0));
@@ -2160,6 +2363,21 @@ impl App {
             if pane.width() > 120.0 {
                 ui.painter().vline(full.right(), outer.y_range().shrink(14.0), Stroke::new(1.0, p.line));
                 self.preview_pane(ui, pane.shrink2(vec2(14.0, 12.0)), p);
+            }
+        }
+        // Private folders locked: say how many results are behind the lock.
+        let hidden = self.results.as_ref().map(|r| r.hidden).unwrap_or(0);
+        if hidden > 0 {
+            let strip = Rect::from_min_size(list_rect.min + vec2(6.0, 2.0), vec2(list_rect.width() - 16.0, 30.0));
+            list_rect.min.y += 36.0;
+            let r = ui.interact(strip, ui.scope_id().with("unlock-strip"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let label = format!("{hidden} {} · {}", tr("risultati in cartelle private"), tr("Sblocca (Ctrl+L)"));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            ui.painter().rect_filled(strip, CornerRadius::same(9), if r.hovered() { p.chip_hover } else { p.chip });
+            paint_lock(ui.painter(), pos2(strip.left() + 16.0, strip.center().y), p.text2);
+            ui.painter().text(pos2(strip.left() + 30.0, strip.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), p.text2);
+            if r.clicked() {
+                self.unlock_private();
             }
         }
         let terms = highlight_terms(&self.query);
@@ -3024,6 +3242,58 @@ impl App {
                     self.new_exclude.clear();
                 }
             });
+            // ----- private folders -----
+            section(ui, tr("Cartelle private"), p);
+            ui.label(RichText::new(tr("I file dentro queste cartelle non compaiono nei risultati (né per nome, né per contenuto, né in anteprima) finché non le sblocchi con Windows Hello o con il PIN. Si richiudono dopo 5 minuti o quando chiudi Scovo.")).size(12.5).color(p.text2));
+            let mut remove = None;
+            for (i, f) in cfg.private_folders.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    paint_lock(ui.painter(), ui.cursor().min + vec2(8.0, 10.0), p.text2);
+                    ui.add_space(20.0);
+                    ui.label(f);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("×").on_hover_text(tr("Rimuovi")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                cfg.private_folders.remove(i);
+            }
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.new_private).desired_width(ui.available_width() - 190.0).hint_text(tr("Percorso della cartella")));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_private.trim().is_empty() {
+                    cfg.private_folders.push(self.new_private.trim().to_string());
+                    self.new_private.clear();
+                }
+                if cfg!(windows) && ui.button(tr("Sfoglia…")).clicked() {
+                    self.shared.hold_focus();
+                    if let Some(d) = platform::pick_folder(tr("Cartella privata"), None) {
+                        cfg.private_folders.push(d);
+                    }
+                    self.shared.hold_focus();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr(if cfg.private_pin.is_empty() { "PIN (se Windows Hello non c'è)" } else { "Cambia PIN" }));
+                ui.add(egui::TextEdit::singleline(&mut self.new_pin).password(true).desired_width(90.0).hint_text("••••"));
+                let ok = self.new_pin.chars().count() >= 4;
+                if ui.add_enabled(ok, egui::Button::new(tr("Salva PIN"))).on_disabled_hover_text(tr("Almeno 4 caratteri")).clicked() {
+                    cfg.private_pin = crate::private::hash_pin(&self.new_pin);
+                    self.new_pin.clear();
+                }
+                if !cfg.private_pin.is_empty() && ui.small_button(tr("Togli PIN")).clicked() {
+                    cfg.private_pin.clear();
+                }
+            });
+
+            // ----- warnings -----
+            section(ui, tr("Avvisi"), p);
+            ui.checkbox(&mut cfg.guard, tr("Avvisami se molti file cambiano all'improvviso o sembrano cifrati (possibile ransomware)"));
+            ui.label(RichText::new(tr("Funziona con l'indice istantaneo NTFS. Scovo avvisa soltanto e non tocca i file.")).size(12.5).color(p.text3));
+
             ui.horizontal(|ui| {
                 ui.label(tr("Riscansiona le posizioni non in tempo reale ogni"));
                 ui.add(egui::DragValue::new(&mut cfg.rescan_minutes).range(0..=1440));
@@ -4054,6 +4324,9 @@ fn row_menu(resp: &egui::Response, it: &Item, look: &RowLook) -> Option<RowActio
         if item(ui, tr("Sposta nel cestino"), "Shift+Canc") {
             action = Some(RowAction::Recycle);
         }
+        if item(ui, tr("Elimina in modo sicuro…"), "Ctrl+Shift+Canc") {
+            action = Some(RowAction::Shred);
+        }
         ui.separator();
         if item(ui, tr("Proprietà"), "Alt+Invio") {
             action = Some(RowAction::Properties);
@@ -4451,4 +4724,15 @@ mod tests {
         assert_eq!(extension(".bashrc"), "");
         assert_eq!(highlight_terms("Foto|video -bozza ext:pdf \"rapporto finale\" OR x"), ["foto", "video", "rapporto", "finale", "x"]);
     }
+}
+
+/// Small padlock.
+fn paint_lock(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let body = Rect::from_center_size(c + vec2(0.0, 2.0), vec2(10.0, 8.0));
+    painter.rect_filled(body, CornerRadius::same(2), color);
+    let pts: Vec<Pos2> = (0..=12).map(|k| {
+        let a = std::f32::consts::PI * k as f32 / 12.0;
+        pos2(c.x - 3.2 * a.cos(), body.top() - 3.5 * a.sin())
+    }).collect();
+    painter.add(Shape::line(pts, Stroke::new(1.5, color)));
 }
