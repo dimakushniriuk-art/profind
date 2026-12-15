@@ -165,6 +165,11 @@ pub struct App {
     bg_toast: Arc<Mutex<Option<String>>>,
     /// The keyboard shortcuts page (F1 or "?").
     help_open: bool,
+    /// Settings page shown: 0 general, 1 index, 2 contents, 3 results, 4 about.
+    settings_tab: u8,
+    /// First-run steps: which one, and the start-with-Windows answer.
+    welcome_step: u8,
+    welcome_autostart: Option<bool>,
     content_commits: usize,
     semantic_generation: usize,
     /// Newer release found on GitHub, and install progress text.
@@ -249,6 +254,9 @@ impl App {
             tag_edit: None,
             bg_toast: Default::default(),
             help_open: false,
+            settings_tab: 0,
+            welcome_step: 0,
+            welcome_autostart: None,
             content_commits: 0,
             semantic_generation: 0,
             update: Arc::new(Mutex::new(None)),
@@ -510,6 +518,84 @@ impl App {
         };
         let _ = self.engine.update_config(|c| c.sort = sort);
         self.start_search();
+    }
+
+    /// Three short steps on the first run: start with Windows, where to
+    /// search, how to call Scovo.
+    fn welcome(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
+        let card = area.shrink2(vec2(22.0, 70.0));
+        ui.painter().rect_filled(area, CornerRadius::ZERO, p.glass.gamma_multiply(0.6));
+        ui.painter().rect_filled(card, CornerRadius::same(18), p.menu);
+        ui.painter().rect_stroke(card, CornerRadius::same(18), Stroke::new(1.0, p.edge), StrokeKind::Inside);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(card.shrink(22.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+        let ui = &mut child;
+        let step = self.welcome_step;
+        ui.label(RichText::new(format!("{} {} / 3", tr("Benvenuto in Scovo"), step + 1)).size(13.0).color(p.text3));
+        ui.add_space(8.0);
+        let mut next = false;
+        match step {
+            0 => {
+                ui.label(RichText::new(tr("Partire con Windows?")).size(20.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(if platform::exe_on_removable() {
+                    tr("Scovo è su una chiavetta: può partire da solo quando accendi il PC con la chiavetta inserita.")
+                } else {
+                    tr("Così è sempre pronto: premi Ctrl due volte e cerchi.")
+                }).size(14.0).color(p.text2));
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new(tr("Sì, all'avvio")).strong().size(14.0)).min_size(vec2(130.0, 34.0))).clicked() {
+                        platform::set_autostart(true);
+                        self.welcome_autostart = Some(true);
+                        next = true;
+                    }
+                    if ui.add(egui::Button::new(RichText::new(tr("No")).size(14.0)).min_size(vec2(80.0, 34.0))).clicked() {
+                        platform::set_autostart(false);
+                        self.welcome_autostart = Some(false);
+                        next = true;
+                    }
+                });
+            }
+            1 => {
+                ui.label(RichText::new(tr("Dove cerco?")).size(20.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(tr("Puoi cambiarlo quando vuoi nelle impostazioni, scheda Indice.")).size(14.0).color(p.text2));
+                ui.add_space(14.0);
+                let all = self.engine.config().all_drives;
+                if ui.add(egui::Button::new(RichText::new(tr("In tutti i dischi (consigliato)")).size(14.0)).selected(all).min_size(vec2(ui.available_width(), 34.0))).clicked() {
+                    let _ = self.engine.update_config(|c| c.all_drives = true);
+                    next = true;
+                }
+                if ui.add(egui::Button::new(RichText::new(tr("Solo nella mia cartella utente")).size(14.0)).selected(!all).min_size(vec2(ui.available_width(), 34.0))).clicked() {
+                    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+                    let _ = self.engine.update_config(|c| {
+                        c.all_drives = false;
+                        if !home.is_empty() && !c.locations.iter().any(|l| l.path == home) {
+                            c.locations.push(crate::config::Location { path: home.clone(), enabled: true });
+                        }
+                    });
+                    next = true;
+                }
+            }
+            _ => {
+                ui.label(RichText::new(tr("Come mi chiami")).size(20.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(tr("Premi Ctrl due volte, da qualsiasi programma. Esc o un clic fuori mi nasconde. F1 mostra tutte le scorciatoie.")).size(14.0).color(p.text2));
+                ui.add_space(10.0);
+                ui.label(RichText::new(tr("Prova a scrivere: fattura, *.pdf, date:settimana, 2+2, wifi")).size(13.0).color(p.text3));
+                ui.add_space(14.0);
+                if ui.add(egui::Button::new(RichText::new(tr("Inizia")).strong().size(14.0)).min_size(vec2(130.0, 34.0))).clicked() {
+                    let yes = self.welcome_autostart.unwrap_or(false);
+                    let _ = self.engine.update_config(|c| c.autostart = Some(yes));
+                }
+            }
+        }
+        if next {
+            self.welcome_step += 1;
+        }
+        if step > 0 && ui.add(egui::Button::new(RichText::new(tr("Indietro")).size(12.5).color(p.text3)).frame(false)).clicked() {
+            self.welcome_step -= 1;
+        }
     }
 
     /// Every keyboard shortcut, grouped.
@@ -1129,31 +1215,8 @@ impl App {
         let outer = full;
         let full = col;
 
-        // ---------- autostart question (first run) ----------
         let mut top = header.bottom();
-        if self.engine.config().autostart.is_none() {
-            let bar = Rect::from_min_size(pos2(full.left() + 16.0, top), vec2(full.width() - 32.0, 34.0));
-            ui.painter().rect_filled(bar, CornerRadius::same(9), p.accent_soft);
-            ui.painter().text(
-                pos2(bar.left() + 12.0, bar.center().y),
-                Align2::LEFT_CENTER,
-                if platform::exe_on_removable() {
-                    tr("Scovo è su una chiavetta: vuoi che parta all'avvio di Windows quando è inserita?")
-                } else {
-                    tr("Vuoi che Scovo parta all'avvio di Windows?")
-                },
-                FontId::proportional(13.0),
-                p.text,
-            );
-            let mut child = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 4.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            let no = child.button(tr("No")).clicked();
-            let yes = child.button(RichText::new(tr("Sì")).strong()).clicked();
-            if yes || no {
-                platform::set_autostart(yes);
-                let _ = self.engine.update_config(|c| c.autostart = Some(yes));
-            }
-            top = bar.bottom() + 4.0;
-        }
+        let first_run = self.engine.config().autostart.is_none();
 
         // ---------- update available ----------
         let pending = self.update.lock().clone();
@@ -1481,6 +1544,11 @@ impl App {
                 }
             }
         }
+        // ---------- welcome, first run only ----------
+        if first_run {
+            self.welcome(ui, outer, p);
+            return;
+        }
         // ---------- suggestions under the search box ----------
         // Hidden once the user moves into the results or opens a preview.
         let sugg = if !self.list_mode && !self.preview_open { self.suggestions() } else { Vec::new() };
@@ -1700,10 +1768,22 @@ impl App {
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         let mut rebuild_now = false;
         let mut browse = false;
-        egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+        // Tabs, so each page is short.
+        let tabs = [tr("Generale"), tr("Indice"), tr("Contenuto"), tr("Risultati"), tr("Info")];
+        child.horizontal(|ui| {
+            for (k, t) in tabs.iter().enumerate() {
+                if ui.selectable_label(self.settings_tab == k as u8, RichText::new(*t).size(13.5)).clicked() {
+                    self.settings_tab = k as u8;
+                }
+            }
+        });
+        child.add_space(4.0);
+        let tab = self.settings_tab;
+        egui::ScrollArea::vertical().id_salt(("settings", tab)).auto_shrink(false).show(&mut child, |ui| {
             ui.set_width(body.width() - 14.0);
             ui.spacing_mut().item_spacing.y = 8.0;
 
+            if tab == 1 {
             // ----- where to search -----
             section(ui, tr("Dove cercare"), p);
             ui.checkbox(&mut cfg.all_drives, tr("Tutti i dischi del PC (interni e USB)"));
@@ -1778,6 +1858,8 @@ impl App {
                 });
             }
 
+            }
+            if tab == 2 {
             // ----- file contents -----
             section(ui, tr("Contenuto dei file"), p);
             ui.checkbox(&mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument, ZIP, 7z, e-mail eml/msg/pst)"));
@@ -1851,6 +1933,8 @@ impl App {
                 self.semantic_settings(ui, &mut cfg, p);
             }
 
+            }
+            if tab == 3 {
             // ----- sorting and groups -----
             section(ui, tr("Ordinamento e gruppi"), p);
             ui.horizontal(|ui| {
@@ -1905,6 +1989,8 @@ impl App {
                 cfg.filters.swap(a, b);
             }
 
+            }
+            if tab == 0 {
             // ----- appearance -----
             section(ui, tr("Aspetto"), p);
             ui.horizontal(|ui| {
@@ -1913,6 +1999,14 @@ impl App {
                 ui.selectable_value(&mut cfg.theme, ThemeChoice::Light, tr("Chiaro"));
                 ui.selectable_value(&mut cfg.theme, ThemeChoice::Dark, tr("Scuro"));
             });
+            ui.horizontal(|ui| {
+                ui.label(tr("Dimensione testo"));
+                ui.selectable_value(&mut cfg.text_size, 0, tr("Come Windows"));
+                for v in [100u16, 115, 130, 150] {
+                    ui.selectable_value(&mut cfg.text_size, v, format!("{v}%"));
+                }
+            });
+            ui.checkbox(&mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"));
             ui.horizontal(|ui| {
                 ui.label(tr("Lingua"));
                 ui.selectable_value(&mut cfg.language, Language::Auto, tr("Automatica (come Windows)"));
@@ -1956,6 +2050,8 @@ impl App {
                 cfg.autostart = Some(auto);
             }
 
+            }
+            if tab == 3 {
             // ----- syntax help -----
             section(ui, tr("Sintassi di ricerca"), p);
             for (code, it, en) in SYNTAX {
@@ -1964,6 +2060,8 @@ impl App {
                     ui.label(RichText::new(if crate::i18n::is_english() { *en } else { *it }).color(p.text2));
                 });
             }
+            }
+            if tab == 4 {
             // ----- about -----
             section(ui, tr("Informazioni"), p);
             ui.label(RichText::new(format!("Scovo {}", env!("CARGO_PKG_VERSION"))).size(15.0).strong());
@@ -1988,6 +2086,7 @@ impl App {
             });
             ui.add_space(8.0);
             ui.label(RichText::new(format!("{} {}", tr("Impostazioni salvate in"), Config::path().display())).small().color(p.text3));
+            }
         });
 
         #[cfg(windows)]
