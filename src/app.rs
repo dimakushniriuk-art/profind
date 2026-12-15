@@ -1561,10 +1561,23 @@ impl App {
             if ui.button(tr("Ricostruisci indice ora")).clicked() {
                 rebuild_now = true;
             }
+            // Several PCs on one stick: settings are shared, each PC has its index.
+            let me = Config::machine_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(RichText::new(format!("{} {me}", tr("Indice di questo PC:"))).small().color(p.text3));
+            for (name, size) in Config::other_machines() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} {name} · {}", tr("Indice di"), human_size(size))).small().color(p.text3));
+                    if ui.small_button(tr("Elimina")).clicked() {
+                        if let Err(e) = Config::remove_machine(&name) {
+                            crate::log::error(&format!("remove index of {name}: {e}"));
+                        }
+                    }
+                });
+            }
 
             // ----- file contents -----
             section(ui, tr("Contenuto dei file"), p);
-            ui.checkbox(&mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument)"));
+            ui.checkbox(&mut cfg.content, tr("Cerca anche dentro i file (testo, codice, PDF, Word, Excel, PowerPoint, OpenDocument, ZIP, 7z, e-mail eml/msg/pst)"));
             if cfg.content {
                 let roots = cfg.content_roots();
                 let mut remove = None;

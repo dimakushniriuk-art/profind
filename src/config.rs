@@ -245,6 +245,53 @@ impl Config {
         Self::path().with_file_name("Scovo-data")
     }
 
+    /// What belongs to this PC only (its file index, content index and
+    /// vectors), so one USB stick can serve several PCs: settings, labels,
+    /// favourites and saved searches are shared, indexes are not.
+    pub fn machine_dir() -> PathBuf {
+        let name = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "pc".into());
+        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        Self::data_dir().join("pc").join(safe)
+    }
+
+    /// Moves indexes kept by older versions in the shared folder to this
+    /// PC's folder, so nothing is indexed again after the update.
+    pub fn migrate_machine_data() {
+        let (shared, mine) = (Self::data_dir(), Self::machine_dir());
+        let _ = std::fs::create_dir_all(&mine);
+        for (from, to) in [
+            (shared.join("content"), mine.join("content")),
+            (shared.join("index.bin"), mine.join("index.bin")),
+            (shared.join("semantic").join("vectors.bin"), mine.join("vectors.bin")),
+        ] {
+            if from.exists() && !to.exists() {
+                let _ = std::fs::rename(&from, &to);
+            }
+        }
+    }
+
+    /// Other PCs that keep an index on this stick, with the space used.
+    pub fn other_machines() -> Vec<(String, u64)> {
+        let mine = Self::machine_dir();
+        let Ok(rd) = std::fs::read_dir(Self::data_dir().join("pc")) else { return Vec::new() };
+        let mut v: Vec<(String, u64)> = rd
+            .flatten()
+            .filter(|e| e.path() != mine && e.path().is_dir())
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), dir_size(&e.path())))
+            .collect();
+        v.sort();
+        v
+    }
+
+    pub fn remove_machine(name: &str) -> std::io::Result<()> {
+        if name.is_empty() || name.contains(['/', '\\', '.']) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        std::fs::remove_dir_all(Self::data_dir().join("pc").join(name))
+    }
+
     /// Folders to read for content search.
     pub fn content_roots(&self) -> Vec<String> {
         if !self.content_roots.is_empty() {
@@ -314,4 +361,18 @@ mod tests {
         assert!(!c.is_excluded("Documenti", || unreachable!()));
         assert_eq!(c.group_rank(Group::Images), 2);
     }
+}
+
+fn dir_size(p: &std::path::Path) -> u64 {
+    std::fs::read_dir(p)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| match e.metadata() {
+                    Ok(m) if m.is_dir() => dir_size(&e.path()),
+                    Ok(m) => m.len(),
+                    Err(_) => 0,
+                })
+                .sum()
+        })
+        .unwrap_or(0)
 }

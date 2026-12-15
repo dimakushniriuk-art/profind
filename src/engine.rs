@@ -75,13 +75,14 @@ pub struct Engine {
 impl Engine {
     pub fn new(config: Config) -> Arc<Self> {
         crate::throttle::configure(config.pause_on_battery, config.pause_when_busy);
-        let content = crate::content::Content::open(Config::data_dir().join("content"))
+        Config::migrate_machine_data();
+        let content = crate::content::Content::open(Config::machine_dir().join("content"))
             .map_err(|e| crate::log::error(&format!("content index unavailable: {e}")))
             .ok();
         let e = Arc::new(Engine {
             index: RwLock::new(Index::new()),
             content,
-            semantic: crate::semantic::Semantic::new(Config::data_dir().join("semantic")),
+            semantic: crate::semantic::Semantic::new(Config::data_dir().join("semantic"), Config::machine_dir().join("vectors.bin")),
             config: RwLock::new(config),
             status: Mutex::new(Status { indexing: true, ..Default::default() }),
             generation: AtomicU64::new(0),
@@ -443,7 +444,7 @@ impl Engine {
 }
 
 fn snapshot_path() -> std::path::PathBuf {
-    let dir = Config::data_dir();
+    let dir = Config::machine_dir();
     let _ = std::fs::create_dir_all(&dir);
     dir.join("index.bin")
 }
