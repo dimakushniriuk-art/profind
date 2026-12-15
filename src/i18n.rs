@@ -520,6 +520,16 @@ const EN: &[(&str, &str)] = &[
     ("file in un minuto in", "files in one minute in"),
     ("Create", "Created"),
     ("copie di file in un minuto in", "file copies in one minute in"),
+    ("Salute e memoria", "Health and memory"),
+    ("Memoria usata", "Memory used"),
+    ("di cui indice", "index"),
+    ("indice ricostruito perché non era più allineato al disco", "index rebuilt because it no longer matched the disk"),
+    ("indice in ordine", "index in order"),
+    ("file controllati presenti", "checked files present"),
+    ("indice da ricostruire", "index needs rebuilding"),
+    ("Ultimo controllo", "Last check"),
+    ("Il primo controllo dell'indice parte 3 minuti dopo l'avvio, poi ogni 6 ore.", "The first index check runs 3 minutes after start, then every 6 hours."),
+    ("Controlla l'indice ora", "Check the index now"),
 ];
 
 #[cfg(test)]

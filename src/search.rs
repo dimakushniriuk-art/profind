@@ -353,4 +353,83 @@ mod bench {
         let h = run(&ix, &Query::parse("a", &[]), Order { cfg: &cfg }, 300);
         println!("{:>24}: {:>8} hits in {:?}", "a, newest first", h.total, t.elapsed());
     }
+
+    /// Speed and memory budgets, checked in CI on every change so Scovo
+    /// never gets slower without noticing:
+    /// `cargo test --release -- --ignored --nocapture perf_budget`
+    #[test]
+    #[ignore]
+    fn perf_budget() {
+        const N: u64 = 1_000_000;
+        let words = ["report", "foto", "budget", "progetto", "fattura", "vacanze", "backup", "setup", "note", "video"];
+        let exts = ["pdf", "docx", "jpg", "png", "zip", "rs", "txt", "mp4", "exe", "xlsx"];
+        let mut recs = Vec::with_capacity(N as usize);
+        let mut x: u64 = 0x2545F4914F6CDD1D;
+        for i in 0..N {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let is_dir = i % 10 == 0;
+            let parent = if i < 1000 { 0 } else { (x % (i / 10)) * 10 + 1 };
+            let w = words[(x % 10) as usize];
+            let name = if is_dir { format!("{w} {}", x % 9999) } else { format!("{w}_{}.{}", x % 99999, exts[(x >> 20) as usize % 10]) };
+            let mut r = Record::new(i + 1, parent, name, is_dir);
+            r.size = x % 10_000_000;
+            r.mtime = 1_700_000_000_000 + (x % 100_000_000) as i64;
+            recs.push(r);
+        }
+        let mut report = vec![format!("| Misura | Tempo | Limite |"), "|---|---:|---:|".to_string()];
+        let mut fail = Vec::new();
+        let mut check = |what: &str, took: std::time::Duration, limit_ms: u128| {
+            report.push(format!("| {what} | {:.1} ms | {limit_ms} ms |", took.as_secs_f64() * 1000.0));
+            if took.as_millis() > limit_ms {
+                fail.push(format!("{what}: {took:?} > {limit_ms} ms"));
+            }
+        };
+        let mut ix = Index::new();
+        let root = ix.add_root("C:\\".into());
+        let t = Instant::now();
+        ix.add_records(root, 0, recs);
+        ix.shrink();
+        check("costruzione indice (1 milione)", t.elapsed(), 8000);
+        let snap = std::env::temp_dir().join(format!("scovo-perf-{}.bin", std::process::id()));
+        let t = Instant::now();
+        ix.save(&snap, 1).unwrap();
+        check("salvataggio indice", t.elapsed(), 4000);
+        let t = Instant::now();
+        let back = Index::load(&snap, 1).unwrap();
+        check("caricamento indice", t.elapsed(), 3000);
+        assert_eq!(back.len(), ix.len());
+        let _ = std::fs::remove_file(snap);
+        let cfg = Config::default();
+        // Limits about 3x what a 4-core PC takes, so only real slowdowns fail.
+        for (q, limit) in [("fattura", 100), ("fattura 123", 100), ("type:immagine vacanze", 100), ("*.pdf", 300), ("size:>9mb", 100), ("fatrura", 500), ("path:report", 600), ("zzz", 100)] {
+            // Median of 5 runs, after one warm-up.
+            let _ = run(&ix, &Query::parse(q, &[]), Order { cfg: &cfg }, 300);
+            let mut times: Vec<std::time::Duration> = (0..5)
+                .map(|_| {
+                    let t = Instant::now();
+                    let _ = run(&ix, &Query::parse(q, &[]), Order { cfg: &cfg }, 300);
+                    t.elapsed()
+                })
+                .collect();
+            times.sort();
+            check(&format!("ricerca `{q}`"), times[2], limit);
+        }
+        let per_entry = ix.mem_bytes() / ix.len();
+        report.push(format!("| memoria indice | {} MB ({per_entry} byte/file) | 160 byte/file |", ix.mem_bytes() >> 20));
+        if per_entry > 160 {
+            fail.push(format!("memoria: {per_entry} byte per file > 160"));
+        }
+        let text = report.join("\n");
+        println!("{text}");
+        if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(summary) {
+                let _ = writeln!(f, "### Prestazioni di Scovo\n\n{text}\n");
+            }
+        }
+        assert!(fail.is_empty(), "budget superato: {fail:?}");
+    }
+
 }
