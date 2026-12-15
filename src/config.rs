@@ -39,6 +39,8 @@ pub struct Config {
     pub content_max_total_mb: u32,
     /// Read text in images and scanned PDFs (Windows OCR). Off by default: slower.
     pub content_ocr: bool,
+    /// Search by meaning with a local AI model (downloaded on request).
+    pub semantic: bool,
     /// Look for new versions on GitHub Releases (install only on request).
     pub check_updates: bool,
     /// Last update check, ms since epoch (checks at most once a day).
@@ -167,6 +169,7 @@ impl Default for Config {
             content_max_file_mb: 25,
             content_max_total_mb: 4096,
             content_ocr: false,
+            semantic: false,
             check_updates: true,
             last_update_check: 0,
         }

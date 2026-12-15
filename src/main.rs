@@ -23,6 +23,7 @@ mod preview;
 mod query;
 mod recent;
 mod search;
+mod semantic;
 mod theme;
 mod update;
 mod walk;

@@ -95,12 +95,51 @@ pub fn cleanup() {
 
 /// HTTPS GET through the Windows HTTP stack (WinHTTP): system proxy and
 /// certificate store, redirects followed. Returns the body on status 200.
-#[cfg(windows)]
 pub fn http_get(url: &str) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    let ok = http_stream(url, &mut |_| {}, &mut |chunk| {
+        body.extend_from_slice(chunk);
+        body.len() <= 512 << 20
+    });
+    ok.then_some(body)
+}
+
+/// Downloads `url` into `dest` (through a `.part` file), reporting
+/// (bytes so far, total if known). False on any failure or if `cancel` is set.
+pub fn http_download(url: &str, dest: &std::path::Path, progress: &dyn Fn(u64, u64), cancel: &std::sync::atomic::AtomicBool) -> bool {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    let part = dest.with_extension("part");
+    let Ok(mut file) = std::fs::File::create(&part).map(std::io::BufWriter::new) else { return false };
+    let total = std::cell::Cell::new(0u64);
+    let mut done = 0u64;
+    let mut failed = false;
+    let ok = http_stream(url, &mut |len| total.set(len), &mut |chunk| {
+        if cancel.load(Ordering::Relaxed) || file.write_all(chunk).is_err() {
+            failed = true;
+            return false;
+        }
+        done += chunk.len() as u64;
+        progress(done, total.get());
+        true
+    });
+    let ok = ok && !failed && file.flush().is_ok() && (total.get() == 0 || done == total.get());
+    drop(file);
+    if ok && std::fs::rename(&part, dest).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(&part);
+    false
+}
+
+/// Streams the body of a 200 response to `on_data` (return false to stop).
+/// `on_len` receives the Content-Length when the server sends one.
+#[cfg(windows)]
+fn http_stream(url: &str, on_len: &mut dyn FnMut(u64), on_data: &mut dyn FnMut(&[u8]) -> bool) -> bool {
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::*;
 
-    let rest = url.strip_prefix("https://")?;
+    let Some(rest) = url.strip_prefix("https://") else { return false };
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
     unsafe {
         let session = WinHttpOpen(
@@ -111,7 +150,7 @@ pub fn http_get(url: &str) -> Option<Vec<u8>> {
             0,
         );
         if session.is_null() {
-            return None;
+            return false;
         }
         let close = |h: *mut core::ffi::c_void| {
             if !h.is_null() {
@@ -124,48 +163,47 @@ pub fn http_get(url: &str) -> Option<Vec<u8>> {
         } else {
             WinHttpOpenRequest(conn, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE)
         };
-        let mut out = None;
+        let mut complete = false;
         if !req.is_null() {
             let headers: Vec<u16> = "Accept: application/vnd.github+json, application/octet-stream\r\n".encode_utf16().collect();
             let ok = WinHttpSendRequest(req, Some(&headers), None, 0, 0, 0).is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok();
-            let mut status = 0u32;
-            let mut len = 4u32;
-            let got_status = ok
-                && WinHttpQueryHeaders(
-                    req,
-                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                    PCWSTR::null(),
-                    Some(&mut status as *mut u32 as *mut _),
-                    &mut len,
-                    std::ptr::null_mut(),
-                )
-                .is_ok();
-            if got_status && status == 200 {
-                let mut body = Vec::new();
-                let mut buf = vec![0u8; 64 * 1024];
+            let query_number = |flag: u32| -> Option<u64> {
+                let mut value = 0u64;
+                let mut len = 8u32;
+                WinHttpQueryHeaders(req, flag | WINHTTP_QUERY_FLAG_NUMBER64, PCWSTR::null(), Some(&mut value as *mut u64 as *mut _), &mut len, std::ptr::null_mut())
+                    .is_ok()
+                    .then_some(value)
+            };
+            if ok && query_number(WINHTTP_QUERY_STATUS_CODE) == Some(200) {
+                if let Some(len) = query_number(WINHTTP_QUERY_CONTENT_LENGTH) {
+                    on_len(len);
+                }
+                let mut buf = vec![0u8; 256 * 1024];
                 loop {
                     let mut read = 0u32;
-                    if WinHttpReadData(req, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut read).is_err() || read == 0 {
+                    if WinHttpReadData(req, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut read).is_err() {
                         break;
                     }
-                    body.extend_from_slice(&buf[..read as usize]);
-                    if body.len() > 512 << 20 {
+                    if read == 0 {
+                        complete = true;
+                        break;
+                    }
+                    if !on_data(&buf[..read as usize]) {
                         break;
                     }
                 }
-                out = Some(body);
             }
         }
         close(req);
         close(conn);
         close(session);
-        out
+        complete
     }
 }
 
 #[cfg(not(windows))]
-pub fn http_get(_url: &str) -> Option<Vec<u8>> {
-    None
+fn http_stream(_url: &str, _on_len: &mut dyn FnMut(u64), _on_data: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+    false
 }
 
 #[cfg(test)]

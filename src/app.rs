@@ -129,6 +129,7 @@ pub struct App {
     /// instead of typing a space.
     list_mode: bool,
     content_commits: usize,
+    semantic_generation: usize,
     /// Newer release found on GitHub, and install progress text.
     update: Arc<Mutex<Option<crate::update::Update>>>,
     update_state: Arc<Mutex<Option<String>>>,
@@ -206,6 +207,7 @@ impl App {
             more_open: false,
             list_mode: false,
             content_commits: 0,
+            semantic_generation: 0,
             update: Arc::new(Mutex::new(None)),
             update_state: Arc::new(Mutex::new(None)),
         };
@@ -623,6 +625,20 @@ impl eframe::App for App {
                 }
             }
             if c.is_busy() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+        // Results by meaning are computed in the background.
+        {
+            let s = self.engine.semantic.clone();
+            let n = s.generation.load(Ordering::Relaxed);
+            if n != self.semantic_generation {
+                self.semantic_generation = n;
+                if !self.query.trim().is_empty() {
+                    self.start_search();
+                }
+            }
+            if s.is_busy() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
         }
@@ -1183,6 +1199,7 @@ impl App {
                         }
                     });
                 }
+                self.semantic_settings(ui, &mut cfg, p);
             }
 
             // ----- sorting and groups -----
@@ -2031,6 +2048,70 @@ fn empty_text(query: &str, cats: &[u8], st: &Status, res: Option<&Results>) -> (
         (tr("Nessun risultato").into(), tr("Prova un'altra parola o togli il filtro").into())
     } else {
         (String::new(), String::new())
+    }
+}
+
+impl App {
+    /// Settings for search by meaning: on/off, model download, progress.
+    fn semantic_settings(&mut self, ui: &mut egui::Ui, cfg: &mut Config, p: &crate::theme::Palette) {
+        use crate::semantic::State;
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.checkbox(&mut cfg.semantic, tr("Cerca anche per significato (IA locale, funziona senza internet)"));
+        });
+        if !cfg.semantic {
+            return;
+        }
+        let s = self.engine.semantic.clone();
+        ui.horizontal(|ui| {
+            ui.add_space(48.0);
+            match s.state() {
+                State::Missing => {
+                    ui.label(RichText::new(tr("Serve un modello da scaricare una volta sola")).color(p.text3));
+                    let label = format!("{} ({} MB)", tr("Scarica il modello"), crate::semantic::MODEL_MB);
+                    if ui.button(label).clicked() {
+                        self.download_semantic();
+                    }
+                }
+                State::Downloading { done, total } => {
+                    ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(200.0));
+                    ui.label(RichText::new(format!("{} / {} MB", done >> 20, total >> 20)).color(p.text3));
+                    if ui.small_button(tr("Annulla")).clicked() {
+                        s.stop();
+                    }
+                }
+                State::Ready => {
+                    let docs = s.doc_count() as u64;
+                    let text = if s.is_busy() {
+                        format!("{} {}/{}", tr("analisi in corso"), thousands(s.done.load(Ordering::Relaxed) as u64), thousands(s.todo.load(Ordering::Relaxed) as u64))
+                    } else {
+                        format!("{} {}", thousands(docs), tr("documenti analizzati"))
+                    };
+                    ui.label(RichText::new(text).color(p.text3));
+                    if ui.small_button(tr("Rimuovi il modello")).clicked() {
+                        s.remove();
+                    }
+                }
+                State::Failed(e) => {
+                    ui.label(RichText::new(format!("{}: {e}", tr("Errore"))).color(egui::Color32::from_rgb(230, 110, 90)));
+                    if ui.small_button(tr("Riprova")).clicked() {
+                        self.download_semantic();
+                    }
+                }
+            }
+        });
+    }
+
+    fn download_semantic(&self) {
+        let (ctx, engine) = (self.shared.ctx.clone(), self.engine.clone());
+        let ctx2 = ctx.clone();
+        self.engine.semantic.download(
+            move || ctx.request_repaint(),
+            move || {
+                engine.refresh_semantic();
+                ctx2.request_repaint();
+            },
+        );
     }
 }
 
