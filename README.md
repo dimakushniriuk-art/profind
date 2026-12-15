@@ -12,7 +12,7 @@ Creato da **Kushniriuk D.**
 
 Dalla pagina [Releases](https://github.com/dimakushniriuk-art/profind/releases) scarica `Scovo-x64.exe` (PC normali) o `Scovo-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
 
-Scovo gira come un programma normale. Per l'**indice istantaneo** (lettura diretta della tabella NTFS, milioni di file in pochi secondi e aggiornamento in tempo reale) un piccolo aiutante di Scovo legge i dischi con i permessi di amministratore: Windows lo chiede **una volta sola** (UAC), poi Scovo registra un'attività pianificata su quel PC e non lo chiede più. Si può spegnere in Impostazioni › Indice; se dici di no, Scovo scorre le cartelle normalmente (più lento, senza aggiornamento in tempo reale). L'aiutante comunica solo con la finestra di Scovo dell'utente che l'ha avviato e si chiude con lei.
+Scovo gira come un programma normale. Per l'**indice istantaneo** (lettura diretta della tabella NTFS, milioni di file in pochi secondi e aggiornamento in tempo reale) un piccolo aiutante di Scovo legge i dischi con i permessi di amministratore: Windows lo chiede **una volta sola** (UAC), poi Scovo registra un'attività pianificata su quel PC e non lo chiede più. Si può spegnere in Impostazioni › Dove cercare; se dici di no, Scovo scorre le cartelle normalmente (più lento, senza aggiornamento in tempo reale). L'aiutante comunica solo con la finestra di Scovo dell'utente che l'ha avviato e si chiude con lei.
 
 ## Da chiavetta USB
 
@@ -21,15 +21,15 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - La chiavetta deve avere spazio per l'indice del contenuto (al massimo quanto impostato, 4 GB di default) e, se la usi, per il modello della ricerca per significato (circa 470 MB).
 - L'avvio automatico funziona solo se la chiavetta è inserita quando accedi a Windows.
 - Se la chiavetta è in sola lettura, Scovo usa `%APPDATA%\Scovo` sul PC.
-- **Aggiornamenti sulla chiavetta**: con "Installale da sola" (Impostazioni › Info) la nuova versione si scarica, si verifica con SHA-256 e sostituisce l'exe sulla chiavetta quando Scovo non è in uso da 2 minuti. La versione precedente resta accanto (`scovo.old.exe`) e "Torna alla versione precedente" la ripristina. Spenta di default: senza, Scovo chiede prima di installare.
+- **Aggiornamenti sulla chiavetta**: con "Installale da sola" (Impostazioni › Aggiornamenti e info) la nuova versione si scarica, si verifica con SHA-256 e sostituisce l'exe sulla chiavetta quando Scovo non è in uso da 2 minuti. La versione precedente resta accanto (`scovo.old.exe`) e "Torna alla versione precedente" la ripristina. Spenta di default: senza, Scovo chiede prima di installare.
 - Usata su più PC, la chiavetta tiene **impostazioni, preferiti, etichette e ricerche salvate in comune**, e un **indice separato per ogni PC** (`Scovo-data\pc\NOME-PC`). Gli indici di altri PC si vedono ed eliminano nelle impostazioni.
 
 ## Uso
 
 - Richiama la finestra premendo **Ctrl due volte** (scorciatoia modificabile nelle impostazioni). Si chiude con **Esc** o cliccando altrove.
 - Scrivi una o più parole: compaiono i file e le cartelle che le contengono nel nome e, sotto, i file che le contengono nel testo.
-- Filtri in alto, in una riga di icone: **Tutti** per primo, poi i tipi scelti (Cartelle, PDF, Documenti, Fogli…) e **Altro** per gli altri. Clic = un filtro, **Ctrl+clic** ne aggiunge altri. Visibilità e ordine si scelgono nelle impostazioni; i nomi sotto le icone si attivano in Impostazioni › Generale (altrimenti compaiono passando col mouse).
-- La finestra si allarga o si stringe trascinando il bordo destro o sinistro (o da Impostazioni › Generale) e riapre con la stessa larghezza.
+- Filtri in alto, in una riga di icone: **Tutti** per primo, poi i tipi scelti (Cartelle, PDF, Documenti, Fogli…) e **Altro** per gli altri. Clic = un filtro, **Ctrl+clic** ne aggiunge altri. Visibilità e ordine si scelgono nelle impostazioni; i nomi sotto le icone si attivano in Impostazioni › Aspetto (altrimenti compaiono passando col mouse).
+- La finestra si allarga o si stringe trascinando il bordo destro o sinistro (o da Impostazioni › Aspetto) e riapre con la stessa larghezza.
 - Ordinamento per nome, data, dimensione, tipo o percorso; raggruppamento predefinito cartelle, poi file, poi immagini.
 - **Doppio clic** o **Invio** apre, **Ctrl+Invio** mostra nella cartella, **Ctrl+C** copia il percorso, **F2** rinomina, **Canc** sposta nel cestino, tasto destro per il menu completo.
 - **Ctrl+Shift+C** copia il file e **Ctrl+Shift+X** lo taglia, da incollare in Esplora file, in una mail o in una chat; **Ctrl+Shift+K** lo copia e **Ctrl+Shift+M** lo sposta in una cartella a scelta.
@@ -49,18 +49,22 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - Sopra l'anteprima: **Apri**, **Mostra nella cartella**, "pagina X di Y" nei PDF e le frecce (o **F3** / **Shift+F3**) per passare da una parola trovata alla successiva.
 - Con più file selezionati compare in basso una barra con Copia, Taglia, Sposta, ZIP e Cestino. Passando sopra una riga compaiono i pulsanti "apri cartella" e "copia".
 - **F1** o **?** mostrano tutte le scorciatoie.
-- Testi più grandi o più piccoli in Impostazioni › Generale (di default segue la dimensione del testo di Windows); "Riduci trasparenza" usa uno sfondo pieno. Le animazioni seguono l'impostazione di Windows. Supporta i lettori di schermo (Assistente vocale, NVDA).
+- Testi più grandi o più piccoli in Impostazioni › Aspetto (di default segue la dimensione del testo di Windows); "Riduci trasparenza" usa uno sfondo pieno. Le animazioni seguono l'impostazione di Windows. Supporta i lettori di schermo (Assistente vocale, NVDA).
 - **Selezione multipla**: Ctrl+clic, Shift+clic o Ctrl+A (dopo le frecce); copia, taglia, sposta, cestino e ZIP agiscono su tutti i file scelti. **Ctrl+Shift+Z** comprime in ZIP accanto al file.
 - **Annulla (Ctrl+Z)**: rinomina, sposta, copia, ZIP e cestino si annullano, dall'ultima operazione in su (fino a 50). I file tolti dal cestino tornano dove erano.
 - **Rinomina in blocco** (F2 con più file, o Ctrl+Shift+R): trova e sostituisci (anche con espressioni regolari e gruppi `$1`), prefisso, suffisso, numerazione, maiuscole/minuscole. L'anteprima mostra ogni nuovo nome e segnala nomi doppi, già esistenti o non validi prima di toccare qualsiasi file; anche gli scambi di nome (a ↔ b) funzionano.
 - **Menu del tasto destro**: "Apri nel terminale" (Windows Terminal, o PowerShell; Ctrl+Shift+T), "Copia percorso come" (completo, tra virgolette, solo nome, senza estensione, cartella, barre /, `file:///`, percorso WSL, link Markdown) e "Condividi…" (finestra di condivisione di Windows).
 - **Raccolte**: tasto destro › "Aggiungi a raccolta" (Ctrl+Shift+A) mette insieme file sparsi senza spostarli; `raccolta:viaggio` li mostra come un'unica cartella, `raccolta:` mostra tutte le raccolte.
 - **Cronologia**: `recenti:` elenca i file aperti da Scovo, dal più recente (anche `recenti:pdf`).
-- **Aspetto** (Impostazioni › Generale): colore di accento (quello di Windows o 9 colori), vetro più pieno o più trasparente, contrasto elevato (segue i temi a contrasto di Windows), righe comode o compatte. Le date recenti si leggono come "Oggi 14:32", "Ieri", "Lunedì".
-- **Cartelle private** (Impostazioni › Indice): i file dentro non compaiono nei risultati, nel contenuto o in anteprima finché non le sblocchi con Windows Hello o con un PIN (Ctrl+L). Si richiudono dopo 5 minuti o alla chiusura. Il PIN è salvato solo come hash con sale.
+- **Aspetto** (Impostazioni › Aspetto): colore di accento (quello di Windows o 9 colori), vetro più pieno o più trasparente, contrasto elevato (segue i temi a contrasto di Windows), righe comode o compatte. Le date recenti si leggono come "Oggi 14:32", "Ieri", "Lunedì".
+- **Cartelle private** (Impostazioni › Privacy e sicurezza): i file dentro non compaiono nei risultati, nel contenuto o in anteprima finché non le sblocchi con Windows Hello o con un PIN (Ctrl+L). Si richiudono dopo 5 minuti o alla chiusura. Il PIN è salvato solo come hash con sale.
 - **Elimina in modo sicuro** (tasto destro, Ctrl+Shift+Canc): sovrascrive il contenuto, cambia il nome e cancella; non passa dal cestino. Sicuro su dischi tradizionali e chiavette, "il più possibile" sugli SSD (che possono tenere copie interne).
-- **Avvisi su attività sospette** (con l'indice istantaneo): file rinominati in `.locked`/`.encrypted` o note di riscatto, centinaia di file cambiati in un minuto, raffiche di copie. Scovo avvisa soltanto; si spegne in Impostazioni › Indice.
+- **Avvisi su attività sospette** (con l'indice istantaneo): file rinominati in `.locked`/`.encrypted` o note di riscatto, centinaia di file cambiati in un minuto, raffiche di copie. Scovo avvisa soltanto; si spegne in Impostazioni › Privacy e sicurezza.
 - **Griglia di miniature** per foto e video: pulsante accanto a "Ordina" o **Ctrl+G**; nella griglia le frecce si muovono tra le miniature.
+- **Impostazioni** come sul telefono: un elenco di 9 pagine (Aspetto, Tasti e avvio, Dove cercare, Contenuto e IA, Risultati, Organizza, Privacy e sicurezza, Plugin, Aggiornamenti e info) con una casella per cercare un'opzione; ogni pagina ha blocchi arrotondati e tutto allineato a sinistra, e Esc o la freccia tornano all'elenco. La sintassi di ricerca è nella guida (**?** o F1).
+
+  ![Impostazioni](docs/impostazioni.png)
+
 - **Tieni premuto Ctrl** per vedere cosa fa ogni tasto con Ctrl; **Ctrl+,** apre le impostazioni. Il messaggio "Ctrl+Z per annullare" in basso si può anche cliccare.
 - Apertura e chiusura con una breve dissolvenza e un leggero ingrandimento (spente se in Windows sono disattivati gli effetti di animazione).
 - **Regole automatiche** (Impostazioni › Organizza): "i PDF in Download con *fattura* nel nome vanno in `Documenti\Fatture\{anno}`". Si provano con Anteprima, si lanciano con Applica ora o da sole ogni minuto; ogni esecuzione si annulla con Ctrl+Z. Guardano solo i file direttamente nella cartella indicata e lasciano stare i download non finiti.
@@ -102,7 +106,7 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 
 ## Cloud, NAS e dischi scollegati
 
-- **OneDrive, Google Drive, Dropbox e iCloud**: Impostazioni › Indice › Cloud e rete mostra le cartelle trovate sul PC, con "Aggiungi" se non sono già nell'indice.
+- **OneDrive, Google Drive, Dropbox e iCloud**: Impostazioni › Dove cercare › Cloud e rete mostra le cartelle trovate sul PC, con "Aggiungi" se non sono già nell'indice.
 - **File solo online**: si trovano per nome, ma Scovo non ne legge mai il contenuto da solo (contenuto, foto, duplicati), così il servizio cloud non li scarica.
 - **NAS e cartelle di rete**: aggiungi il percorso `\\server\cartella`; viene riscansionato a intervalli (Indice › Riscansiona).
 - **Dischi scollegati**: per dischi USB, altri dischi e cartelle di rete Scovo salva l'elenco dei file. Quando non sono collegati i loro file restano cercabili, segnati "scollegato"; aprirli dice che il disco non c'è.
@@ -117,14 +121,14 @@ Plugin scritti in Rust e compilati in WebAssembly aggiungono nuovi tipi di file 
 
 ## Foto e file simili
 
-- **Cerca nelle foto per quello che mostrano**: `foto:"cane in spiaggia"`, oppure in italiano normale "foto con un cane al mare". Si attiva in Impostazioni › Contenuto e scarica una volta sola il modello CLIP (circa 610 MB, da huggingface.co). Tutto avviene sul PC, senza internet. Le foto vengono analizzate in background, ogni 20 minuti si aggiungono le nuove. Senza modello la ricerca cerca le parole nei nomi delle immagini.
+- **Cerca nelle foto per quello che mostrano**: `foto:"cane in spiaggia"`, oppure in italiano normale "foto con un cane al mare". Si attiva in Impostazioni › Contenuto e IA e scarica una volta sola il modello CLIP (circa 610 MB, da huggingface.co). Tutto avviene sul PC, senza internet. Le foto vengono analizzate in background, ogni 20 minuti si aggiungono le nuove. Senza modello la ricerca cerca le parole nei nomi delle immagini.
 - **Trova simili** (tasto destro o Ctrl+Shift+S, oppure `simili:"percorso"`): per una foto trova copie ridimensionate, ritagliate o in bianco e nero anche senza modello, e con il modello anche foto della stessa scena; per un documento trova quelli con contenuto simile; per gli altri file quelli con nome simile.
 
 ![File simili](docs/file-simili.png)
 
 ## Affidabilità
 
-- **Controllo dell'indice**: 3 minuti dopo l'avvio e poi ogni 6 ore Scovo verifica un campione di 400 file sul disco. Se più del 10% non c'è più, o l'indice è pieno di voci cancellate, lo ricostruisce da solo. L'indice salvato ha un codice di controllo: se il file è rovinato viene rifatto invece di essere usato. Esito e pulsante "Controlla ora" in Impostazioni › Info.
+- **Controllo dell'indice**: 3 minuti dopo l'avvio e poi ogni 6 ore Scovo verifica un campione di 400 file sul disco. Se più del 10% non c'è più, o l'indice è pieno di voci cancellate, lo ricostruisce da solo. L'indice salvato ha un codice di controllo: se il file è rovinato viene rifatto invece di essere usato. Esito e pulsante "Controlla ora" in Impostazioni › Aggiornamenti e info.
 - **Memoria**: le anteprime in memoria hanno un tetto (160 MB); dopo 2 minuti con la finestra nascosta anteprime e miniature vengono liberate e la memoria restituita a Windows. L'indice resta, quindi la ricerca è sempre istantanea. Con 1 milione di file l'indice occupa circa 90 byte per file.
 - **Prestazioni controllate a ogni modifica**: la build su GitHub misura costruzione, salvataggio e caricamento dell'indice e 8 ricerche tipo su 1 milione di file, e fallisce se diventano molto più lente.
 
