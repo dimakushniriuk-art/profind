@@ -19,6 +19,8 @@ pub struct Preview {
     pub truncated: bool,
     /// Only the first page of a PDF, shown while the rest is rendered.
     partial: bool,
+    /// Code colours, Markdown, tables, audio/video (see `rich`).
+    pub rich: crate::rich::Rich,
 }
 
 /// PDF pages rendered at most, and their width in pixels.
@@ -173,7 +175,7 @@ impl Previewer {
 fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
     let meta = std::fs::metadata(path).ok();
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false };
+    let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false, rich: Default::default() };
     let Some(meta) = meta else { return out };
     if meta.is_dir() {
         // A folder: its contents, folders first.
@@ -193,10 +195,62 @@ fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
             return out;
         }
     }
-    if TEXT_EXTS.contains(&ext.as_str()) || ext == "dat" {
+    use crate::rich;
+    let e = ext.as_str();
+    if matches!(e, "csv" | "tsv") {
+        if let Some(r) = rich::csv_table(path, e) {
+            out.rich = r;
+            return out;
+        }
+    }
+    if matches!(e, "mdb" | "accdb") {
+        if let Some(r) = rich::access_tables(path) {
+            out.rich = r;
+            return out;
+        }
+    }
+    if e == "svg" {
+        if let Some(img) = rich::svg(path, px) {
+            out.pages.push(img);
+            return out;
+        }
+    }
+    if rich::FONT_EXTS.contains(&e) {
+        if let Some(img) = rich::font_sample(path) {
+            out.pages.push(img);
+            return out;
+        }
+    }
+    if rich::MODEL_EXTS.contains(&e) {
+        if let Some(img) = rich::model(path, px) {
+            out.pages.push(img);
+            return out;
+        }
+    }
+    if rich::AUDIO_EXTS.contains(&e) || rich::VIDEO_EXTS.contains(&e) {
+        let video = rich::VIDEO_EXTS.contains(&e);
+        let seconds = crate::metadata::read(std::path::Path::new(path)).and_then(|m| m.duration_s);
+        out.rich = rich::Rich::Media { video, seconds };
+        // The poster frame (video) or cover (audio) from Windows, if any.
+        if let Some(img) = thumbnail(path, px) {
+            out.pages.push(img);
+        }
+        return out;
+    }
+    if TEXT_EXTS.contains(&e) || e == "dat" || e == "markdown" {
         if let Some(t) = read_text(path) {
+            if matches!(e, "md" | "markdown") {
+                out.rich = rich::Rich::Markdown;
+                out.mono = false;
+            } else {
+                out.mono = true;
+                if rich::CODE_EXTS.contains(&e) {
+                    if let Some(r) = rich::highlight(&t, e) {
+                        out.rich = r;
+                    }
+                }
+            }
             out.text = Some(t);
-            out.mono = true;
             return out;
         }
     }

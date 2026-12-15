@@ -41,6 +41,8 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Linguaggio naturale**, in italiano o inglese: `pdf di marzo sulle fatture`, `foto della settimana scorsa scattate con iphone`, `video più lunghi di 10 minuti`, `documenti scritti da Mario Rossi`. Sotto la barra compare come Scovo ha letto la richiesta.
 - **Proprietà dei file** (con la ricerca nel contenuto attiva): `autore:rossi` e `titolo:` (Office, PDF, musica), `fotocamera:canon` e `gps:` (EXIF delle foto), `durata:>10m` (audio e video). I nomi dei luoghi non si possono cercare: servirebbe un database geografico, che Scovo non scarica.
 - Operatori: spazio o `AND` = tutte le parole, `|` o `OR` = una delle due, `-parola` o `NOT parola` = escludi, `/regex/` = espressione regolare.
+- **Anteprime**: codice con i colori della sintassi, Markdown formattato, tabelle `.csv` e database Access (`.mdb`, `.accdb`) come griglia ordinabile (clic sull'intestazione), disegni SVG, font, modelli 3D (`.stl`, `.obj`), audio e video riprodotti nel pannello (Spazio sulla copertina o il pulsante ▶, barra per spostarsi).
+- **Confronta**: seleziona due file con Ctrl+clic e premi "Confronta" nella barra in basso: le righe diverse sono evidenziate affiancate.
 - **Trascina** uno o più risultati in Esplora file, sul desktop, in una mail o in un'altra app, come da Esplora file.
 - Sopra l'anteprima: **Apri**, **Mostra nella cartella**, "pagina X di Y" nei PDF e le frecce (o **F3** / **Shift+F3**) per passare da una parola trovata alla successiva.
 - Con più file selezionati compare in basso una barra con Copia, Taglia, Sposta, ZIP e Cestino. Passando sopra una riga compaiono i pulsanti "apri cartella" e "copia".
