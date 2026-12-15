@@ -49,6 +49,9 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **F1** o **?** mostrano tutte le scorciatoie.
 - Testi più grandi o più piccoli in Impostazioni › Generale (di default segue la dimensione del testo di Windows); "Riduci trasparenza" usa uno sfondo pieno. Le animazioni seguono l'impostazione di Windows. Supporta i lettori di schermo (Assistente vocale, NVDA).
 - **Selezione multipla**: Ctrl+clic, Shift+clic o Ctrl+A (dopo le frecce); copia, taglia, sposta, cestino e ZIP agiscono su tutti i file scelti. **Ctrl+Shift+Z** comprime in ZIP accanto al file.
+- **Annulla (Ctrl+Z)**: rinomina, sposta, copia, ZIP e cestino si annullano, dall'ultima operazione in su (fino a 50). I file tolti dal cestino tornano dove erano.
+- **Rinomina in blocco** (F2 con più file, o Ctrl+Shift+R): trova e sostituisci (anche con espressioni regolari e gruppi `$1`), prefisso, suffisso, numerazione, maiuscole/minuscole. L'anteprima mostra ogni nuovo nome e segnala nomi doppi, già esistenti o non validi prima di toccare qualsiasi file; anche gli scambi di nome (a ↔ b) funzionano.
+- **Menu del tasto destro**: "Apri nel terminale" (Windows Terminal, o PowerShell; Ctrl+Shift+T), "Copia percorso come" (completo, tra virgolette, solo nome, senza estensione, cartella, barre /, `file:///`, percorso WSL, link Markdown) e "Condividi…" (finestra di condivisione di Windows).
 - **Preferiti ed etichette**: **Ctrl+D** aggiunge ai preferiti, **Ctrl+T** apre le etichette (`#lavoro`, `#famiglia`…). Si cercano con `fav:` e `tag:lavoro`; con la barra vuota compaiono preferiti ed etichette.
 - **Duplicati e file pesanti**: `dupe:` trova i file con contenuto identico (stessa dimensione, poi stesso contenuto verificato con SHA-256), il più spreco prima; `big:` mette i file più grandi in cima. Si combinano con gli altri filtri, es. `dupe: path:Download` o `big: type:video`. Scrivere "duplicati" o "file pesanti" propone lo strumento.
 

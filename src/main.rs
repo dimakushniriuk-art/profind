@@ -35,6 +35,8 @@ mod dupes;
 mod semantic;
 mod theme;
 mod throttle;
+mod undo;
+mod bulkrename;
 mod update;
 mod walk;
 

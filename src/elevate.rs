@@ -437,6 +437,11 @@ fn process_sid(proc: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
     }
 }
 
+/// The SID of the user running Scovo ("S-1-5-21-…").
+pub fn user_sid() -> Option<String> {
+    current_sid()
+}
+
 fn current_sid() -> Option<String> {
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     process_sid(unsafe { GetCurrentProcess() })
