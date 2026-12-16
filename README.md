@@ -159,6 +159,8 @@ Plugin scritti in Rust e compilati in WebAssembly aggiungono nuovi tipi di file 
 - **Controllo dell'indice**: 3 minuti dopo l'avvio e poi ogni 6 ore Scovo verifica un campione di 400 file sul disco. Se più del 10% non c'è più, o l'indice è pieno di voci cancellate, lo ricostruisce da solo. L'indice salvato ha un codice di controllo: se il file è rovinato viene rifatto invece di essere usato. Esito e pulsante "Controlla ora" in Impostazioni › Aggiornamenti e info.
 - **Memoria**: le anteprime in memoria hanno un tetto (160 MB); dopo 2 minuti con la finestra nascosta anteprime e miniature vengono liberate e la memoria restituita a Windows. L'indice resta, quindi la ricerca è sempre istantanea. Con 1 milione di file l'indice occupa circa 90 byte per file.
 - **Prestazioni controllate a ogni modifica**: la build su GitHub misura costruzione, salvataggio e caricamento dell'indice e 8 ricerche tipo su 1 milione di file, e fallisce se diventano molto più lente.
+- **Qualità dei risultati**: `quality/files.txt` è un PC finto ma realistico, `quality/ranking.txt` elenca 47 ricerche con il file che una persona si aspetta in cima. A ogni modifica il test le prova tutte e fallisce se anche una sola peggiora. Per aggiungere un caso basta una riga.
+- **Confronto con Everything**: `scovo.exe --bench --everything <cartella con Everything.exe ed es.exe>` misura lettura del disco C: e ricerche di Scovo ed Everything sullo stesso PC. La build su GitHub lo esegue a ogni modifica e mette la tabella nel riepilogo della run (job `confronto-everything`).
 
 ## Privacy
 

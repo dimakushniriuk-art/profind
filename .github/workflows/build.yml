@@ -45,6 +45,38 @@ jobs:
       - name: Budget di prestazioni
         run: cargo test --release --locked -- --ignored --nocapture perf_budget
 
+  # Scovo contro voidtools Everything sullo stesso disco C: del runner:
+  # tempo per leggere tutto il disco e per ogni ricerca. La tabella finisce
+  # nel riepilogo della run. Non blocca nulla se Everything non si scarica.
+  confronto-everything:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: perf
+      - name: Build
+        run: cargo build --release --locked
+      - name: Scarica Everything ed es.exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force ev | Out-Null
+          Invoke-WebRequest https://www.voidtools.com/Everything-1.4.1.1026.x64.zip -OutFile ev.zip
+          Expand-Archive ev.zip -DestinationPath ev -Force
+          gh release download --repo voidtools/ES --pattern "*x64*.zip" --output es.zip
+          Expand-Archive es.zip -DestinationPath ev -Force
+          Get-ChildItem ev
+      - name: Confronto
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath target/release/scovo.exe -ArgumentList '--bench','--everything',"$PWD\ev" -Wait -PassThru -NoNewWindow -RedirectStandardOutput bench.txt
+          Get-Content bench.txt
+          Get-Content bench.txt -Raw | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
   # Test su un vero PC Windows ARM64 (runner GitHub gratuito per i repository
   # pubblici): unit test e prova dell'exe compilato in modo nativo.
   arm64:

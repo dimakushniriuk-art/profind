@@ -48,6 +48,16 @@ pub fn run(ix: &Index, q: &Query, order: Order<'_>, limit: usize) -> Hits {
         return Hits { total: 0, group_counts: [0; 3], top: Vec::new(), fuzzy: false, exact: 0 };
     }
     let hits = run_with(ix, q, order, limit, false);
+    // The plain-language reading found nothing: try the words as typed.
+    if hits.total == 0 && q.understood.is_some() {
+        let lit = q.literal();
+        if !lit.is_empty() {
+            let h = run(ix, &lit, order, limit);
+            if h.total > 0 {
+                return h;
+            }
+        }
+    }
     // Few or no matches: add names that differ by a typo, after the exact ones.
     if hits.total < FEW && !q.words.is_empty() {
         let mut fuzzy = run_with(ix, q, order, limit, true);

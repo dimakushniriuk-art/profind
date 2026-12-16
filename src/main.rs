@@ -18,6 +18,8 @@ mod engine;
 mod markup;
 mod watched;
 mod together;
+mod quality;
+mod bench;
 mod summary;
 mod explorer;
 mod extract;
@@ -129,6 +131,11 @@ fn self_test() -> i32 {
 
 fn main() -> eframe::Result {
     log::install_panic_hook();
+    if std::env::args().any(|a| a == "--bench") {
+        let args: Vec<String> = std::env::args().collect();
+        let ev = args.iter().position(|a| a == "--everything").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+        std::process::exit(bench::bench(ev));
+    }
     if std::env::args().any(|a| a == "--self-test") {
         // A window program has no console: CI reads the output from a file
         // (Start-Process -RedirectStandardOutput) and checks the exit code.

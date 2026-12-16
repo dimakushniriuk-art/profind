@@ -75,6 +75,10 @@ pub struct Query {
     pub meta: crate::content::MetaFilter,
     /// How the query was read when written in plain language.
     pub understood: Option<String>,
+    /// The text as typed, before the plain-language reading.
+    pub typed: String,
+    /// Categories picked with the filter tiles (not from the text).
+    pub chip_mask: u32,
     /// `in:"C:\\cartella"`: only what is directly inside this folder.
     pub inside: Option<String>,
     /// Set by the engine for property filters: only these files (lowercase
@@ -115,11 +119,26 @@ impl Query {
     }
 
     pub fn parse(text: &str, chip_cats: &[u8]) -> Query {
+        Self::parse_as(text, chip_cats, true)
+    }
+
+    /// The words as written, without the plain-language reading: used when
+    /// that reading finds nothing ("codice fiscale" is a file name, not
+    /// "code files about fiscale").
+    pub fn literal(&self) -> Query {
+        let mut q = Self::parse_as(&self.typed, &[], false);
+        q.cat_mask |= self.chip_mask;
+        q.chip_mask = self.chip_mask;
+        q
+    }
+
+    fn parse_as(typed: &str, chip_cats: &[u8], natural: bool) -> Query {
         // "pdf di marzo sulle fatture" → `type:pdf date:marzo fattur*`.
-        let rewritten = crate::natural::rewrite(text, Local::now().date_naive());
-        let text = rewritten.as_deref().unwrap_or(text);
-        let mut q = Query { raw: text.trim().to_lowercase(), understood: rewritten.clone(), ..Default::default() };
+        let rewritten = if natural { crate::natural::rewrite(typed, Local::now().date_naive()) } else { None };
+        let text = rewritten.as_deref().unwrap_or(typed);
+        let mut q = Query { raw: text.trim().to_lowercase(), understood: rewritten.clone(), typed: typed.to_string(), ..Default::default() };
         q.cat_mask = chip_cats.iter().fold(0, |m, c| m | (1 << *c as u32));
+        q.chip_mask = q.cat_mask;
         let mut join_next = false;
         let mut not_next = false;
         for mut tok in tokenize(text) {

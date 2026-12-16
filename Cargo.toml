@@ -1,6 +1,6 @@
 [package]
 name = "scovo"
-version = "0.2.7"
+version = "0.2.8"
 description = "Ricerca istantanea di file per Windows, con interfaccia in vetro"
 authors = ["Kushniriuk D."]
 license = "MIT"

@@ -1,0 +1,125 @@
+# Un PC finto ma realistico: un percorso per riga, le cartelle finiscono con \
+C:\Users\Dima\Documents\
+C:\Users\Dima\Documents\Fatture\
+C:\Users\Dima\Documents\Fatture\2025\
+C:\Users\Dima\Documents\Fatture\2025\fattura-2025-11.pdf
+C:\Users\Dima\Documents\Fatture\2025\fattura-2025-12.pdf
+C:\Users\Dima\Documents\Fatture\2026\
+C:\Users\Dima\Documents\Fatture\2026\fattura-2026-01.pdf
+C:\Users\Dima\Documents\Fatture\2026\fattura-2026-02.pdf
+C:\Users\Dima\Documents\Fatture\2026\fattura-2026-03.pdf
+C:\Users\Dima\Documents\Fatture\2026\Fattura Enel marzo 2026.pdf
+C:\Users\Dima\Documents\Fatture\2026\nota di credito 2026.pdf
+C:\Users\Dima\Documents\Contratti\
+C:\Users\Dima\Documents\Contratti\Contratto affitto 2026.docx
+C:\Users\Dima\Documents\Contratti\Contratto affitto 2026 firmato.pdf
+C:\Users\Dima\Documents\Contratti\contratto-lavoro.pdf
+C:\Users\Dima\Documents\Contratti\vecchi\
+C:\Users\Dima\Documents\Contratti\vecchi\contratto affitto 2019.doc
+C:\Users\Dima\Documents\Budget\
+C:\Users\Dima\Documents\Budget\budget 2026.xlsx
+C:\Users\Dima\Documents\Budget\budget 2025.xlsx
+C:\Users\Dima\Documents\Budget\budget-famiglia.ods
+C:\Users\Dima\Documents\Curriculum Kushniriuk.pdf
+C:\Users\Dima\Documents\Curriculum Kushniriuk.docx
+C:\Users\Dima\Documents\Carta identità fronte.jpg
+C:\Users\Dima\Documents\Carta identità retro.jpg
+C:\Users\Dima\Documents\Codice fiscale.pdf
+C:\Users\Dima\Documents\Passaporto.pdf
+C:\Users\Dima\Documents\note.txt
+C:\Users\Dima\Documents\note riunione 14-12.txt
+C:\Users\Dima\Documents\Preventivo cucina.pdf
+C:\Users\Dima\Documents\preventivo bagno v2.pdf
+C:\Users\Dima\Documents\Relazione progetto Milano.docx
+C:\Users\Dima\Documents\Verbale assemblea condominio.pdf
+C:\Users\Dima\Downloads\
+C:\Users\Dima\Downloads\fattura(1).pdf
+C:\Users\Dima\Downloads\setup-vscode-x64.exe
+C:\Users\Dima\Downloads\rustup-init.exe
+C:\Users\Dima\Downloads\ChromeSetup.exe
+C:\Users\Dima\Downloads\estratto conto novembre.pdf
+C:\Users\Dima\Downloads\estratto conto dicembre.pdf
+C:\Users\Dima\Downloads\IMG_20261201_101500.jpg
+C:\Users\Dima\Downloads\biglietto treno Milano Roma.pdf
+C:\Users\Dima\Downloads\manuale lavatrice.pdf
+C:\Users\Dima\Downloads\Archivio.zip
+C:\Users\Dima\Downloads\report-vendite-q3.xlsx
+C:\Users\Dima\Downloads\report vendite q4.xlsx
+C:\Users\Dima\Pictures\
+C:\Users\Dima\Pictures\Vacanze 2026\
+C:\Users\Dima\Pictures\Vacanze 2026\Spiaggia.jpg
+C:\Users\Dima\Pictures\Vacanze 2026\tramonto.jpg
+C:\Users\Dima\Pictures\Vacanze 2026\IMG_4521.HEIC
+C:\Users\Dima\Pictures\Vacanze 2026\video spiaggia.mp4
+C:\Users\Dima\Pictures\Natale 2025\
+C:\Users\Dima\Pictures\Natale 2025\albero.jpg
+C:\Users\Dima\Pictures\Natale 2025\cena di natale.jpg
+C:\Users\Dima\Pictures\Screenshots\
+C:\Users\Dima\Pictures\Screenshots\Screenshot 2026-12-10 101010.png
+C:\Users\Dima\Pictures\Screenshots\Screenshot 2026-12-11 090000.png
+C:\Users\Dima\Pictures\logo.png
+C:\Users\Dima\Pictures\logo.svg
+C:\Users\Dima\Music\
+C:\Users\Dima\Music\Playlist estate.m3u
+C:\Users\Dima\Music\Vasco Rossi - Albachiara.mp3
+C:\Users\Dima\Music\podcast lezione 3.m4a
+C:\Users\Dima\Videos\
+C:\Users\Dima\Videos\matrimonio Anna.mp4
+C:\Users\Dima\Videos\tutorial rust.mkv
+C:\Users\Dima\Desktop\
+C:\Users\Dima\Desktop\lista spesa.txt
+C:\Users\Dima\Desktop\password wifi.txt
+C:\Users\Dima\Desktop\Scovo.lnk
+C:\Users\Dima\Desktop\Progetti.lnk
+C:\Progetti\
+C:\Progetti\scovo\
+C:\Progetti\scovo\Cargo.toml
+C:\Progetti\scovo\README.md
+C:\Progetti\scovo\src\
+C:\Progetti\scovo\src\main.rs
+C:\Progetti\scovo\src\search.rs
+C:\Progetti\scovo\src\app.rs
+C:\Progetti\scovo\target\
+C:\Progetti\scovo\target\release\
+C:\Progetti\scovo\target\release\scovo.exe
+C:\Progetti\sito\
+C:\Progetti\sito\index.html
+C:\Progetti\sito\style.css
+C:\Progetti\sito\immagini\
+C:\Progetti\sito\immagini\logo.png
+C:\Progetti\sito\immagini\hero.jpg
+C:\Program Files\
+C:\Program Files\Microsoft Office\
+C:\Program Files\Microsoft Office\root\
+C:\Program Files\Microsoft Office\root\Office16\
+C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE
+C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE
+C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE
+C:\Program Files\Google\
+C:\Program Files\Google\Chrome\
+C:\Program Files\Google\Chrome\Application\
+C:\Program Files\Google\Chrome\Application\chrome.exe
+C:\Program Files\VideoLAN\
+C:\Program Files\VideoLAN\VLC\
+C:\Program Files\VideoLAN\VLC\vlc.exe
+C:\Windows\
+C:\Windows\System32\
+C:\Windows\System32\notepad.exe
+C:\Windows\System32\calc.exe
+C:\Windows\System32\drivers\
+C:\Windows\System32\drivers\etc\
+C:\Windows\System32\drivers\etc\hosts
+C:\Windows\System32\fattura.dll
+C:\Windows\WinSxS\
+C:\Windows\WinSxS\amd64_budget-component_31bf3856.manifest
+C:\Windows\WinSxS\amd64_contratto-helper_31bf3856.manifest
+D:\
+D:\Backup\
+D:\Backup\Documents\
+D:\Backup\Documents\Fatture\
+D:\Backup\Documents\Fatture\fattura-2026-01.pdf
+D:\Backup\Documents\budget 2026.xlsx
+D:\Backup\foto-vecchie.zip
+D:\Film\
+D:\Film\Il Padrino.mkv
+D:\Film\La vita è bella.mp4
