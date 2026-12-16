@@ -420,6 +420,10 @@ pub struct App {
     /// Day shown in the timeline (Ctrl+H), and its cached list.
     timeline: Option<chrono::NaiveDate>,
     timeline_cache: Option<(chrono::NaiveDate, std::time::Instant, Vec<TimelineRow>)>,
+    /// A shared list of folders (.scovo) waiting to be imported.
+    pending_import: Option<std::path::PathBuf>,
+    /// First run: the "I pick the folders" list is open.
+    welcome_custom: bool,
     /// Ctrl+K panel: filter text and selected line.
     palette: Option<(String, usize)>,
     /// Chosen in the panel, run on the next keyboard pass.
@@ -561,6 +565,8 @@ impl App {
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
             palette: (cfg!(debug_assertions) && std::env::var("SCOVO_PALETTE").is_ok()).then(Default::default),
             palette_pick: None,
+            pending_import: crate::folders::take_request(),
+            welcome_custom: cfg!(debug_assertions) && std::env::var("SCOVO_WELCOME_CUSTOM").is_ok(),
             timeline: if cfg!(debug_assertions) && std::env::var("SCOVO_TIMELINE").is_ok() { Some(chrono::Local::now().date_naive()) } else { None },
             timeline_cache: None,
             basket: if cfg!(debug_assertions) { std::env::var("SCOVO_BASKET").map(|v| v.split('|').map(String::from).collect()).unwrap_or_default() } else { Vec::new() },
@@ -573,7 +579,7 @@ impl App {
                 None
             })),
             settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(SETTINGS_HOME) } else { SETTINGS_HOME },
-            welcome_step: 0,
+            welcome_step: if cfg!(debug_assertions) { std::env::var("SCOVO_WELCOME_STEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0) } else { 0 },
             welcome_autostart: None,
             content_commits: 0,
             semantic_generation: 0,
@@ -1886,14 +1892,73 @@ impl App {
             1 => {
                 ui.label(RichText::new(tr("Dove cerco?")).size(20.0).strong());
                 ui.add_space(6.0);
-                ui.label(RichText::new(tr("Puoi cambiarlo quando vuoi nelle impostazioni, scheda Indice.")).size(14.0).color(p.text2));
+                ui.label(RichText::new(tr("Puoi cambiarlo quando vuoi nelle impostazioni, pagina Cartelle di ricerca.")).size(14.0).color(p.text2));
                 ui.add_space(14.0);
                 let all = self.engine.config().all_drives;
+                if self.welcome_custom {
+                    // My own list: PC folders, external drives, shared and server folders.
+                    let mut cfg = self.engine.config();
+                    let before = cfg.clone();
+                    let status = self.engine.status();
+                    egui::ScrollArea::vertical().id_salt("welcome-folders").max_height(300.0).show(ui, |ui| {
+                        folder_rows(ui, &mut cfg.locations, &status, p);
+                    });
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.new_location).desired_width(ui.available_width()).hint_text(tr("Cartella, disco o percorso di rete (\\\\server\\cartella)")));
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let mut pick = false;
+                    let mut import = false;
+                    ui.horizontal_wrapped(|ui| {
+                        if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_location.trim().is_empty() {
+                            add_location(&mut cfg.locations, self.new_location.trim());
+                            self.new_location.clear();
+                        }
+                        if cfg!(windows) && ui.button(tr("Sfoglia…")).clicked() {
+                            pick = true;
+                        }
+                        if cfg!(windows) && ui.button(tr("Importa elenco…")).on_hover_text(tr("Un file .scovo ricevuto da un collega")).clicked() {
+                            import = true;
+                        }
+                    });
+                    if pick {
+                        self.shared.hold_focus();
+                        if let Some(d) = platform::pick_folder(tr("Cartella in cui cercare"), None) {
+                            add_location(&mut cfg.locations, &d);
+                        }
+                        self.shared.hold_focus();
+                    }
+                    if import {
+                        self.shared.hold_focus();
+                        if let Some(f) = platform::pick_file(tr("Importa le cartelle di ricerca"), tr("Cartelle di Scovo"), crate::folders::EXT) {
+                            match crate::folders::read(&f) {
+                                Ok(sh) => {
+                                    let n = crate::folders::merge(&mut cfg, &sh);
+                                    let c = self.shared.ctx.clone();
+                                    self.toast(&c, imported_msg(n, &f));
+                                }
+                                Err(e) => {
+                                    let c = self.shared.ctx.clone();
+                                    self.toast(&c, e);
+                                }
+                            }
+                        }
+                        self.shared.hold_focus();
+                    }
+                    ui.add_space(8.0);
+                    let ok = !cfg.locations.is_empty();
+                    if ui.add_enabled(ok, egui::Button::new(RichText::new(tr("Avanti")).strong().size(14.0)).min_size(vec2(130.0, 34.0))).clicked() {
+                        cfg.all_drives = false;
+                        self.welcome_custom = false;
+                        next = true;
+                    }
+                    if cfg != before || next {
+                        self.apply_config(cfg);
+                    }
+                } else {
                 if ui.add(egui::Button::new(RichText::new(tr("In tutti i dischi (consigliato)")).size(14.0)).selected(all).min_size(vec2(ui.available_width(), 34.0))).clicked() {
                     let _ = self.engine.update_config(|c| c.all_drives = true);
                     next = true;
                 }
-                if ui.add(egui::Button::new(RichText::new(tr("Solo nella mia cartella utente")).size(14.0)).selected(!all).min_size(vec2(ui.available_width(), 34.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new(tr("Solo nella mia cartella utente")).size(14.0)).min_size(vec2(ui.available_width(), 34.0))).clicked() {
                     let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
                     let _ = self.engine.update_config(|c| {
                         c.all_drives = false;
@@ -1902,6 +1967,10 @@ impl App {
                         }
                     });
                     next = true;
+                }
+                if ui.add(egui::Button::new(RichText::new(tr("Scelgo io le cartelle (anche di rete o di un server)")).size(14.0)).min_size(vec2(ui.available_width(), 34.0))).clicked() {
+                    self.welcome_custom = true;
+                }
                 }
             }
             _ => {
@@ -2600,6 +2669,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let p = self.palette(&ctx);
+        // A .scovo list opened from Explorer, or dropped on the window.
+        if self.shared.just_shown.load(Ordering::Relaxed) && self.pending_import.is_none() {
+            self.pending_import = crate::folders::take_request();
+        }
+        let dropped: Option<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(crate::folders::EXT))));
+        if let Some(f) = self.pending_import.take().or(dropped) {
+            self.import_folders(&ctx, &f);
+        }
         self.handle_keys(&ctx);
         // A short fade-in each time the window appears, unless Windows has animations off.
         let shown = self.shared.just_shown.load(Ordering::Relaxed);
@@ -4102,6 +4179,8 @@ impl App {
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         let mut rebuild_now = false;
         let mut browse = false;
+        let mut export_now = false;
+        let mut import_now = false;
         let page = self.settings_tab;
         egui::ScrollArea::vertical().id_salt(("settings", page)).auto_shrink(false).show(&mut child, |ui| {
             ui.set_width(body.width() - 14.0);
@@ -4246,28 +4325,25 @@ impl App {
 
             if page == 2 {
                 // ----- where to search -----
-                group(ui, tr("Dischi e cartelle"), p, |ui| {
+                group(ui, tr("Dischi del PC"), p, |ui| {
                     switch(ui, &mut cfg.all_drives, tr("Tutti i dischi del PC (interni e USB)"), p);
                     if cfg.all_drives {
                         for r in status.roots.iter().filter(|r| r.path.len() <= 3) {
                             root_line(ui, &r.path, status, p, None);
                         }
                     }
-                    let mut remove = None;
-                    for (i, loc) in cfg.locations.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut loc.enabled, "");
-                            root_line(ui, &loc.path, status, p, Some(&mut || remove = Some(i)));
-                        });
+                });
+                group(ui, tr("Cartelle"), p, |ui| {
+                    if cfg.locations.is_empty() {
+                        note(ui, tr("Nessuna cartella aggiunta. Aggiungi cartelle del PC, dischi esterni, cartelle condivise o di un server (\\\\server\\cartella)."), p);
                     }
-                    if let Some(i) = remove {
-                        cfg.locations.remove(i);
-                    }
+                    folder_rows(ui, &mut cfg.locations, status, p);
+                    ui.add_space(4.0);
                     let r = ui.add(egui::TextEdit::singleline(&mut self.new_location).desired_width(ui.available_width()).hint_text(tr("Cartella, disco o percorso di rete (\\\\server\\cartella)")));
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.horizontal(|ui| {
                         if (ui.button(tr("Aggiungi")).clicked() || enter) && !self.new_location.trim().is_empty() {
-                            cfg.locations.push(Location { path: self.new_location.trim().to_string(), enabled: true });
+                            add_location(&mut cfg.locations, self.new_location.trim());
                             self.new_location.clear();
                         }
                         if cfg!(windows) && ui.button(tr("Sfoglia…")).clicked() {
@@ -4350,6 +4426,18 @@ impl App {
                             }
                         });
                     }
+                });
+
+                group(ui, tr("Condividi l'elenco delle cartelle"), p, |ui| {
+                    note(ui, tr("Salva le cartelle e le esclusioni in un file .scovo. Chi lo apre con Scovo (doppio clic, trascinandolo nella finestra o con «Importa») si ritrova le stesse cartelle aggiunte alle sue. Le cartelle dentro la tua cartella utente diventano quelle dell'utente che importa."), p);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!cfg.locations.is_empty(), egui::Button::new(tr("Esporta…"))).clicked() {
+                            export_now = true;
+                        }
+                        if ui.button(tr("Importa…")).clicked() {
+                            import_now = true;
+                        }
+                    });
                 });
             }
 
@@ -4616,12 +4704,42 @@ impl App {
         if browse {
             self.shared.hold_focus();
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                cfg.locations.push(Location { path: dir.to_string_lossy().into_owned(), enabled: true });
+                add_location(&mut cfg.locations, &dir.to_string_lossy());
             }
             self.shared.hold_focus();
         }
         #[cfg(not(windows))]
         let _ = browse;
+        if export_now {
+            self.shared.hold_focus();
+            let pick = platform::save_file(tr("Esporta le cartelle di ricerca"), tr("Cartelle di Scovo"), crate::folders::EXT, &format!("{}.{}", tr("Cartelle di ricerca"), crate::folders::EXT));
+            self.shared.hold_focus();
+            if let Some(mut f) = pick {
+                if f.extension().is_none() {
+                    f.set_extension(crate::folders::EXT);
+                }
+                let c = self.shared.ctx.clone();
+                match crate::folders::export(&cfg, &f) {
+                    Ok(n) => self.toast(&c, format!("{n} {} {}", tr("cartelle salvate in"), f.display())),
+                    Err(e) => self.toast(&c, format!("{}: {e}", tr("Impossibile salvare il file"))),
+                }
+            }
+        }
+        if import_now {
+            self.shared.hold_focus();
+            let pick = platform::pick_file(tr("Importa le cartelle di ricerca"), tr("Cartelle di Scovo"), crate::folders::EXT);
+            self.shared.hold_focus();
+            if let Some(f) = pick {
+                let c = self.shared.ctx.clone();
+                match crate::folders::read(&f) {
+                    Ok(shared) => {
+                        let n = crate::folders::merge(&mut cfg, &shared);
+                        self.toast(&c, imported_msg(n, &f));
+                    }
+                    Err(e) => self.toast(&c, e),
+                }
+            }
+        }
 
         if cfg.language != before.language {
             crate::i18n::set(cfg.language);
@@ -4768,7 +4886,7 @@ pub const SETTINGS_HOME: u8 = 255;
 const SETTINGS_PAGES: &[(&str, u8, [u8; 3], &str)] = &[
     ("Aspetto", 0, [10, 132, 255], "Tema, Colore, Vetro, Contrasto elevato, Dimensione testo, Righe, Larghezza della finestra, Lingua, scuro, chiaro"),
     ("Tasti e avvio", 1, [142, 142, 147], "Scorciatoia, Avvio, Doppio Ctrl, Windows, hotkey"),
-    ("Dove cercare", 2, [52, 199, 89], "Dischi e cartelle, Cloud e rete, Escludi, Indice, NAS, OneDrive, USB, NTFS, Ricostruisci indice ora"),
+    ("Cartelle di ricerca", 2, [52, 199, 89], "Dove cercare, Dischi e cartelle, Cartelle di rete, Server, Cloud e rete, Escludi, Indice, NAS, OneDrive, USB, NTFS, Ricostruisci indice ora, Esporta, Importa, Condividi"),
     ("Contenuto e IA", 3, [255, 149, 0], "Contenuto dei file, OCR, Intelligenza artificiale locale, PDF, Word, batteria, foto"),
     ("Risultati", 4, [88, 86, 214], "Ordinamento, Gruppi, Filtri, Ordina per, Sintassi di ricerca"),
     ("Organizza", 5, [255, 204, 0], "Regole automatiche, Pulizia guidata, Raccolte, Cronologia"),
@@ -6758,5 +6876,101 @@ mod timeline_tests {
         let names: Vec<(&str, bool)> = rows.iter().map(|r| (r.path.as_str(), r.opened)).collect();
         assert_eq!(names, vec![("C:\\b.pdf", true), ("C:\\a.docx", false)]);
         assert_eq!(rows[0].at, 11 * 3600 + 30 * 60);
+    }
+}
+
+/// Adds a folder unless it is already in the list.
+fn add_location(list: &mut Vec<Location>, path: &str) {
+    let path = path.trim();
+    if path.is_empty() || list.iter().any(|l| l.path.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(path.trim_end_matches(['\\', '/']))) {
+        return;
+    }
+    list.push(Location { path: path.to_string(), enabled: true });
+}
+
+fn imported_msg(n: usize, f: &std::path::Path) -> String {
+    let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match n {
+        0 => format!("«{name}»: {}", tr("le cartelle c'erano già tutte")),
+        1 => format!("{} «{name}»", tr("1 cartella aggiunta da")),
+        n => format!("{n} {} «{name}»", tr("cartelle aggiunte da")),
+    }
+}
+
+/// The folders to search, one card each: kind, path, state, on/off, open
+/// and remove.
+fn folder_rows(ui: &mut egui::Ui, list: &mut Vec<Location>, status: &Status, p: &Palette) {
+    let mut remove = None;
+    for (i, loc) in list.iter_mut().enumerate() {
+        let frame = egui::Frame::new().fill(p.chip).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(10, 8));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut loc.enabled, "").on_hover_text(tr("Cerca in questa cartella"));
+                let net = crate::folders::kind(&loc.path) == "Cartella di rete";
+                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                let c = r.center();
+                if net {
+                    ui.painter().rect_stroke(Rect::from_center_size(c + vec2(0.0, -2.0), vec2(14.0, 9.0)), CornerRadius::same(2), Stroke::new(1.4, p.accent), StrokeKind::Middle);
+                    ui.painter().line_segment([c + vec2(0.0, 3.0), c + vec2(0.0, 7.0)], Stroke::new(1.4, p.accent));
+                    ui.painter().line_segment([c + vec2(-5.0, 7.0), c + vec2(5.0, 7.0)], Stroke::new(1.4, p.accent));
+                } else {
+                    ui.painter().rect_filled(Rect::from_center_size(c + vec2(0.0, 1.0), vec2(15.0, 11.0)), CornerRadius::same(2), p.accent);
+                    ui.painter().rect_filled(Rect::from_min_size(c + vec2(-7.5, -6.5), vec2(6.0, 3.0)), CornerRadius::same(1), p.accent);
+                }
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&loc.path).strong().size(13.5).color(if loc.enabled { p.text } else { p.text3 }));
+                    let info = status.roots.iter().find(|r| r.path.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(loc.path.trim_end_matches(['\\', '/'])));
+                    let state = match info {
+                        _ if !loc.enabled => tr("spenta").to_string(),
+                        Some(r) if r.mode == "mft" => format!("{} · {} {}", tr("istantaneo"), thousands(r.count as u64), tr("elementi")),
+                        Some(r) if r.mode == "watch" => format!("{} · {} {}", tr("segue le modifiche"), thousands(r.count as u64), tr("elementi")),
+                        Some(r) if r.mode == "scan" => format!("{} · {} {}", tr("scansione"), thousands(r.count as u64), tr("elementi")),
+                        Some(r) if r.count > 0 => format!("{} · {} {}", tr("scollegato"), thousands(r.count as u64), tr("elementi")),
+                        Some(_) => tr("non raggiungibile").to_string(),
+                        None => {
+                            // Inside a drive or folder that is already searched.
+                            let low = loc.path.to_lowercase();
+                            match status.roots.iter().find(|r| is_under(&[r.path.to_lowercase()], &low)) {
+                                Some(r) => format!("{} {}", tr("già cercata dentro"), r.path),
+                                None => tr("in attesa dell'indice").to_string(),
+                            }
+                        }
+                    };
+                    ui.label(RichText::new(format!("{} · {state}", tr(crate::folders::kind(&loc.path)))).size(12.0).color(p.text3));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(tr("Rimuovi")).clicked() {
+                        remove = Some(i);
+                    }
+                    if ui.small_button(tr("Apri")).on_hover_text(tr("Apri in Esplora file")).clicked() {
+                        platform::open(&loc.path);
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(i) = remove {
+        list.remove(i);
+    }
+}
+
+impl App {
+    /// Adds the folders of a shared .scovo list and rebuilds the index.
+    fn import_folders(&mut self, ctx: &egui::Context, f: &std::path::Path) {
+        match crate::folders::read(f) {
+            Ok(shared) => {
+                let mut cfg = self.engine.config();
+                let n = crate::folders::merge(&mut cfg, &shared);
+                if n > 0 || cfg.exclude != self.engine.config().exclude {
+                    self.apply_config(cfg);
+                }
+                self.toast(ctx, imported_msg(n, f));
+                self.view = View::Settings;
+                self.settings_tab = 2;
+            }
+            Err(e) => self.toast(ctx, format!("{}: {e}", f.display())),
+        }
     }
 }

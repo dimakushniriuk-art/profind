@@ -493,6 +493,16 @@ mod imp {
         dlg.pick_folder().map(|d| d.to_string_lossy().into_owned())
     }
 
+    /// Asks for a file to open with extension `ext`.
+    pub fn pick_file(title: &str, what: &str, ext: &str) -> Option<std::path::PathBuf> {
+        rfd::FileDialog::new().set_title(title).add_filter(what, &[ext]).pick_file()
+    }
+
+    /// Asks where to save a new file, suggesting `name`.
+    pub fn save_file(title: &str, what: &str, ext: &str, name: &str) -> Option<std::path::PathBuf> {
+        rfd::FileDialog::new().set_title(title).add_filter(what, &[ext]).set_file_name(name).save_file()
+    }
+
     /// Copies or moves a file into `dir` with the Windows file operation:
     /// progress bar for big files, "replace or skip" if the name exists,
     /// undo with Ctrl+Z in Explorer.
@@ -705,6 +715,12 @@ mod imp {
         false
     }
     pub fn pick_folder(_: &str, _: Option<&std::path::Path>) -> Option<String> {
+        None
+    }
+    pub fn pick_file(_: &str, _: &str, _: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+    pub fn save_file(_: &str, _: &str, _: &str, _: &str) -> Option<std::path::PathBuf> {
         None
     }
     pub fn open_with(_: &str) -> bool {
