@@ -10,11 +10,25 @@ Creato da **Kushniriuk D.**
 
 **Documentazione**: [manuale utente (PDF, 24 pagine)](docs/Manuale-Scovo.pdf) · [documentazione tecnica](docs/TECNICO.md)
 
-## Scaricare
+## Scaricare e installare
 
-Dalla pagina [Releases](https://github.com/dimakushniriuk-art/profind/releases) scarica `Scovo-x64.exe` (PC normali) o `Scovo-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
+Dalla pagina [Releases](https://github.com/dimakushniriuk-art/profind/releases) scegli (x64 per i PC normali, arm64 per i PC con processore ARM, es. Snapdragon):
+
+- **`Scovo-Setup-x64.exe`**: installazione guidata (benvenuto, licenza, cartella, opzioni, riepilogo, installazione, fine). Installa solo per il tuo utente in `%LOCALAPPDATA%\Programs\Scovo`, quindi **non chiede permessi di amministratore**. Mette Scovo nel menu Start (e, se vuoi, sul desktop) e in **Impostazioni › App › App installate**, da dove si disinstalla. Rilanciarlo su una versione già installata la aggiorna, tenendo impostazioni e indice. Dalla prima pagina puoi scegliere anche la **versione portatile**, copiata in una cartella o su una chiavetta.
+- **`Scovo-portatile-x64.zip`**: la cartella `Scovo` pronta, da copiare dove vuoi e aprire con `Scovo.exe`. Non tocca Windows.
+- **`Scovo-x64.exe`**: solo l'exe portatile (è anche il file usato dagli aggiornamenti dentro Scovo).
+
+Ogni file ha accanto il suo `.sha256` per verificarlo.
+
+Installazione senza finestre (per script o winget): `Scovo-Setup-x64.exe --silent` (opzioni: `--dir CARTELLA`, `--desktop`, `--no-start-menu`, `--portable`). Disinstallazione: `"Disinstalla Scovo.exe" --silent` (aggiungi `--delete-data` per togliere anche impostazioni e indice).
+
+La disinstallazione toglie anche quello che Scovo ha aggiunto a Windows da solo: menu "Cerca con Scovo qui", apertura dei file `.scovo`, avvio con Windows e indice veloce (attività pianificate; se servono, chiede una volta i permessi di amministratore).
 
 Scovo gira come un programma normale. Per l'**indice istantaneo** (lettura diretta della tabella NTFS, milioni di file in pochi secondi e aggiornamento in tempo reale) un piccolo aiutante di Scovo legge i dischi con i permessi di amministratore: Windows lo chiede **una volta sola** (UAC), poi Scovo registra un'attività pianificata su quel PC e non lo chiede più. Si può spegnere in Impostazioni › Cartelle di ricerca; se dici di no, Scovo scorre le cartelle normalmente (più lento, senza aggiornamento in tempo reale). L'aiutante comunica solo con la finestra di Scovo dell'utente che l'ha avviato e si chiude con lei.
+
+### "Windows ha protetto il PC" (SmartScreen)
+
+Finché gli exe non sono firmati, al primo avvio Windows può mostrare questo avviso: premi **Ulteriori informazioni › Esegui comunque**. La build è pronta per la firma con [Azure Artifact Signing](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options): si attiva da sola quando nel repository ci sono i segreti `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_CERT_PROFILE`, e firma Scovo.exe, la disinstallazione e l'installer. Anche firmato, un programma nuovo può ricevere l'avviso finché non si fa una reputazione; con la stessa firma la reputazione passa da una versione all'altra.
 
 ## Da chiavetta USB
 

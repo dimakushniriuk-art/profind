@@ -130,13 +130,11 @@ jobs:
           key: ${{ matrix.target }}
       - name: Build release
         run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Prepare portable exe
+      - name: Prepare exe
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force dist, stage, setup | Out-Null
           Copy-Item target/${{ matrix.target }}/release/scovo.exe dist/Scovo-${{ matrix.arch }}.exe
-      # Firma con Azure Trusted Signing: si attiva da sola quando i segreti
-      # AZURE_* sono configurati nel repository. Senza, l'exe resta non firmato.
       - name: Prova dell'exe (--self-test)
         if: matrix.arch == 'x64'
         shell: pwsh
@@ -144,7 +142,12 @@ jobs:
           $p = Start-Process -FilePath dist/Scovo-x64.exe -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow -RedirectStandardOutput selftest.txt
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { exit 1 }
-      - name: Sign (Azure Trusted Signing)
+      # Firma con Azure Artifact Signing (ex Trusted Signing): si attiva da
+      # sola quando i segreti AZURE_* sono configurati nel repository. Senza,
+      # gli exe restano non firmati. Si firma in tre momenti: Scovo.exe e il
+      # programma di disinstallazione prima di metterli dentro l'installer,
+      # poi l'installer stesso.
+      - name: Firma Scovo.exe
         if: ${{ env.AZURE_CLIENT_ID != '' }}
         uses: azure/trusted-signing-action@v0
         with:
@@ -159,12 +162,90 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
-      - name: SHA-256
+      # Lo stesso programma, senza Scovo.exe dentro, è la disinstallazione.
+      - name: Build disinstallazione
         shell: pwsh
         run: |
-          $f = "dist/Scovo-${{ matrix.arch }}.exe"
-          (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() | Out-File -NoNewline -Encoding ascii "$f.sha256"
-          Get-Content "$f.sha256"
+          cargo build --release --locked -p scovo-setup --target ${{ matrix.target }}
+          Copy-Item target/${{ matrix.target }}/release/scovo-setup.exe "stage/Disinstalla Scovo.exe"
+      - name: Firma disinstallazione
+        if: ${{ env.AZURE_CLIENT_ID != '' }}
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
+          files-folder: stage
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $env:SCOVO_EXE = "$PWD\dist\Scovo-${{ matrix.arch }}.exe"
+          $env:SCOVO_UNINSTALLER = "$PWD\stage\Disinstalla Scovo.exe"
+          cargo build --release --locked -p scovo-setup --target ${{ matrix.target }}
+          Copy-Item target/${{ matrix.target }}/release/scovo-setup.exe setup/Scovo-Setup-${{ matrix.arch }}.exe
+      - name: Firma installer
+        if: ${{ env.AZURE_CLIENT_ID != '' }}
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
+          files-folder: setup
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      # Installa davvero sul runner Windows, controlla menu Start, voce in
+      # Impostazioni › App e l'exe installato, poi disinstalla e verifica che
+      # non resti nulla.
+      - name: Prova installazione e disinstallazione
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'ScovoProva'
+          $p = Start-Process -FilePath setup/Scovo-Setup-x64.exe -ArgumentList '--silent','--desktop','--dir',"`"$dir`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installazione: codice $($p.ExitCode)" }
+          foreach ($f in 'Scovo.exe','Disinstalla Scovo.exe') { if (-not (Test-Path (Join-Path $dir $f))) { throw "manca $f" } }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Scovo'
+          $reg = Get-ItemProperty $key
+          "Impostazioni › App: $($reg.DisplayName) $($reg.DisplayVersion) di $($reg.Publisher)"
+          if ($reg.InstallLocation -ne $dir) { throw "InstallLocation: $($reg.InstallLocation)" }
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Scovo.lnk'
+          if (-not (Test-Path $lnk)) { throw 'manca il collegamento nel menu Start' }
+          $desk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Scovo.lnk'
+          if (-not (Test-Path $desk)) { throw 'manca il collegamento sul desktop' }
+          $p = Start-Process -FilePath (Join-Path $dir 'Scovo.exe') -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow -RedirectStandardOutput installed.txt
+          Get-Content installed.txt
+          if ($p.ExitCode -ne 0) { throw 'Scovo installato non funziona' }
+          Start-Process -FilePath (Join-Path $dir 'Disinstalla Scovo.exe') -ArgumentList '--silent','--delete-data' -Wait
+          for ($i = 0; $i -lt 60 -and ((Test-Path (Join-Path $dir 'Scovo.exe')) -or (Test-Path $key)); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path (Join-Path $dir 'Scovo.exe')) { throw 'Scovo.exe è rimasto' }
+          if (Test-Path $key) { throw 'la voce in Impostazioni › App è rimasta' }
+          if ((Test-Path $lnk) -or (Test-Path $desk)) { throw 'collegamenti rimasti' }
+          if (Test-Path $dir) { throw 'la cartella è rimasta' }
+          'Installazione e disinstallazione: tutto a posto'
+      - name: Versione portatile e SHA-256
+        shell: pwsh
+        run: |
+          Copy-Item setup/Scovo-Setup-${{ matrix.arch }}.exe dist/
+          New-Item -ItemType Directory -Force portatile/Scovo | Out-Null
+          Copy-Item dist/Scovo-${{ matrix.arch }}.exe portatile/Scovo/Scovo.exe
+          Copy-Item packaging/portatile/LEGGIMI.txt, LICENSE portatile/Scovo/
+          Compress-Archive -Path portatile/Scovo -DestinationPath dist/Scovo-portatile-${{ matrix.arch }}.zip -Force
+          Get-ChildItem dist -File | Where-Object { $_.Extension -ne '.sha256' } | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() | Out-File -NoNewline -Encoding ascii "$($_.FullName).sha256"
+            "$($_.Name)  $(Get-Content "$($_.FullName).sha256")"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Scovo-${{ matrix.arch }}

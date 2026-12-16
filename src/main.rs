@@ -42,6 +42,7 @@ mod query;
 mod recent;
 mod rich;
 mod search;
+mod setup;
 mod tags;
 mod dupes;
 mod semantic;
@@ -151,6 +152,9 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    if std::env::args().any(|a| a == "--unregister") {
+        std::process::exit(setup::unregister(std::env::args().any(|a| a == "--elevated-cleanup")));
+    }
     update::cleanup();
     // "Cerca con Scovo qui" from Explorer: leave the folder for the window
     // (this copy, or the one already running).
@@ -171,7 +175,10 @@ fn main() -> eframe::Result {
 
     let cfg = config::Config::load();
     plugins::reload(&cfg.plugins_off);
-    std::thread::spawn(folders::register_file_type);
+    std::thread::spawn(|| {
+        folders::register_file_type();
+        setup::refresh_installed_version();
+    });
     let geom = cfg.window;
     let win_w = app::clamp_width(cfg.window_width);
     let start_hidden = std::env::args().any(|a| a == "--background");

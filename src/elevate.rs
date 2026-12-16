@@ -437,6 +437,19 @@ fn process_sid(proc: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
     }
 }
 
+/// Uninstall: removes this user's task. False if it is still there
+/// (deleting it needs administrator rights).
+pub fn remove_task() -> bool {
+    let Some(sid) = current_sid() else { return true };
+    task::delete(&sid);
+    !task::exists(&sid)
+}
+
+/// Uninstall: runs this exe again elevated (one UAC prompt).
+pub fn relaunch_elevated(args: &str) -> bool {
+    run_elevated(args)
+}
+
 /// The SID of the user running Scovo ("S-1-5-21-…").
 pub fn user_sid() -> Option<String> {
     current_sid()
@@ -535,6 +548,10 @@ mod task {
         if let Err(e) = res {
             crate::log::error(&format!("register task: {e}"));
         }
+    }
+
+    pub fn exists(sid: &str) -> bool {
+        root().is_some_and(|r| unsafe { r.GetTask(&name(sid)) }.is_ok())
     }
 
     pub fn delete(sid: &str) {
