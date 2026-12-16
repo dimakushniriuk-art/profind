@@ -1,6 +1,6 @@
 [package]
 name = "scovo"
-version = "0.2.6"
+version = "0.2.7"
 description = "Ricerca istantanea di file per Windows, con interfaccia in vetro"
 authors = ["Kushniriuk D."]
 license = "MIT"
@@ -50,6 +50,8 @@ outlook-pst = "1.2"
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["ppmd", "deflate"] }
 sha2 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Folder change notifications for drives without a change journal (exFAT/FAT, shares).
+notify = { version = "9", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-all"] }
@@ -60,7 +62,7 @@ tray-icon = "0.28"
 rfd = "0.18"
 windows-collections = "0.3"
 windows-future = "0.3"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Foundation", "Storage", "Storage_Streams", "Graphics_Imaging", "Media_Ocr", "Data_Pdf", "Win32_System_TaskScheduler", "Win32_System_Variant", "Win32_System_Ole", "Win32_UI_Shell_Common", "Win32_System_SystemServices", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "ApplicationModel_DataTransfer", "Foundation_Collections", "Security_Credentials_UI", "Win32_System_WinRT"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Foundation", "Storage", "Storage_Streams", "Graphics_Imaging", "Media_Ocr", "Data_Pdf", "Win32_System_TaskScheduler", "Win32_System_Variant", "Win32_System_Ole", "Win32_UI_Shell_Common", "Win32_System_SystemServices", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "ApplicationModel_DataTransfer", "Foundation_Collections", "Security_Credentials_UI", "Win32_System_WinRT", "UI_Notifications", "Data_Xml_Dom"] }
 window-vibrancy = "0.8"
 windows-sys = { version = "0.101", features = [
   "Win32_UI_HiDpi",

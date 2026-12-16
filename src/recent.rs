@@ -131,6 +131,7 @@ fn load() -> Recent {
 
 /// Records that `path` was opened now and saves the list.
 pub fn record(path: &str) {
+    crate::together::record(path);
     let Ok(mut g) = cell().write() else { return };
     let mut paths = g.paths.clone();
     let mut shown = g.shown.clone();
