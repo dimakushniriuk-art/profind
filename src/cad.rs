@@ -258,7 +258,7 @@ fn dxf(path: &str, px: u32) -> Option<egui::ColorImage> {
     }
     let drawn = !(shapes.is_empty() || x1 <= x0 && y1 <= y0);
     let layers = used.iter().map(|l| (l.clone(), layer_rgb.get(l).copied().unwrap_or([30, 30, 36]))).collect();
-    let size = drawn.then(|| (x1 - x0, y1 - y0)).or_else(|| info(&path_s).and_then(|i| i.size));
+    let size = drawn.then_some((x1 - x0, y1 - y0)).or_else(|| info(&path_s).and_then(|i| i.size));
     let units = units_name(drawing.header.default_drawing_units);
     if let Ok(mut m) = infos().lock() {
         if m.len() > 50 {

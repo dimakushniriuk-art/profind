@@ -41,7 +41,7 @@ pub fn set_menu(on: bool) -> bool {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let reg = |args: &[&str]| std::process::Command::new("reg.exe").args(args).creation_flags(CREATE_NO_WINDOW).status().map(|s| s.success()).unwrap_or(false);
     if !on {
-        return KEYS.iter().fold(true, |ok, k| reg(&["delete", k, "/f"]) && ok);
+        return KEYS.iter().map(|k| reg(&["delete", k, "/f"])).fold(true, |a, b| a & b);
     }
     let Ok(exe) = std::env::current_exe() else { return false };
     let exe = exe.display().to_string();

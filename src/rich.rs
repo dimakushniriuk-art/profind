@@ -108,7 +108,7 @@ fn sniff_delimiter(path: &str) -> u8 {
     if let Ok(f) = std::fs::File::open(path) {
         let _ = std::io::BufReader::new(f).read_line(&mut line);
     }
-    [b';', b'\t', b',', b'|'].into_iter().max_by_key(|d| line.bytes().filter(|b| b == d).count()).unwrap_or(b',')
+    b";\t,|".iter().copied().max_by_key(|d| line.bytes().filter(|b| b == d).count()).unwrap_or(b',')
 }
 
 /// The tables of an Access database (.mdb, .accdb): up to 20, 500 rows each.

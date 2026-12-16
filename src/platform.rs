@@ -918,9 +918,10 @@ pub fn memory_used() -> Option<u64> {
         let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
         c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         if GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) != 0 {
-            return Some(c.WorkingSetSize as u64);
+            Some(c.WorkingSetSize as u64)
+        } else {
+            None
         }
-        return None;
     }
     #[cfg(not(windows))]
     {

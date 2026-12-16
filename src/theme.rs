@@ -140,21 +140,6 @@ pub fn palette(l: Look) -> Palette {
     p
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn looks() {
-        let base = Look { dark: true, solid: false, accent: None, glass: 50, contrast: false };
-        assert_eq!(palette(base).glass, DARK.glass);
-        assert!(palette(Look { glass: 0, ..base }).glass.a() > 200);
-        assert!(palette(Look { glass: 100, ..base }).glass.a() < DARK.glass.a());
-        let yellow = palette(Look { dark: false, accent: Some([255, 214, 10]), ..base }).accent;
-        assert!(yellow.r() < 255, "yellow darkened on light glass");
-        assert_eq!(palette(Look { contrast: true, ..base }).text, rgba(255, 255, 255, 255));
-    }
-}
 
 /// Top and bottom colour of each category's icon tile.
 pub fn cat_colors(cat: u8) -> (Color32, Color32) {
@@ -241,4 +226,20 @@ pub fn apply_style(ctx: &egui::Context, p: &Palette, dark: bool) {
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
         s.spacing.interact_size.y = 26.0;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looks() {
+        let base = Look { dark: true, solid: false, accent: None, glass: 50, contrast: false };
+        assert_eq!(palette(base).glass, DARK.glass);
+        assert!(palette(Look { glass: 0, ..base }).glass.a() > 200);
+        assert!(palette(Look { glass: 100, ..base }).glass.a() < DARK.glass.a());
+        let yellow = palette(Look { dark: false, accent: Some([255, 214, 10]), ..base }).accent;
+        assert!(yellow.r() < 255, "yellow darkened on light glass");
+        assert_eq!(palette(Look { contrast: true, ..base }).text, rgba(255, 255, 255, 255));
+    }
 }

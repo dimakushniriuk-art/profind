@@ -23,6 +23,9 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use memchr::memmem::Finder;
 use regex::bytes::Regex;
 
+// Not boxed: `Sub` is matched against every name in the index, and a
+// pointer hop there costs more than the bigger enum.
+#[allow(clippy::large_enum_variant)]
 pub enum Matcher {
     Sub(Finder<'static>),
     Re(Regex),
