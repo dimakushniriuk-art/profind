@@ -2,17 +2,17 @@
 
 Questo documento spiega come è fatto Scovo dentro: architettura, moduli, indice, ricerca, sicurezza, build e rilasci. Per l'uso dell'app c'è il [manuale utente (PDF)](Manuale-Scovo.pdf).
 
-Riferito alla versione **0.2.10** (dicembre 2026).
+Riferito alla versione **1.2.2** (dicembre 2026). Le novità di ogni versione sono in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. In breve
 
 | | |
 |---|---|
 | Linguaggio | Solo Rust (edition 2021, `rust-version = 1.85`). Nessun altro linguaggio nel codice dell'app: niente HTML/CSS/JS, niente webview, niente C# o Python. |
-| Interfaccia | `eframe`/`egui` 0.38 con backend OpenGL (`glow`), finestra senza bordi e trasparente, vetro Acrylic/Mica di Windows tramite `window-vibrancy`. |
+| Interfaccia | `eframe`/`egui` 0.38 con backend OpenGL (`glow`), finestra senza bordi e trasparente, con barra del titolo disegnata da Scovo; vetro di Windows tramite `window-vibrancy` (di default "Vetro trasparente", in alternativa Acrylic o Mica). |
 | Piattaforma | Windows 10 22H2 e Windows 11, x64 e ARM64. Su Linux compila solo per sviluppare l'interfaccia. |
-| Distribuzione | Un solo exe portatile (`Scovo-x64.exe`, `Scovo-arm64.exe`), nessun installatore. |
-| Dimensione del codice | circa 23.000 righe in 55 moduli (`src/`), 100 unit test. |
+| Distribuzione | Installer guidato `Scovo-Setup-x64/arm64.exe` (installazione per utente, senza amministratore), versione portatile in zip, exe singolo `Scovo-x64/arm64.exe`. |
+| Dimensione del codice | circa 25.000 righe in 58 moduli (`src/`), più l'installer (`installer/`, circa 1.100 righe); 102 unit test. |
 | Licenza | MIT, © 2026 Kushniriuk D. |
 
 ## 2. Architettura
@@ -53,6 +53,8 @@ Un solo eseguibile, che a seconda degli argomenti fa cose diverse (`main.rs`):
 | `--in <cartella>` | "Cerca con Scovo qui" da Esplora file |
 | `file.scovo` | importa un elenco di cartelle di ricerca |
 | `--self-test` | prova senza finestra di indice, ricerca, estrazione testo, immagini; codice di uscita 0 = tutto a posto (usato dalla CI) |
+| `--unregister` | toglie da Windows quello che Scovo ha aggiunto (usato dalla disinstallazione) |
+| `--updated`, `--rolled-back` | riavvio dopo un aggiornamento o dopo il ritorno alla versione precedente |
 | `--bench [--everything DIR]` | misura velocità di lettura e di ricerca, e le confronta con voidtools Everything |
 
 ### Thread
@@ -67,13 +69,13 @@ Un solo eseguibile, che a seconda degli argomenti fa cose diverse (`main.rs`):
 
 | Area | Moduli |
 |---|---|
-| Avvio e sistema | `main.rs`, `platform.rs` (doppio Ctrl, primo piano, apertura file, notifiche, appunti), `os_ui.rs` (tasto personalizzato, icona di notifica), `elevate.rs`, `explorer.rs` (menu di Esplora file), `update.rs`, `log.rs` |
+| Avvio e sistema | `main.rs`, `platform.rs` (doppio Ctrl, primo piano, posizione e dimensione della finestra in un thread a parte, apertura file, notifiche, appunti), `os_ui.rs` (tasto personalizzato, icona di notifica), `elevate.rs`, `explorer.rs` (menu di Esplora file), `update.rs`, `log.rs` (log, segnalazione dei crash), `setup.rs` |
 | Interfaccia | `app.rs`, `theme.rs` (colori, font, accento), `i18n.rs` (italiano/inglese), `icons.rs` (icone di Windows), `thumbs.rs` |
 | Indice dei nomi | `index.rs`, `mft.rs`, `walk.rs`, `offline.rs` (dischi scollegati), `cloud.rs`, `health.rs`, `engine.rs` |
 | Ricerca | `query.rs` (sintassi), `natural.rs` (linguaggio naturale), `search.rs`, `assist.rs` (suggerimenti, calcolatrice, comandi), `category.rs`, `recent.rs`, `choices.rs`, `quality.rs` |
 | Contenuto | `content.rs`, `extract.rs`, `markup.rs`, `metadata.rs`, `ocr.rs`, `throttle.rs`, `plugins.rs` |
 | IA locale | `semantic.rs` (testi), `vision.rs` (foto), `summary.rs` (riassunto senza modello) |
-| Anteprima | `preview.rs`, `rich.rs` (codice, Markdown, tabelle, SVG, font, 3D, confronto), `player.rs` (audio/video) |
+| Anteprima | `preview.rs`, `rich.rs` (codice, Markdown, tabelle, SVG, font, 3D, confronto), `player.rs` (audio/video), `docpdf.rs` (Office e OpenDocument impaginati), `cad.rs` (DXF e DWG) |
 | Azioni sui file | `undo.rs`, `bulkrename.rs`, `shred.rs`, `dupes.rs`, `cleanup.rs`, `rules.rs` |
 | Organizzazione | `tags.rs`, `collections.rs`, `watched.rs`, `together.rs`, `folders.rs` (file `.scovo`) |
 | Sicurezza | `private.rs`, `guard.rs` |
@@ -162,11 +164,14 @@ Aprire un volume (`\\.\C:`) richiede i permessi di amministratore. Per non far g
 
 ## 6. Interfaccia (`app.rs`)
 
-- Finestra senza decorazioni, trasparente, sempre in primo piano, larghezza 340–1000 pt (440 di default) e altezza 956 pt; si allarga trascinando i bordi. Larga, diventa una vista a colonne.
-- Vetro: Acrylic o Mica (`window-vibrancy`), automatico Mica a batteria su Windows 11; "Riduci trasparenza" e contrasto elevato.
+- Finestra senza decorazioni, trasparente, sempre in primo piano, larghezza 340–1000 pt (440 di default) e altezza 956 pt; si allarga trascinando i bordi. Larga, diventa una vista a colonne. Spostamenti e ridimensionamenti passano da un thread a parte (`SetWindowPos` con `SWP_ASYNCWINDOWPOS`), così l'interfaccia non si blocca.
+- Barra del titolo (alta 38 pt): icona e nome di Scovo, versione, schede di ricerca (Ctrl+N, Ctrl+W, Ctrl+Tab), metà schermo, schermo intero, chiudi (Scovo resta pronto per il doppio Ctrl).
+- Vetro: "Vetro trasparente" (blur) di default, oppure Acrylic o Mica (`window-vibrancy`); "Riduci trasparenza" e contrasto elevato.
+- Pannello di destra: anteprima del file oppure esplora file (percorso cliccabile, Indietro/Avanti, elenco o griglia, ordinamento, trascinamento per spostare). Esc, Alt+← e il tasto Indietro del mouse tornano indietro, nelle cartelle e nelle impostazioni.
+- Impostazioni: elenco di 9 pagine stile iPhone con freccia indietro sempre visibile.
 - Richiamo: doppio Ctrl/Shift/Alt con un hook `WH_KEYBOARD_LL` minimo (riconosce solo la doppia pressione), oppure combinazione personalizzata con `RegisterHotKey` (crate `global-hotkey`).
 - Icone e miniature reali di Windows (Shell), lette in background e tenute come texture.
-- Anteprime: miniature della Shell, testo con evidenziazione, `syntect` (codice), `pulldown-cmark` (Markdown), `csv` e `jetdb` (Access), `resvg` (SVG), `ab_glyph` (font), STL/OBJ, `similar` (confronto), `Windows.Data.Pdf` (pagine PDF). Audio con `rodio`/`symphonia`, video con Media Foundation.
+- Anteprime: miniature della Shell, testo con evidenziazione, documenti Office e OpenDocument convertiti in PDF con Office (COM) o LibreOffice se presenti (`docpdf.rs`, con stato "Preparo l'anteprima…" invece del testo provvisorio), DXF con livelli e quote e DWG con la miniatura incorporata (`cad.rs`), Ctrl+F nell'anteprima e F11 a schermo intero, `syntect` (codice), `pulldown-cmark` (Markdown), `csv` e `jetdb` (Access), `resvg` (SVG), `ab_glyph` (font), STL/OBJ, `similar` (confronto), `Windows.Data.Pdf` (pagine PDF). Audio con `rodio`/`symphonia`, video con Media Foundation.
 - Memoria: le anteprime hanno un tetto di 160 MB; 2 minuti dopo che la finestra è nascosta anteprime e miniature vengono liberate.
 - Accessibilità: `accesskit` (Assistente vocale, NVDA), dimensione del testo di Windows, animazioni spente se Windows le spegne.
 - Lingue: le stringhe italiane sono la chiave, l'inglese è una tabella (`i18n.rs`); la lingua segue Windows.
@@ -178,6 +183,7 @@ Tutto accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\Sco
 ```
 Scovo.toml                 impostazioni (TOML)
 Scovo.log                  errori, solo in locale
+Scovo-crash.txt            segno di un crash, letto al riavvio per proporre la segnalazione
 Scovo-data\
   recent.txt               file aperti (frecency)
   choices.txt              ricerca → file scelto
@@ -198,7 +204,7 @@ Su una chiavetta usata su più PC, impostazioni, etichette, preferiti, raccolte 
 ## 8. Sicurezza e privacy
 
 - **Nessuna telemetria**. Connessioni: controllo aggiornamenti su `api.github.com` (al massimo una volta al giorno, disattivabile), download dei modelli da huggingface.co solo su richiesta, "Segnala un problema" che apre il browser.
-- **Aggiornamenti** (`update.rs`): legge l'ultima release di GitHub, scarica l'exe e il suo `.sha256`, verifica l'hash, sostituisce l'exe solo dopo la conferma (o da solo, se attivato, quando Scovo non è usato da 2 minuti) e tiene `scovo.old.exe` per tornare indietro.
+- **Aggiornamenti** (`update.rs`): legge l'ultima release di GitHub (una volta al giorno, oppure col pulsante "Cerca aggiornamenti"), scarica l'exe e il suo `.sha256`, verifica l'hash, sostituisce l'exe solo dopo il clic su "Aggiorna ora" o "Installa" (o da solo, se attivato, quando Scovo non è usato da 2 minuti) e tiene `scovo.old.exe` per tornare indietro.
 - **Permessi**: l'app è `asInvoker`; solo l'aiutante `--indexer` è elevato, con la pipe protetta descritta in 4.3.
 - **Cartelle private**: sblocco con Windows Hello (`Security.Credentials.UI`) o PIN salvato come hash lento con sale; si richiudono dopo 5 minuti.
 - **Plugin** (`plugins.rs`): WebAssembly eseguito con `wasmi`, senza nessuna funzione di sistema importata (niente file, rete, processi), memoria massima 256 MB, limite di istruzioni, file oltre 64 MB non passati. Interfaccia in [PLUGINS.md](../PLUGINS.md).
@@ -223,7 +229,7 @@ Nelle build di debug alcune variabili d'ambiente aprono direttamente una scherma
 
 ### Test automatici
 
-- **100 unit test** in tutti i moduli (sintassi, ricerca, estrazione, rinomina in blocco, plugin con il plugin di esempio compilato in wasm, ecc.).
+- **102 unit test** in tutti i moduli (sintassi, ricerca, estrazione, rinomina in blocco, plugin con il plugin di esempio compilato in wasm, ecc.).
 - **Qualità dei risultati** (`quality/`): un PC finto (`files.txt`) e 47 ricerche con il file atteso in cima (`ranking.txt`); se anche una peggiora, il test fallisce.
 - **Budget di prestazioni** (`perf_budget`, release): costruzione, salvataggio, caricamento dell'indice e 8 ricerche su 1 milione di file, con tempi massimi.
 
@@ -235,14 +241,14 @@ Nelle build di debug alcune variabili d'ambiente aprono direttamente una scherma
 | `perf` | windows-latest | budget di prestazioni |
 | `confronto-everything` | windows-latest | `--bench --everything` contro Everything 1.4.1.1026; tabella nel riepilogo, non blocca |
 | `arm64` | windows-11-arm | test in release e `--self-test` su un vero PC ARM64 |
-| `build` | windows-latest | exe x64 e ARM64, `--self-test`, firma Azure Trusted Signing (se ci sono i segreti `AZURE_*`), `.sha256` |
-| `release` | ubuntu-latest | crea la release su GitHub con exe e hash |
+| `build` | windows-latest | exe x64 e ARM64, disinstallazione e installer, `--self-test`, prova vera di installazione e disinstallazione, firma Azure Trusted Signing (se ci sono i segreti `AZURE_*`), zip portatile, `.sha256` |
+| `release` | ubuntu-latest | con *Run workflow* e la casella *publish* (o con un tag `vX.Y.Z`): crea la release con la versione letta da `Cargo.toml` |
 
 ### Rilasciare una versione
 
-1. Aggiorna `version` in `Cargo.toml` (e `Cargo.lock`) e unisci su `main`.
-2. Su GitHub: Actions › build › *Run workflow* su `main` con la stessa versione (es. `0.2.10`), oppure crea il tag `vX.Y.Z`.
-3. La release contiene `Scovo-x64.exe`, `Scovo-arm64.exe` e i rispettivi `.sha256`. I modelli per winget sono in `packaging/winget`.
+1. Aggiorna `version` in `Cargo.toml` e `installer/Cargo.toml` (e `Cargo.lock`), aggiungi la versione in `CHANGELOG.md` e unisci su `main`.
+2. Su GitHub: Actions › build › *Run workflow* su `main`, spunta *publish*. La versione viene letta da `Cargo.toml`: non va scritta.
+3. La release `vX.Y.Z` contiene per x64 e ARM64 `Scovo-Setup-*.exe`, `Scovo-portatile-*.zip`, `Scovo-*.exe` e i rispettivi `.sha256`. I modelli per winget sono in `packaging/winget`.
 
 Gli exe non sono ancora firmati: la firma parte da sola quando nel repository ci sono i segreti `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_CERT_PROFILE`.
 

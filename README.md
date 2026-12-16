@@ -8,7 +8,7 @@ Creato da **Kushniriuk D.**
 
 ![Scovo](docs/screenshot.png)
 
-**Documentazione**: [manuale utente (PDF, 24 pagine)](docs/Manuale-Scovo.pdf) · [documentazione tecnica](docs/TECNICO.md)
+**Documentazione**: [manuale utente (PDF)](docs/Manuale-Scovo.pdf) · [novità per versione](CHANGELOG.md) · [documentazione tecnica](docs/TECNICO.md) · [plugin](PLUGINS.md) · [contribuire](CONTRIBUTING.md) · [sicurezza](SECURITY.md)
 
 ## Scaricare e installare
 
@@ -42,7 +42,8 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 
 ## Uso
 
-- Richiama la finestra premendo **Ctrl due volte** (scorciatoia modificabile nelle impostazioni). Si chiude con **Esc** o cliccando altrove.
+- Richiama la finestra premendo **Ctrl due volte** (scorciatoia modificabile nelle impostazioni). Si chiude con **Esc**, cliccando altrove o con la **X** in alto; Scovo resta pronto per il prossimo doppio Ctrl (si esce dall'icona nell'area di notifica).
+- **Barra del titolo** come in Windows: icona, nome e versione, **schede di ricerca** (**+** o Ctrl+N per una nuova, Ctrl+W chiude, Ctrl+Tab passa alla successiva), metà schermo (sinistra, poi destra), schermo intero (anche con doppio clic sulla barra) e chiudi.
 - Scrivi una o più parole: compaiono i file e le cartelle che le contengono nel nome e, sotto, i file che le contengono nel testo.
 - Filtri in alto, in una riga di icone: **Tutti** per primo, poi i tipi scelti (Cartelle, PDF, Documenti, Fogli…) e **Altro** per gli altri. Clic = un filtro, **Ctrl+clic** ne aggiunge altri. Visibilità e ordine si scelgono nelle impostazioni; i nomi sotto le icone si attivano in Impostazioni › Aspetto (altrimenti compaiono passando col mouse).
 - La finestra si allarga o si stringe trascinando il bordo destro o sinistro (o da Impostazioni › Aspetto) e riapre con la stessa larghezza.
@@ -84,12 +85,12 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Elimina in modo sicuro** (tasto destro, Ctrl+Shift+Canc): sovrascrive il contenuto, cambia il nome e cancella; non passa dal cestino. Sicuro su dischi tradizionali e chiavette, "il più possibile" sugli SSD (che possono tenere copie interne).
 - **Avvisi su attività sospette** (con l'indice istantaneo): file rinominati in `.locked`/`.encrypted` o note di riscatto, centinaia di file cambiati in un minuto, raffiche di copie. Scovo avvisa soltanto; si spegne in Impostazioni › Privacy e sicurezza.
 - **Griglia di miniature** per foto e video: pulsante accanto a "Ordina" o **Ctrl+G**; nella griglia le frecce si muovono tra le miniature.
-- **Impostazioni** come sul telefono: un elenco di 9 pagine (Aspetto, Tasti e avvio, Cartelle di ricerca, Contenuto e IA, Risultati, Organizza, Privacy e sicurezza, Plugin, Aggiornamenti e info) con una casella per cercare un'opzione; ogni pagina ha blocchi arrotondati e tutto allineato a sinistra, e Esc o la freccia tornano all'elenco. La sintassi di ricerca è nella guida (**?** o F1).
+- **Impostazioni** come sul telefono: un elenco di 9 pagine (Aspetto, Tasti e avvio, Cartelle di ricerca, Contenuto e IA, Risultati, Organizza, Privacy e sicurezza, Plugin, Aggiornamenti e info) con una casella per cercare un'opzione; ogni pagina ha blocchi arrotondati e tutto allineato a sinistra. La freccia in alto a sinistra (o Esc, Alt+← o il tasto Indietro del mouse) torna all'elenco e, dall'elenco, alla ricerca. La sintassi di ricerca è nella guida (**?** o F1).
 
   ![Impostazioni](docs/impostazioni.png)
 
 - **Filtri come etichette**: quello che Scovo ha capito della ricerca compare sotto le icone (`PDF ×`, `Data: 14/12/2026 ×`, `senza bozza ×`), anche quando scrivi come parli ("pdf di ieri"). Un clic sulla × toglie quel filtro.
-- **Pagina iniziale**: prima di scrivere vedi esempi da provare (finché non hai fatto qualche ricerca), i file aperti di recente, quelli scaricati oggi, le cartelle che usi di più, preferiti, etichette e ricerche salvate.
+- **Pagina iniziale**: prima di scrivere vedi l'elenco completo dei file aperti di recente. La **X** nella barra di ricerca la svuota e ci riporta.
 - **Quando non trova niente** propone come allargare la ricerca: togliere un filtro alla volta, cercare in una cartella esclusa, dentro i file o in tutti i dischi.
 - I percorsi lunghi si accorciano al centro (`C:\…\Fatture\2026`); dal tasto destro "Apri una cartella del percorso" apre una qualsiasi delle cartelle che lo compongono. Sotto i risultati una riga mostra i tasti utili in quel momento (si spegne in Impostazioni › Aspetto).
 
@@ -105,7 +106,10 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Navigare nelle cartelle**: nella lista **→** entra nella cartella selezionata (o in quella del file) e **←** torna su, senza aprire Esplora file. Si può anche scrivere `in:"C:\Progetti"` (o `dentro:`) per vedere solo ciò che c'è direttamente lì dentro, dalla A alla Z.
 - **Finestre Apri e Salva**: se richiami Scovo mentre è aperta la finestra Apri o Salva di un programma, in alto compare "Invio porta la cartella nella finestra". Invio (o doppio clic) porta quella finestra nella cartella scelta, o nella cartella del file con il suo nome già scritto.
 - **"Cerca con Scovo qui"** nel menu del tasto destro di Esplora file (Impostazioni › Tasti e avvio, spenta di default): su cartelle, dischi e spazio vuoto di una cartella. Scritta nel registro dell'utente, senza permessi di amministratore; se Scovo è su una chiavetta si aggiorna a ogni avvio.
-- **Mica o Acrylic** (Impostazioni › Aspetto › Vetro): in automatico Acrylic con il caricatore e Mica a batteria su Windows 11, che consuma meno.
+- **Vetro** (Impostazioni › Aspetto › Vetro): di default "Vetro trasparente", che lascia vedere quello che c'è dietro; in alternativa Acrylic o Mica, più pieni.
+- **Esplora file a destra**: un clic su una cartella la apre nel pannello di destra, con percorso cliccabile, **‹ Indietro** / Avanti, elenco o griglia di icone e ordinamento; un clic su un file mostra l'anteprima, il doppio clic lo apre. Trascinando un file su una cartella lo sposti (Ctrl+Z annulla). Esc, Alt+← e il tasto Indietro del mouse tornano indietro.
+- **Anteprime impaginate**: Word, Excel, PowerPoint e OpenDocument si vedono come pagine, come i PDF, se sul PC c'è Microsoft Office o LibreOffice (mentre le prepara compare "Preparo l'anteprima…"). Disegni **DXF** con i colori dei livelli, livelli attivabili uno per uno, misure e quote; **DWG** con la miniatura salvata nel file.
+- **Ctrl+F** cerca dentro l'anteprima, **F11** la mostra a schermo intero.
 
   ![Navigare nelle cartelle](docs/cartelle.png)
 
@@ -177,6 +181,8 @@ Plugin scritti in Rust e compilati in WebAssembly aggiungono nuovi tipi di file 
 
 ## Affidabilità
 
+- **Aggiornare**: Impostazioni › Aggiornamenti e info › **Cerca aggiornamenti**. Se c'è una versione nuova compare **Aggiorna ora**: scarica, verifica l'hash e riavvia Scovo, solo dopo il clic. Le impostazioni restano e "Torna alla versione precedente" annulla l'aggiornamento.
+- **Dopo un crash**: al riavvio Scovo lo dice e propone "Segnala il problema", che apre su GitHub una segnalazione già compilata con le ultime righe del log. Non parte nulla senza il tuo clic.
 - **Controllo dell'indice**: 3 minuti dopo l'avvio e poi ogni 6 ore Scovo verifica un campione di 400 file sul disco. Se più del 10% non c'è più, o l'indice è pieno di voci cancellate, lo ricostruisce da solo. L'indice salvato ha un codice di controllo: se il file è rovinato viene rifatto invece di essere usato. Esito e pulsante "Controlla ora" in Impostazioni › Aggiornamenti e info.
 - **Memoria**: le anteprime in memoria hanno un tetto (160 MB); dopo 2 minuti con la finestra nascosta anteprime e miniature vengono liberate e la memoria restituita a Windows. L'indice resta, quindi la ricerca è sempre istantanea. Con 1 milione di file l'indice occupa circa 90 byte per file.
 - **Prestazioni controllate a ogni modifica**: la build su GitHub misura costruzione, salvataggio e caricamento dell'indice e 8 ricerche tipo su 1 milione di file, e fallisce se diventano molto più lente.
@@ -201,7 +207,7 @@ Plugin scritti in Rust e compilati in WebAssembly aggiungono nuovi tipi di file 
 
 Scovo non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:
 
-- il controllo degli aggiornamenti su GitHub Releases, al massimo una volta al giorno, disattivabile nelle impostazioni; l'aggiornamento si installa solo se lo confermi (o da solo, se attivi "Installale da sola"), e solo dopo la verifica SHA-256;
+- il controllo degli aggiornamenti su GitHub Releases, al massimo una volta al giorno (o quando premi "Cerca aggiornamenti"), disattivabile nelle impostazioni; l'aggiornamento si installa solo se lo confermi (o da solo, se attivi "Installale da sola"), e solo dopo la verifica SHA-256;
 - solo se attivi la ricerca per significato o nelle foto e premi "Scarica il modello", il download del modello da huggingface.co;
 - "Segnala un problema", che apre una segnalazione precompilata su GitHub nel tuo browser; non parte nulla senza di te.
 
@@ -225,7 +231,7 @@ scovo.exe --self-test          # prova rapida senza finestra (codice di uscita 0
 SCOVO_ROOT=~/cartella cargo run   # su Linux, solo per lo sviluppo dell'interfaccia
 ```
 
-Ogni modifica viene provata su Windows x64 e su un vero PC Windows ARM64 (runner `windows-11-arm` di GitHub). Rilascio: crea un tag `vX.Y.Z`; la build pubblica una release in bozza con gli exe x64 e ARM64 e i loro hash. I modelli per winget sono in [packaging/winget](packaging/winget).
+Ogni modifica viene provata su Windows x64 e su un vero PC Windows ARM64 (runner `windows-11-arm` di GitHub). Rilascio: aggiorna la versione in `Cargo.toml` e `installer/Cargo.toml` e in [CHANGELOG.md](CHANGELOG.md), unisci su `main`, poi Actions › build › **Run workflow** con la casella *publish*: la release `vX.Y.Z` viene creata con installer, zip portatile, exe e hash per x64 e ARM64. I modelli per winget sono in [packaging/winget](packaging/winget).
 
 ## Licenza
 
