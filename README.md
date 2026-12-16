@@ -79,6 +79,13 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 
   ![Motivi dei risultati e vista a colonne](docs/risultati.png)
 
+- **Navigare nelle cartelle**: nella lista **→** entra nella cartella selezionata (o in quella del file) e **←** torna su, senza aprire Esplora file. Si può anche scrivere `in:"C:\Progetti"` (o `dentro:`) per vedere solo ciò che c'è direttamente lì dentro, dalla A alla Z.
+- **Finestre Apri e Salva**: se richiami Scovo mentre è aperta la finestra Apri o Salva di un programma, in alto compare "Invio porta la cartella nella finestra". Invio (o doppio clic) porta quella finestra nella cartella scelta, o nella cartella del file con il suo nome già scritto.
+- **"Cerca con Scovo qui"** nel menu del tasto destro di Esplora file (Impostazioni › Tasti e avvio, spenta di default): su cartelle, dischi e spazio vuoto di una cartella. Scritta nel registro dell'utente, senza permessi di amministratore; se Scovo è su una chiavetta si aggiorna a ogni avvio.
+- **Mica o Acrylic** (Impostazioni › Aspetto › Vetro): in automatico Acrylic con il caricatore e Mica a batteria su Windows 11, che consuma meno.
+
+  ![Navigare nelle cartelle](docs/cartelle.png)
+
 - **Tieni premuto Ctrl** per vedere cosa fa ogni tasto con Ctrl; **Ctrl+,** apre le impostazioni. Il messaggio "Ctrl+Z per annullare" in basso si può anche cliccare.
 - Apertura e chiusura con una breve dissolvenza e un leggero ingrandimento (spente se in Windows sono disattivati gli effetti di animazione).
 - **Regole automatiche** (Impostazioni › Organizza): "i PDF in Download con *fattura* nel nome vanno in `Documenti\Fatture\{anno}`". Si provano con Anteprima, si lanciano con Applica ora o da sole ogni minuto; ogni esecuzione si annulla con Ctrl+Z. Guardano solo i file direttamente nella cartella indicata e lasciano stare i download non finiti.

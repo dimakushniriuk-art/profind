@@ -325,6 +325,15 @@ impl Engine {
         }
         if let Some(r) = &ranked {
             items.sort_by(|a, b| r.get(&b.path.to_lowercase()).unwrap_or(&0.0).total_cmp(r.get(&a.path.to_lowercase()).unwrap_or(&0.0)));
+        } else if cfg.sort.key == crate::config::SortKey::Relevance && q.inside.is_some() && q.words.is_empty() {
+            // Looking inside a folder: A to Z, groups kept in their order.
+            let mut rank: Vec<Group> = Vec::new();
+            for it in &items {
+                if !rank.contains(&it.group) {
+                    rank.push(it.group);
+                }
+            }
+            items.sort_by_cached_key(|it| (if cfg.group { rank.iter().position(|g| *g == it.group).unwrap_or(0) } else { 0 }, it.name.to_lowercase()));
         } else if cfg.sort.key == crate::config::SortKey::Relevance && q.mode == crate::query::Mode::Normal {
             rank_together(&mut items, &crate::choices::get().for_query(text), cfg.group);
         }

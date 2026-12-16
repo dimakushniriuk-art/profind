@@ -134,6 +134,82 @@ mod imp {
         }
     }
 
+    /// A standard Open or Save window in front (not Scovo's own): its
+    /// handle and title. Seen when Scovo is called, so that a result can
+    /// be sent to it.
+    pub fn file_dialog_in_front(me: isize) -> Option<(isize, String)> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() || fg == me as HWND {
+                return None;
+            }
+            let mut cls = [0u16; 64];
+            let n = GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+            if String::from_utf16_lossy(&cls[..n]) != "#32770" {
+                return None;
+            }
+            dialog_edit(fg)?;
+            let mut t = [0u16; 256];
+            let n = GetWindowTextW(fg, t.as_mut_ptr(), t.len() as i32).max(0) as usize;
+            Some((fg as isize, String::from_utf16_lossy(&t[..n])))
+        }
+    }
+
+    /// The "File name" box of an Open/Save window.
+    unsafe fn dialog_edit(dlg: HWND) -> Option<HWND> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetDlgItem};
+        unsafe {
+            // Current dialogs: combo 1148 (cmb13) with a ComboBox and an Edit inside.
+            let combo = GetDlgItem(dlg, 0x47C);
+            if !combo.is_null() {
+                let cb = FindWindowExW(combo, std::ptr::null_mut(), wide("ComboBox").as_ptr(), std::ptr::null());
+                let parent = if cb.is_null() { combo } else { cb };
+                let e = FindWindowExW(parent, std::ptr::null_mut(), wide("Edit").as_ptr(), std::ptr::null());
+                if !e.is_null() {
+                    return Some(e);
+                }
+            }
+            // Older dialogs: edit 1152 (edt1).
+            let e = GetDlgItem(dlg, 0x480);
+            (!e.is_null()).then_some(e)
+        }
+    }
+
+    /// Takes an Open/Save window to `folder` (as typing it in "File name"
+    /// and pressing Enter does), then puts back what was in the box, or
+    /// `file` when a file was chosen. Brings the window to the front.
+    pub fn send_to_dialog(dlg: isize, folder: &str, file: Option<&str>) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW, WM_COMMAND, WM_GETTEXT, WM_SETTEXT};
+        unsafe {
+            let h = dlg as HWND;
+            if IsWindow(h) == 0 {
+                return false;
+            }
+            let Some(edit) = dialog_edit(h) else { return false };
+            let mut old = vec![0u16; 1024];
+            let n = SendMessageW(edit, WM_GETTEXT, old.len(), old.as_mut_ptr() as LPARAM).max(0) as usize;
+            old.truncate(n.min(1023));
+            let path = wide(folder);
+            SendMessageW(edit, WM_SETTEXT, 0, path.as_ptr() as LPARAM);
+            // IDOK with BN_CLICKED: the dialog opens the folder typed in the box.
+            SendMessageW(h, WM_COMMAND, 1, 0);
+            let mut name: Vec<u16> = match file {
+                Some(f) => f.encode_utf16().collect(),
+                None => old,
+            };
+            name.push(0);
+            let edit = edit as isize;
+            // The dialog may still be changing folder: put the name back a moment later.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                SendMessageW(edit as HWND, WM_SETTEXT, 0, name.as_ptr() as LPARAM);
+            });
+            SetForegroundWindow(h);
+            true
+        }
+    }
+
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -588,6 +664,12 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    pub fn file_dialog_in_front(_: isize) -> Option<(isize, String)> {
+        None
+    }
+    pub fn send_to_dialog(_: isize, _: &str, _: Option<&str>) -> bool {
+        false
+    }
     pub fn start_double_ctrl() {}
     pub fn force_foreground(_: isize) {}
     pub fn round_corners(_: isize) {}

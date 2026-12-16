@@ -71,7 +71,7 @@ fn reason() -> u8 {
 }
 
 #[cfg(windows)]
-fn on_battery() -> bool {
+pub fn on_battery() -> bool {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     // ACLineStatus: 0 = on battery, 1 = plugged in, 255 = unknown (desktops).
@@ -103,7 +103,7 @@ fn cpu_percent() -> f64 {
 }
 
 #[cfg(not(windows))]
-fn on_battery() -> bool {
+pub fn on_battery() -> bool {
     std::env::var_os("SCOVO_FAKE_BATTERY").is_some()
 }
 

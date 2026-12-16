@@ -26,6 +26,23 @@ pub struct Order<'a> {
 /// Below this many exact matches, typo-tolerant ones are added.
 const FEW: usize = 5;
 
+/// Index entries of the folder `dir`, and the roots that are `dir`.
+fn inside_ids(ix: &Index, dir: &str) -> (Vec<u32>, Vec<u8>) {
+    let norm = |p: &str| p.trim_end_matches(['\\', '/']).to_lowercase();
+    let dir = norm(dir);
+    let roots: Vec<u8> = ix.roots.iter().enumerate().filter(|(_, r)| norm(r) == dir).map(|(k, _)| k as u8).collect();
+    let last = dir.rsplit(['\\', '/']).next().unwrap_or("").as_bytes().to_vec();
+    let ids: Vec<u32> = ix
+        .entries
+        .par_iter()
+        .enumerate()
+        .filter(|(_, e)| e.is_dir() && !e.is_deleted() && ix.lower_name(e) == last.as_slice())
+        .map(|(i, _)| i as u32)
+        .filter(|&i| norm(&ix.full_path(i)) == dir)
+        .collect();
+    (ids, roots)
+}
+
 pub fn run(ix: &Index, q: &Query, order: Order<'_>, limit: usize) -> Hits {
     if q.is_empty() {
         return Hits { total: 0, group_counts: [0; 3], top: Vec::new(), fuzzy: false, exact: 0 };
@@ -47,6 +64,9 @@ fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) 
     let recent = crate::recent::get();
     let tags = crate::tags::get();
     let now = crate::recent::now_secs();
+    // `in:folder`: the folder's own entries (it can be in several roots), or
+    // the roots themselves when it is a drive or an indexed folder.
+    let inside = q.inside.as_ref().map(|dir| inside_ids(ix, dir));
     let mut matches: Vec<(u32, u32)> = ix
         .entries
         .par_iter()
@@ -55,6 +75,12 @@ fn run_with(ix: &Index, q: &Query, order: Order<'_>, limit: usize, fuzzy: bool) 
         .filter_map(|(i, e)| {
             if e.is_deleted() {
                 return None;
+            }
+            if let Some((ids, roots)) = &inside {
+                let ok = if e.parent == crate::index::NO_PARENT { roots.contains(&e.root) } else { ids.contains(&e.parent) };
+                if !ok {
+                    return None;
+                }
             }
             if q.cat_mask != 0 && q.cat_mask & (1 << e.cat) == 0 {
                 return None;
@@ -246,6 +272,21 @@ mod tests {
     fn find(ix: &Index, text: &str, cfg: &Config) -> (Vec<String>, Hits) {
         let h = run(ix, &Query::parse(text, &[]), Order { cfg }, 10);
         (h.top.iter().map(|&i| ix.name(&ix.entries[i as usize]).to_string()).collect(), h)
+    }
+
+    #[test]
+    fn inside_one_folder() {
+        let mut ix = Index::new();
+        let r = ix.add_root("/".into());
+        ix.add_records(r, 0, vec![Record::new(1, 0, "Docs".into(), true), Record::new(2, 1, "a.txt".into(), false), Record::new(3, 0, "b.txt".into(), false), Record::new(4, 1, "Sub".into(), true), Record::new(5, 4, "deep.txt".into(), false)]);
+        let cfg = Config { group: false, ..Config::default() };
+        let mut n = find(&ix, "in:/Docs", &cfg).0;
+        n.sort();
+        assert_eq!(n, ["Sub", "a.txt"]);
+        let mut n = find(&ix, "in:/", &cfg).0;
+        n.sort();
+        assert_eq!(n, ["Docs", "b.txt"]);
+        assert_eq!(find(&ix, "in:\"/Docs\" txt", &cfg).0, ["a.txt"]);
     }
 
     #[test]

@@ -68,10 +68,14 @@ pub struct Shared {
     shown_at: AtomicU64,
     /// Window width in points (f32 bits), as the user left it.
     width: AtomicU64,
+    /// An Open/Save window that was in front when Scovo was called: the
+    /// chosen result can be sent to it (handle, title).
+    dialog: Mutex<Option<(isize, String)>>,
 }
 
 impl Shared {
     pub fn show(&self) {
+        *self.dialog.lock() = platform::file_dialog_in_front(self.hwnd);
         self.shown_at.store(now_ms(), Ordering::Relaxed);
         self.just_shown.store(true, Ordering::Relaxed);
         let z = zoom();
@@ -158,6 +162,9 @@ enum RowAction {
     Plugin(usize),
     /// Opens one of the folders along the path (0 = the top one).
     OpenAncestor(usize),
+    /// Takes the Open/Save window that was in front to this folder (or to
+    /// this file's folder, with its name filled in).
+    ToDialog,
 }
 
 /// "Copia percorso come": label and how to write the path.
@@ -213,7 +220,9 @@ pub struct App {
     toast: Option<(String, f64)>,
     was_focused: bool,
     indexing_seen: bool,
-    applied_theme: Option<(bool, ThemeChoice, Color32, Color32, Color32)>,
+    applied_theme: Option<(bool, ThemeChoice, Color32, Color32, Color32, bool)>,
+    /// Mica instead of Acrylic, and when that was last decided.
+    mica: (bool, Option<std::time::Instant>),
     /// Closing animation under way (hide when it ends).
     closing: Option<std::time::Instant>,
     /// Since when Ctrl alone is held (shows the shortcut hints).
@@ -332,6 +341,7 @@ impl App {
             just_shown: AtomicBool::new(true),
             shown_at: AtomicU64::new(now_ms()),
             width: AtomicU64::new((clamp_width(cfg.window_width) as f64).to_bits()),
+            dialog: Mutex::new(None),
         });
 
         let ctx = cc.egui_ctx.clone();
@@ -376,6 +386,7 @@ impl App {
             was_focused: false,
             indexing_seen: true,
             applied_theme: None,
+            mica: (false, None),
             closing: None,
             ctrl_since: None,
             new_location: String::new(),
@@ -450,6 +461,10 @@ impl App {
             rule_preview: None,
         };
         app.check_updates_later();
+        if app.engine.config().explorer_menu {
+            // The exe may have moved (USB stick): point the menu at this copy.
+            std::thread::spawn(|| crate::explorer::set_menu(true));
+        }
         let args: Vec<String> = std::env::args().collect();
         if args.iter().any(|a| a == "--updated") {
             *app.bg_toast.lock() = Some(format!("{} {}", tr("Scovo aggiornato alla versione"), env!("CARGO_PKG_VERSION")));
@@ -589,6 +604,7 @@ impl App {
         let path = it.path.clone();
         let name = it.name.clone();
         let it_dir = it.dir.clone();
+        let it_is_dir = it.is_dir;
         let targets = self.targets();
         let many = targets.len() > 1;
         let what = if many { format!("{} {}", targets.len(), tr("elementi")) } else { name.clone() };
@@ -631,6 +647,18 @@ impl App {
             RowAction::Reveal => {
                 self.close();
                 platform::reveal(&path);
+            }
+            RowAction::ToDialog => {
+                let dlg = self.shared.dialog.lock().take();
+                if let Some((h, _)) = dlg {
+                    let (folder, file) = if it_is_dir { (path.clone(), None) } else { (it_dir.clone(), Some(name.clone())) };
+                    crate::recent::record(&path);
+                    crate::choices::record(&self.query, &path);
+                    self.close();
+                    if !platform::send_to_dialog(h, &folder, file.as_deref()) {
+                        self.toast(ctx, tr("La finestra Apri/Salva non c'è più").to_string());
+                    }
+                }
             }
             RowAction::OpenAncestor(k) => {
                 if let Some(a) = ancestors(&it_dir).get(k) {
@@ -1585,6 +1613,33 @@ impl App {
             .collect()
     }
 
+    /// Folder navigation from the keyboard: `in:"folder"` lists what is
+    /// directly inside. Into the selected folder (or a file's folder), or up.
+    fn browse(&mut self, ctx: &egui::Context, into: bool) {
+        let current = crate::query::inside_of(&self.query);
+        let target = if into {
+            let Some(it) = self.selected() else { return };
+            if it.is_dir {
+                Some(it.path.clone())
+            } else if current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&it.dir)) {
+                return;
+            } else {
+                Some(it.dir.clone())
+            }
+        } else {
+            let Some(cur) = current else { return };
+            let chain = ancestors(&cur);
+            chain.len().checked_sub(2).and_then(|k| chain.get(k)).cloned()
+        };
+        let q = match target {
+            Some(dir) => format!("in:\"{dir}\" "),
+            None => String::new(),
+        };
+        self.set_query(ctx, &q);
+        self.list_mode = true;
+        self.sel = 0;
+    }
+
     fn set_sort(&mut self, key: SortKey) {
         let cur = self.engine.config().sort;
         let sort = if cur.key == key {
@@ -1680,7 +1735,7 @@ impl App {
         const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Finestra", &[("Ctrl Ctrl", "Mostra o nasconde Scovo"), ("Esc", "Chiude (o annulla la selezione)"), ("F1  ·  ?", "Questa pagina")]),
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
-            ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
+            ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("→ · ←", "Entra nella cartella / torna su"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
             ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta"), ("Ctrl+Shift+Canc", "Elimina in modo sicuro"), ("Ctrl+L", "Sblocca / blocca le cartelle private")]),
             ("Vista", &[("Ctrl (tenuto premuto)", "Mostra le scorciatoie con Ctrl"), ("Ctrl+G", "Griglia di miniature / elenco"), ("← → ↑ ↓", "Nella griglia: muove tra le miniature"), ("Ctrl+,", "Impostazioni")]),
@@ -1941,6 +1996,8 @@ impl App {
         let mut toggle_grid = false;
         let cols = self.grid_cols.max(1) as isize;
         let grid_keys = self.grid_cols > 0 && self.list_mode;
+        // In the list, → goes into the selected folder and ← back up.
+        let (mut browse_in, mut browse_up) = (false, false);
         ctx.input_mut(|i| {
             for (m, k, d) in [
                 (Modifiers::NONE, Key::ArrowDown, cols),
@@ -1960,6 +2017,9 @@ impl App {
                 if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
                     moved = Some(-1);
                 }
+            } else if self.list_mode {
+                browse_in = i.consume_key(Modifiers::NONE, Key::ArrowRight);
+                browse_up = i.consume_key(Modifiers::NONE, Key::ArrowLeft);
             }
             if i.consume_key(Modifiers::ALT, Key::Enter) {
                 action = Some(RowAction::Properties);
@@ -1971,7 +2031,7 @@ impl App {
                 action = Some(RowAction::Reveal);
             }
             if i.consume_key(Modifiers::NONE, Key::Enter) {
-                action = Some(RowAction::Open);
+                action = Some(if self.shared.dialog.lock().is_some() { RowAction::ToDialog } else { RowAction::Open });
             }
             if i.consume_key(Modifiers::NONE, Key::F2) {
                 action = Some(RowAction::Rename);
@@ -2053,6 +2113,9 @@ impl App {
             action = Some(RowAction::Recycle);
         }
 
+        if browse_in || browse_up {
+            self.browse(ctx, browse_in);
+        }
         if open_settings {
             self.view = if self.view == View::Settings { View::Search } else { View::Settings };
             self.settings_tab = SETTINGS_HOME;
@@ -2186,12 +2249,21 @@ impl eframe::App for App {
         let choice = self.engine.config().theme;
         let dark = self.is_dark(ctx);
         let pal = self.palette(ctx);
-        let key = (dark, choice, pal.accent, pal.text, pal.glass);
+        // Mica or Acrylic: decided again every 10 s (the charger may be unplugged).
+        if self.mica.1.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            let want = match self.engine.config().backdrop {
+                crate::config::Backdrop::Acrylic => false,
+                crate::config::Backdrop::Mica => true,
+                crate::config::Backdrop::Auto => crate::throttle::on_battery(),
+            };
+            self.mica = (want, Some(std::time::Instant::now()));
+        }
+        let key = (dark, choice, pal.accent, pal.text, pal.glass, self.mica.0);
         if self.applied_theme != Some(key) {
             self.applied_theme = Some(key);
             ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
             theme::apply_style(ctx, &self.palette(ctx), dark);
-            apply_glass(frame, dark);
+            apply_glass(frame, dark, self.mica.0);
         }
 
         if let Some((seq, res)) = self.inbox.lock().take() {
@@ -2488,6 +2560,11 @@ impl App {
         );
         if self.shared.just_shown.swap(false, Ordering::Relaxed) {
             edit.request_focus();
+            // Called from Explorer's "Cerca con Scovo qui": show that folder.
+            if let Some(q) = crate::explorer::take_request() {
+                self.set_query(&ctx, &q);
+                self.list_mode = true;
+            }
             select_all(&ctx, edit.id, &self.query);
         }
         if !edit.has_focus() && self.renaming.is_none() {
@@ -2707,6 +2784,24 @@ impl App {
                 self.unlock_private();
             }
         }
+        // Called from an Open/Save window: say where Enter will send the result.
+        let dialog = self.shared.dialog.lock().clone();
+        if let Some((_, title)) = &dialog {
+            let strip = Rect::from_min_size(list_rect.min + vec2(6.0, 2.0), vec2(list_rect.width() - 16.0, 30.0));
+            list_rect.min.y += 36.0;
+            ui.painter().rect_filled(strip, CornerRadius::same(9), p.accent_soft);
+            let title = if title.is_empty() { tr("Apri/Salva").to_string() } else { title.clone() };
+            let mut job = LayoutJob::simple_singleline(format!("{} «{title}»", tr("Invio porta la cartella nella finestra")), FontId::proportional(13.0), p.text);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(strip.width() - 50.0);
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(strip.left() + 12.0, strip.center().y - g.size().y / 2.0), g, p.text);
+            let x = Rect::from_center_size(pos2(strip.right() - 16.0, strip.center().y), vec2(22.0, 22.0));
+            let xr = ui.interact(x, ui.scope_id().with("dialog-x"), Sense::click()).on_hover_text(tr("Apri i file come al solito"));
+            ui.painter().text(x.center(), Align2::CENTER_CENTER, "×", FontId::proportional(16.0), if xr.hovered() { p.text } else { p.text2 });
+            if xr.clicked() {
+                *self.shared.dialog.lock() = None;
+            }
+        }
         let terms = highlight_terms(&self.query);
         let mut action: Option<(usize, RowAction)> = None;
         let mut sort_click: Option<SortKey> = None;
@@ -2718,7 +2813,7 @@ impl App {
             let keys: &[(&str, &str)] = if self.preview_open {
                 &[("Esc", "chiudi anteprima"), ("Frecce", "file"), ("F3", "parola successiva"), ("Invio", "apri")]
             } else if self.list_mode {
-                &[("Invio", "apri"), ("Ctrl+Invio", "cartella"), ("Spazio", "anteprima"), ("F2", "rinomina"), ("Tasto destro", "altro")]
+                &[("Invio", "apri"), ("Spazio", "anteprima"), ("Destra", "entra"), ("Sinistra", "esci"), ("Ctrl+Invio", "cartella"), ("F2", "rinomina")]
             } else {
                 &[("Frecce", "scegli"), ("Invio", "apri il primo"), ("Tab", "filtro"), ("F1", "guida")]
             };
@@ -3159,6 +3254,8 @@ impl App {
                 self.marked.clear();
             }
             self.sel = i;
+            // Double click while called from an Open/Save window: send it there.
+            let a = if matches!(a, RowAction::Open) && self.shared.dialog.lock().is_some() { RowAction::ToDialog } else { a };
             self.act(&ctx, a);
         }
     }
@@ -3720,6 +3817,10 @@ impl App {
                         });
                     });
                     switch(ui, &mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"), p);
+                    if cfg!(windows) {
+                        use crate::config::Backdrop;
+                        pick(ui, tr("Effetto"), &mut cfg.backdrop, &[(Backdrop::Auto, tr("Automatico (Mica a batteria)")), (Backdrop::Acrylic, tr("Acrylic: più trasparente")), (Backdrop::Mica, tr("Mica: consuma meno (Windows 11)"))]);
+                    }
                 });
                 group(ui, tr("Testo e righe"), p, |ui| {
                     let sizes = [(0u16, tr("Come Windows")), (100, "100%"), (115, "115%"), (130, "130%"), (150, "150%")];
@@ -3796,6 +3897,15 @@ impl App {
                         cfg.autostart = Some(auto);
                     }
                 });
+                if cfg!(windows) {
+                    group(ui, tr("Esplora file"), p, |ui| {
+                        if switch(ui, &mut cfg.explorer_menu, tr("Voce «Cerca con Scovo qui» nel menu del tasto destro"), p).changed() && !crate::explorer::set_menu(cfg.explorer_menu) {
+                            let c = self.shared.ctx.clone();
+                            self.toast(&c, tr("Non è stato possibile cambiare il menu di Esplora file"));
+                        }
+                        note(ui, tr("Su cartelle, dischi e spazio vuoto di una cartella; in Windows 11 è sotto «Mostra altre opzioni». Mostra subito il contenuto della cartella; con → e ← ti sposti tra le cartelle. Se Scovo è su una chiavetta, la voce si aggiorna a ogni avvio."), p);
+                    });
+                }
             }
 
             if page == 2 {
@@ -4493,15 +4603,20 @@ fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove
 }
 
 #[cfg(windows)]
-fn apply_glass(frame: &eframe::Frame, dark: bool) {
-    use window_vibrancy::{apply_acrylic, clear_acrylic};
+fn apply_glass(frame: &eframe::Frame, dark: bool, mica: bool) {
+    use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
     let _ = clear_acrylic(frame);
+    let _ = clear_mica(frame);
+    // Mica exists from Windows 11 on; elsewhere Acrylic stays.
+    if mica && apply_mica(frame, Some(dark)).is_ok() {
+        return;
+    }
     let tint = if dark { (20, 20, 26, 90) } else { (240, 240, 245, 80) };
     let _ = apply_acrylic(frame, Some(tint));
 }
 
 #[cfg(not(windows))]
-fn apply_glass(_: &eframe::Frame, _: bool) {}
+fn apply_glass(_: &eframe::Frame, _: bool, _: bool) {}
 
 fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
