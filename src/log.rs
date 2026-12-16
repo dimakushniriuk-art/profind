@@ -55,7 +55,11 @@ pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
         let msg = format!("panic: {info}");
         error(&msg);
-        mark_crash(&msg);
+        // Only the main thread's panics close Scovo; a background job that
+        // fails (and is often caught, like a damaged drawing) does not.
+        if std::thread::current().name() == Some("main") {
+            mark_crash(&msg);
+        }
         prev(info);
     }));
     #[cfg(windows)]

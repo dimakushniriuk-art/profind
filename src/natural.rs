@@ -177,7 +177,7 @@ pub fn rewrite(text: &str, today: NaiveDate) -> Option<String> {
         return None;
     }
     // Keep the original spelling of names ("Mario Rossi"), lowercase the rest.
-    let orig: Vec<String> = t.replace('\'', " ").replace('’', " ").split_whitespace().map(str::to_string).collect();
+    let orig: Vec<String> = t.replace(['\'', '’'], " ").split_whitespace().map(str::to_string).collect();
     let low: Vec<String> = orig.iter().map(|w| w.to_lowercase()).collect();
     let w: Vec<&str> = low.iter().map(String::as_str).collect();
     // One word is a name to look for ("video" finds files called video).

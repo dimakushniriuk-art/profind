@@ -401,7 +401,7 @@ impl Engine {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let dir = path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
                 let modified = std::fs::metadata(p).ok().map(|m| crate::index::mtime_ms(&m)).filter(|&t| t != 0);
-                let snippet = Some((format!("{tag} · {dir}"), vec![0..tag.len()]));
+                let snippet = Some((format!("{tag} · {dir}"), std::iter::once(0..tag.len()).collect()));
                 items.push(Item {
                     cat: crate::category::of_name(&name),
                     name,
@@ -846,12 +846,7 @@ fn refresh_saved_roots(engine: &Arc<Engine>, gen: u64) {
                 ix.apply_excludes(|ix, i| cfg.is_excluded(ix.name(&ix.entries[i as usize]), || ix.full_path(i)));
                 let count = ix.len();
                 drop(ix);
-                let mut st = engine.status.lock();
-                st.count = count;
-                if let Some(x) = st.roots.iter_mut().find(|x| x.slot == r.slot) {
-                    x.mode = "saved";
-                }
-                drop(st);
+                engine.status.lock().count = count;
                 engine.changes.fetch_add(1, Ordering::Relaxed);
             }
             for _ in 0..600 {

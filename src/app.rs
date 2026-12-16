@@ -324,7 +324,19 @@ fn file_text(p: &str) -> Option<String> {
 }
 
 /// "Copia percorso come": label and how to write the path.
-const PATH_FORMATS: &[(&str, fn(&str) -> String)] = &[
+/// A file name and its summary lines (None while being read).
+type FileSummary = (String, Option<Vec<String>>);
+
+/// Lines of one side of the file comparison, and whether each changed.
+type DiffSide<'a> = Vec<(&'a str, bool)>;
+
+/// Builds a row action (menus list them by label).
+type RowMaker = fn() -> RowAction;
+
+/// How a path is written out.
+type PathFormat = fn(&str) -> String;
+
+const PATH_FORMATS: &[(&str, PathFormat)] = &[
     ("Percorso completo", |p| p.to_string()),
     ("Tra virgolette", |p| format!("\"{p}\"")),
     ("Solo il nome", |p| file_name(p)),
@@ -499,7 +511,7 @@ pub struct App {
     /// Text read in the background, to put on the clipboard.
     copy_out: Arc<Mutex<Option<String>>>,
     /// File name and its summary (None while it is being read).
-    summary: Arc<Mutex<Option<(String, Option<Vec<String>>)>>>,
+    summary: Arc<Mutex<Option<FileSummary>>>,
     /// Settings page shown: 0 general, 1 index, 2 contents, 3 results, 4 about.
     settings_tab: u8,
     /// First-run steps: which one, and the start-with-Windows answer.
@@ -1380,7 +1392,7 @@ impl App {
             }
             for (name, count) in colls {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.link(format!("{name}")).clicked() {
+                    if ui.link(name.as_str()).clicked() {
                         open = Some(name.clone());
                     }
                     ui.label(RichText::new(format!("{count} {}", tr("elementi"))).color(p.text3));
@@ -2693,7 +2705,7 @@ impl App {
         }
         if let Some(k) = chip_jump {
             if let Some(c) = chips.get(k) {
-                self.cats = c.into_iter().copied().collect();
+                self.cats = c.iter().copied().collect();
                 self.start_search();
             }
         }
@@ -3470,7 +3482,7 @@ impl App {
                 }
                 ui.menu_button(tr("Azioni"), |ui| {
                     ui.set_min_width(190.0);
-                    let acts: [(&str, fn() -> RowAction); 6] = [
+                    let acts: [(&str, RowMaker); 6] = [
                         ("Copia file", || RowAction::CopyFile),
                         ("Taglia file", || RowAction::CutFile),
                         ("Copia in…", || RowAction::CopyTo),
@@ -3964,7 +3976,7 @@ impl App {
             }
             let jump = std::mem::take(&mut self.pv_jump);
             let want_page = if finding {
-                if first_time || jump { matches.get(self.pv_hit.min(matches.len().saturating_sub(1))).copied() } else { None }
+                if first_time || jump { matches.get(wrap_hit(self.pv_hit, matches.len())).copied() } else { None }
             } else if has_text && first_time {
                 pv.as_ref().and_then(|v| v.page_with(&terms_low))
             } else {
@@ -3996,7 +4008,7 @@ impl App {
                 }
             });
             if finding && hits_n > 0 {
-                self.pv_hit = self.pv_hit.min(hits_n - 1);
+                self.pv_hit = wrap_hit(self.pv_hit, hits_n);
                 counter = Some(format!("{} {} / {hits_n}", tr("Pagina"), matches[self.pv_hit] + 1));
             } else if tex.len() > 1 {
                 let y = out.state.clamped_offset().y + out.inner_rect.height() * 0.3;
@@ -4028,7 +4040,7 @@ impl App {
                 hits_n = hits.len();
                 let galley = ui.painter().layout_job(job);
                 let resp = ui.add(egui::Label::new(galley.clone()));
-                if let (true, Some(&ch)) = (first_time || jump, hits.get(want.min(hits.len().saturating_sub(1)))) {
+                if let (true, Some(&ch)) = (first_time || jump, hits.get(wrap_hit(want, hits.len()))) {
                     let at = galley.pos_from_cursor(egui::text::CCursor::new(ch)).translate(resp.rect.min.to_vec2());
                     ui.scroll_to_rect(at.expand(4.0), Some(egui::Align::Center));
                     scrolled = true;
@@ -4038,7 +4050,7 @@ impl App {
                 self.pv_scrolled = Some(scroll_key);
             }
             if hits_n > 0 {
-                self.pv_hit = self.pv_hit.min(hits_n - 1);
+                self.pv_hit = wrap_hit(self.pv_hit, hits_n);
                 counter = Some(format!("{} / {hits_n}", self.pv_hit + 1));
             }
         } else {
@@ -4282,7 +4294,20 @@ impl App {
         } else if bksp && up.is_some() {
             go = up;
         }
-        if let Some((paths, dir)) = dropped {
+        // Nothing to do when dropped where it already is, or a folder into itself.
+        let dropped = dropped.map(|(paths, dir)| {
+            let low = dir.to_lowercase();
+            let keep: Vec<String> = paths
+                .into_iter()
+                .filter(|f| {
+                    let parent = std::path::Path::new(f).parent().map(|d| d.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    let f_low = f.to_lowercase();
+                    parent.trim_end_matches(['\\', '/']) != low.trim_end_matches(['\\', '/']) && !(low == f_low || low.starts_with(&format!("{f_low}\\")) || low.starts_with(&format!("{f_low}/")))
+                })
+                .collect();
+            (keep, dir)
+        });
+        if let Some((paths, dir)) = dropped.filter(|(p, _)| !p.is_empty()) {
             let copy = ctx.input(|i| i.modifiers.ctrl);
             let ok = platform::transfer(&paths, &dir, !copy);
             let what = crumb_name(&dir);
@@ -4518,7 +4543,8 @@ impl App {
         }
         if edit.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
             let back = ctx.input(|i| i.modifiers.shift);
-            self.pv_hit = if back { self.pv_hit.saturating_sub(1) } else { self.pv_hit + 1 };
+            // Past either end wraps round (usize::MAX = the last one).
+            self.pv_hit = if back { self.pv_hit.checked_sub(1).unwrap_or(usize::MAX) } else { self.pv_hit.saturating_add(1) };
             self.pv_jump = true;
             edit.request_focus();
         }
@@ -4744,6 +4770,7 @@ impl App {
     }
 
     /// Audio and video: picture or cover, play/pause, position bar, time.
+    #[allow(clippy::too_many_arguments)]
     fn media_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, path: &str, pv: &crate::preview::Preview, poster: Option<&egui::TextureHandle>, width: f32, p: &Palette) {
         let crate::rich::Rich::Media { video, seconds } = pv.rich else { return };
         if let Some(pl) = &self.player {
@@ -4869,7 +4896,7 @@ impl App {
             let mut i = 0;
             while i < lines.len() {
                 // A run of removed lines faces the run of added lines after it.
-                let (mut left, mut right): (Vec<(&str, bool)>, Vec<(&str, bool)>) = (Vec::new(), Vec::new());
+                let (mut left, mut right): (DiffSide, DiffSide) = Default::default();
                 match &lines[i] {
                     DiffLine::Same(s) => {
                         left.push((s, false));
@@ -6268,6 +6295,7 @@ fn draw_tile(ui: &mut egui::Ui, it: &Item, size: f32, selected: bool, scroll: bo
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_row(
     ui: &mut egui::Ui,
     it: &Item,
@@ -6694,6 +6722,17 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
 // ---------------------------------------------------------------- text helpers
 
 /// Plain words of the query, for highlighting matches in names.
+/// Which match to show when stepping past either end: past the last one
+/// is the first again, `usize::MAX` (before the first) is the last one.
+fn wrap_hit(hit: usize, n: usize) -> usize {
+    match n {
+        0 => 0,
+        _ if hit == usize::MAX => n - 1,
+        _ if hit >= n => 0,
+        _ => hit,
+    }
+}
+
 impl App {
     /// Words marked in the preview: those typed after Ctrl+F, else the search's.
     fn pv_terms(&self) -> Vec<String> {
@@ -6863,10 +6902,9 @@ fn middle_candidates(s: &str) -> Vec<String> {
 /// Last part of a path for the breadcrumb ("C:" for a drive).
 fn crumb_name(path: &str) -> String {
     let t = path.trim_end_matches(['\\', '/']);
-    match std::path::Path::new(t).file_name() {
-        Some(n) => n.to_string_lossy().into_owned(),
-        None if t.is_empty() => path.to_string(),
-        None => t.to_string(),
+    match t.rsplit(['\\', '/']).next() {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => path.to_string(),
     }
 }
 
@@ -7196,11 +7234,39 @@ mod tests {
     fn snippet_starts_near_the_match() {
         let s = "Verbale dell'assemblea di condominio del 12 marzo 2026.";
         let at = s.find("condominio").unwrap();
-        let (out, marks) = snippet_from_first_mark(s, &[at..at + 10], 8);
+        let (out, marks) = snippet_from_first_mark(s, std::slice::from_ref(&(at..at + 10)), 8);
         assert!(out.starts_with('…'), "{out}");
         assert_eq!(&out[marks[0].clone()], "condominio");
-        let (same, _) = snippet_from_first_mark(s, &[0..7], 8);
+        let (same, _) = snippet_from_first_mark(s, std::slice::from_ref(&(0..7)), 8);
         assert_eq!(same, s);
+    }
+
+    #[test]
+    fn hits_wrap_round() {
+        assert_eq!(wrap_hit(3, 3), 0);
+        assert_eq!(wrap_hit(usize::MAX, 3), 2);
+        assert_eq!(wrap_hit(1, 3), 1);
+        assert_eq!(wrap_hit(5, 0), 0);
+    }
+
+    #[test]
+    fn breadcrumb_names() {
+        assert_eq!(crumb_name("C:\\"), "C:");
+        assert_eq!(crumb_name("C:\\Users\\Dima"), "Dima");
+        assert_eq!(crumb_name("/tmp/demo"), "demo");
+    }
+
+    #[test]
+    fn browse_history() {
+        let mut b = Browse::new("/a");
+        b.visit("/a/b".into());
+        b.visit("/a/b/c".into());
+        b.step(-1);
+        assert_eq!(b.cur, "/a/b");
+        b.visit("/a/x".into()); // forward history is dropped
+        assert_eq!(b.history, vec!["/a", "/a/b", "/a/x"]);
+        b.step(1);
+        assert_eq!(b.cur, "/a/x");
     }
 
     #[test]

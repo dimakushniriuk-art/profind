@@ -618,7 +618,7 @@ fn style(ctx: &egui::Context) {
         s.visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
         s.visuals.widgets.active.corner_radius = CornerRadius::same(8);
         s.visuals.selection.bg_fill = Color32::from_rgb(10, 132, 255);
-        for (_, f) in s.text_styles.iter_mut() {
+        for f in s.text_styles.values_mut() {
             f.size = f.size.max(14.0);
         }
     });

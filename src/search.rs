@@ -221,7 +221,7 @@ fn score(name: &[u8], q: &Query) -> u32 {
 /// substring matching (Sellers) with adjacent transpositions.
 fn fuzzy_contains(hay: &[u8], needle: &[u8]) -> bool {
     let n = needle.len();
-    if n < 4 || n > 64 {
+    if !(4..=64).contains(&n) {
         return false; // too short to guess typos reliably (or a pasted sentence)
     }
     let k = if n >= 8 { 2 } else { 1 };
@@ -326,8 +326,7 @@ mod tests {
         assert_eq!(n, ["Budget", "budget 2026.xlsx", "my-budget.pdf", "budget-chart.png"]);
         assert_eq!(h.group_counts, [1, 2, 1]);
 
-        let mut cfg = Config::default();
-        cfg.group_order = vec![Group::Images, Group::Folders, Group::Files];
+        let cfg = Config { group_order: vec![Group::Images, Group::Folders, Group::Files], ..Config::default() };
         assert_eq!(find(&ix, "budget", &cfg).0[0], "budget-chart.png");
     }
 
