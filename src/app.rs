@@ -171,6 +171,8 @@ enum RowAction {
     Summary,
     /// Adds to (or takes out of) the temporary basket.
     Basket,
+    /// Opens another file (from "Usati insieme").
+    OpenOther(String),
 }
 
 /// One line of the Ctrl+K action panel.
@@ -182,10 +184,14 @@ enum PaletteCmd {
     Row(fn() -> RowAction),
     BasketShow,
     BasketClear,
+    /// Bell on/off for the search in the box.
+    WatchToggle,
+    /// The day's timeline.
+    Timeline,
 }
 
 /// Entries of the Ctrl+K panel: label, keys shown, command, needs a result.
-fn palette_entries(marked: usize, basket: usize) -> Vec<(String, &'static str, PaletteCmd, bool)> {
+fn palette_entries(marked: usize, basket: usize, query: &str) -> Vec<(String, &'static str, PaletteCmd, bool)> {
     use PaletteCmd::*;
     const C: Modifiers = Modifiers::COMMAND;
     let mut v: Vec<(String, &'static str, PaletteCmd, bool)> = vec![
@@ -223,6 +229,11 @@ fn palette_entries(marked: usize, basket: usize) -> Vec<(String, &'static str, P
         v.push((format!("{} ({basket})", tr("Mostra la raccolta temporanea")), "", BasketShow, false));
         v.push((tr("Svuota la raccolta temporanea").into(), "", BasketClear, false));
     }
+    if !query.trim().is_empty() {
+        let on = crate::watched::is_watched(query);
+        v.push((tr(if on { "Non avvisarmi più per questa ricerca" } else { "Avvisami dei nuovi file per questa ricerca" }).into(), "", WatchToggle, false));
+    }
+    v.push((tr("Cronologia del giorno").into(), "Ctrl+H", Timeline, false));
     v.extend([
         (tr("Salva la ricerca").into(), "Ctrl+S", Keys(C, Key::S), false),
         (tr("Griglia di miniature / elenco").into(), "Ctrl+G", Keys(C, Key::G), false),
@@ -406,6 +417,9 @@ pub struct App {
     can_update: Option<bool>,
     /// The keyboard shortcuts page (F1 or "?").
     help_open: bool,
+    /// Day shown in the timeline (Ctrl+H), and its cached list.
+    timeline: Option<chrono::NaiveDate>,
+    timeline_cache: Option<(chrono::NaiveDate, std::time::Instant, Vec<TimelineRow>)>,
     /// Ctrl+K panel: filter text and selected line.
     palette: Option<(String, usize)>,
     /// Chosen in the panel, run on the next keyboard pass.
@@ -547,6 +561,8 @@ impl App {
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
             palette: (cfg!(debug_assertions) && std::env::var("SCOVO_PALETTE").is_ok()).then(Default::default),
             palette_pick: None,
+            timeline: if cfg!(debug_assertions) && std::env::var("SCOVO_TIMELINE").is_ok() { Some(chrono::Local::now().date_naive()) } else { None },
+            timeline_cache: None,
             basket: if cfg!(debug_assertions) { std::env::var("SCOVO_BASKET").map(|v| v.split('|').map(String::from).collect()).unwrap_or_default() } else { Vec::new() },
             basket_list: false,
             act_on: None,
@@ -784,6 +800,11 @@ impl App {
                         self.toast(ctx, tr("La finestra Apri/Salva non c'è più").to_string());
                     }
                 }
+            }
+            RowAction::OpenOther(p) => {
+                crate::recent::record(&p);
+                self.close();
+                platform::open(&p);
             }
             RowAction::OpenAncestor(k) => {
                 if let Some(a) = ancestors(&it_dir).get(k) {
@@ -1907,7 +1928,7 @@ impl App {
     /// Every keyboard shortcut, grouped.
     fn help_window(&mut self, ctx: &egui::Context, p: &Palette) {
         const GROUPS: &[(&str, &[(&str, &str)])] = &[
-            ("Finestra", &[("Ctrl Ctrl", "Mostra o nasconde Scovo"), ("Ctrl+K", "Tutte le azioni, cercandole per nome"), ("Esc", "Chiude (o annulla la selezione)"), ("F1  ·  ?", "Questa pagina")]),
+            ("Finestra", &[("Ctrl Ctrl", "Mostra o nasconde Scovo"), ("Ctrl+K", "Tutte le azioni, cercandole per nome"), ("Ctrl+H", "Cronologia del giorno"), ("Esc", "Chiude (o annulla la selezione)"), ("F1  ·  ?", "Questa pagina")]),
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
             ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("→ · ←", "Entra nella cartella / torna su"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
@@ -2078,12 +2099,17 @@ impl App {
             Some(PaletteCmd::Row(f)) => picked_row = Some(f()),
             Some(PaletteCmd::BasketShow) => self.basket_list = true,
             Some(PaletteCmd::BasketClear) => self.basket.clear(),
+            Some(PaletteCmd::WatchToggle) => self.toggle_watch(ctx),
+            Some(PaletteCmd::Timeline) => self.timeline = Some(chrono::Local::now().date_naive()),
             None => {}
         }
         if self.view == View::Search && self.renaming.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
             self.palette = if self.palette.is_some() { None } else { Some(Default::default()) };
         }
-        if self.palette.is_some() {
+        if self.view == View::Search && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::H)) {
+            self.timeline = if self.timeline.is_some() { None } else { Some(chrono::Local::now().date_naive()) };
+        }
+        if self.palette.is_some() || self.timeline.is_some() {
             return; // the panel has the keyboard
         }
         if let Some(a) = picked_row {
@@ -2733,6 +2759,7 @@ impl App {
             ctx.copy_text(t);
         }
         self.palette_window(&ctx, p);
+        self.timeline_window(&ctx, p);
         self.summary_window(&ctx, p);
         self.basket_window(&ctx, p);
         self.tag_editor(&ctx, p);
@@ -2759,7 +2786,13 @@ impl App {
                 let on = crate::assist::toggle_saved(&self.query);
                 self.toast(&ctx, tr(if on { "Ricerca salvata" } else { "Ricerca rimossa dalle salvate" }).to_string());
             }
-            let _ = star.on_hover_text(tr("Salva questa ricerca (Ctrl+S)"));
+            if star.secondary_clicked() {
+                self.toggle_watch(&ctx);
+            }
+            if crate::watched::is_watched(&self.query) {
+                paint_bell(ui.painter(), star_r.center() + vec2(7.0, -7.0), 3.5, p.accent);
+            }
+            let _ = star.on_hover_text(tr("Salva questa ricerca (Ctrl+S) · clic destro: avvisami dei nuovi file"));
         }
         let edit = ui.put(
             input_rect,
@@ -3013,6 +3046,38 @@ impl App {
             ui.painter().text(x.center(), Align2::CENTER_CENTER, "×", FontId::proportional(16.0), if xr.hovered() { p.text } else { p.text2 });
             if xr.clicked() {
                 *self.shared.dialog.lock() = None;
+            }
+        }
+        // ---------- new files for watched searches ----------
+        let news = crate::watched::news();
+        if !crate::watched::list().is_empty() {
+            // News arrive from the background check: look again now and then.
+            ctx.request_repaint_after(std::time::Duration::from_secs(10));
+        }
+        if let Some((q, paths)) = news.first() {
+            let strip = Rect::from_min_size(list_rect.min + vec2(6.0, 2.0), vec2(list_rect.width() - 16.0, 30.0));
+            list_rect.min.y += 36.0;
+            ui.painter().rect_filled(strip, CornerRadius::same(9), p.accent_soft);
+            paint_bell(ui.painter(), pos2(strip.left() + 16.0, strip.center().y), 5.5, p.accent);
+            let n = paths.len();
+            let more = if news.len() > 1 { format!(" · +{}", news.len() - 1) } else { String::new() };
+            let text = format!("{n} {} «{q}»{more}", tr(if n == 1 { "file nuovo per" } else { "file nuovi per" }));
+            let mut job = LayoutJob::simple_singleline(text, FontId::proportional(13.0), p.text);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(strip.width() - 70.0);
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(strip.left() + 30.0, strip.center().y - g.size().y / 2.0), g, p.text);
+            let body = Rect::from_min_max(strip.min, pos2(strip.right() - 30.0, strip.bottom()));
+            let open = ui.interact(body, ui.scope_id().with("news"), Sense::click()).on_hover_text(tr("Mostra i file nuovi"));
+            let x = Rect::from_center_size(pos2(strip.right() - 16.0, strip.center().y), vec2(22.0, 22.0));
+            let xr = ui.interact(x, ui.scope_id().with("news-x"), Sense::click()).on_hover_text(tr("Ho visto"));
+            ui.painter().text(x.center(), Align2::CENTER_CENTER, "×", FontId::proportional(16.0), if xr.hovered() { p.text } else { p.text2 });
+            if xr.clicked() {
+                crate::watched::clear_news(q);
+            }
+            if open.clicked() {
+                crate::watched::clear_news(q);
+                let q = q.clone();
+                self.set_query(&ctx, &q);
             }
         }
         let terms = highlight_terms(&self.query);
@@ -3300,12 +3365,21 @@ impl App {
                     ui.label(RichText::new(tr("Ricerche salvate")).size(13.0).color(p.text3).strong());
                     for (k, q) in saved.iter().enumerate() {
                         let keys = if k < 9 { format!("Alt+{}", k + 1) } else { String::new() };
-                        let b = ui.add(egui::Button::new(RichText::new(format!("        {q}")).size(14.0).color(p.text)).frame(false).shortcut_text(keys).min_size(vec2(ui.available_width(), 28.0)));
+                        let watched = crate::watched::is_watched(q);
+                        let pad = if watched { "             " } else { "        " };
+                        let b = ui.add(egui::Button::new(RichText::new(format!("{pad}{q}")).size(14.0).color(p.text)).frame(false).shortcut_text(keys).min_size(vec2(ui.available_width(), 28.0)));
                         paint_star(ui.painter(), pos2(b.rect.left() + 12.0, b.rect.center().y), 6.5, true, p.accent);
+                        if watched {
+                            paint_bell(ui.painter(), pos2(b.rect.left() + 30.0, b.rect.center().y), 5.0, p.accent);
+                        }
                         if b.clicked() {
                             pick = Some(q.clone());
                         }
                         b.context_menu(|ui| {
+                            if ui.button(tr(if watched { "Non avvisarmi più" } else { "Avvisami dei nuovi file" })).clicked() {
+                                crate::watched::toggle(q);
+                                ui.close();
+                            }
                             if ui.button(tr("Rimuovi dalle salvate")).clicked() {
                                 unsave = Some(q.clone());
                                 ui.close();
@@ -4847,6 +4921,7 @@ fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove
         let info = status.roots.iter().find(|r| r.path.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(path.trim_end_matches(['\\', '/'])));
         let (dot, text) = match info {
             Some(r) if r.mode == "mft" => (p.ok, format!("{} · {} {}", tr("istantaneo"), thousands(r.count as u64), tr("elementi"))),
+            Some(r) if r.mode == "watch" => (p.ok, format!("{} · {} {}", tr("segue le modifiche"), thousands(r.count as u64), tr("elementi"))),
             Some(r) if r.mode == "scan" => (p.busy, format!("{} · {} {}", tr("scansione"), thousands(r.count as u64), tr("elementi"))),
             Some(r) if r.count > 0 => (Color32::from_rgb(255, 159, 10), format!("{} · {} {}", tr("scollegato"), thousands(r.count as u64), tr("elementi"))),
             Some(_) => (Color32::from_rgb(255, 69, 58), tr("non raggiungibile").to_string()),
@@ -5564,6 +5639,19 @@ fn row_menu(resp: &egui::Response, it: &Item, look: &RowLook) -> Option<RowActio
                     let name = a.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or(a);
                     if ui.add(egui::Button::new(format!("{}{name}", "  ".repeat(k)))).on_hover_text(a).clicked() {
                         action = Some(RowAction::OpenAncestor(k));
+                    }
+                }
+            });
+        }
+        if !it.is_dir {
+            ui.menu_button(tr("Usati insieme"), |ui| {
+                let with = crate::together::with(&it.path, 8);
+                if with.is_empty() {
+                    ui.label(RichText::new(tr("Ancora nessuno: compaiono i file che apri a pochi minuti da questo")).size(12.0));
+                }
+                for p in with {
+                    if ui.add(egui::Button::new(file_name(&p))).on_hover_text(&p).clicked() {
+                        action = Some(RowAction::OpenOther(p.clone()));
                     }
                 }
             });
@@ -6296,7 +6384,7 @@ impl App {
     fn palette_window(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some((mut filter, mut sel)) = self.palette.take() else { return };
         let has_sel = self.selected().is_some() || !self.marked.is_empty();
-        let entries = palette_entries(self.marked.len(), self.basket.len());
+        let entries = palette_entries(self.marked.len(), self.basket.len(), &self.query);
         let labels: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
         let shown: Vec<usize> = palette_filter(&labels, &filter).into_iter().filter(|&k| has_sel || !entries[k].3).collect();
         let (up, down, enter, esc) = ctx.input_mut(|i| {
@@ -6373,7 +6461,7 @@ impl App {
         let Some((name, lines)) = state else { return };
         let mut open = true;
         let mut copy = None;
-        egui::Window::new(tr("Riassunto"))
+        egui::Window::new(tr("Riassunto")).frame(egui::Frame::window(&ctx.global_style()).fill(p.menu.to_opaque()))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -6432,7 +6520,7 @@ impl App {
         let mut open = true;
         let mut remove = None;
         let mut reveal = None;
-        egui::Window::new(tr("Raccolta temporanea"))
+        egui::Window::new(tr("Raccolta temporanea")).frame(egui::Frame::window(&ctx.global_style()).fill(p.menu.to_opaque()))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -6485,10 +6573,10 @@ mod palette_tests {
 
     #[test]
     fn compare_only_with_two_marked() {
-        let has = |m| palette_entries(m, 0).iter().any(|e| matches!(e.2, PaletteCmd::Row(f) if matches!(f(), RowAction::Compare)));
+        let has = |m| palette_entries(m, 0, "").iter().any(|e| matches!(e.2, PaletteCmd::Row(f) if matches!(f(), RowAction::Compare)));
         assert!(has(2));
         assert!(!has(1));
-        assert!(palette_entries(0, 3).iter().any(|e| matches!(e.2, PaletteCmd::BasketClear)));
+        assert!(palette_entries(0, 3, "").iter().any(|e| matches!(e.2, PaletteCmd::BasketClear)));
     }
 
     #[test]
@@ -6501,5 +6589,174 @@ mod palette_tests {
         std::fs::write(&b, [0u8, 1, 2, 3]).unwrap();
         assert_eq!(file_text(t.to_str().unwrap()).as_deref(), Some("ciao mondo"));
         assert_eq!(file_text(b.to_str().unwrap()), None);
+    }
+}
+
+/// Small bell: the search tells you about new files.
+fn paint_bell(painter: &egui::Painter, c: Pos2, r: f32, color: Color32) {
+    let top = c + vec2(0.0, -r);
+    let pts = vec![
+        top + vec2(-r * 0.15, 0.0),
+        c + vec2(-r * 0.6, -r * 0.55),
+        c + vec2(-r * 0.7, r * 0.45),
+        c + vec2(-r, r * 0.7),
+        c + vec2(r, r * 0.7),
+        c + vec2(r * 0.7, r * 0.45),
+        c + vec2(r * 0.6, -r * 0.55),
+        top + vec2(r * 0.15, 0.0),
+    ];
+    painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+    painter.circle_filled(c + vec2(0.0, r * 0.95), r * 0.25, color);
+}
+
+impl App {
+    /// Bell on or off for the search in the box.
+    fn toggle_watch(&mut self, ctx: &egui::Context) {
+        if self.query.trim().is_empty() {
+            return;
+        }
+        let on = crate::watched::toggle(&self.query);
+        self.toast(ctx, tr(if on { "Ti avviso quando arrivano file nuovi per questa ricerca" } else { "Avvisi tolti per questa ricerca" }).to_string());
+    }
+}
+
+/// One file in the day's timeline.
+#[derive(Clone)]
+struct TimelineRow {
+    /// Seconds since midnight (local time).
+    at: u32,
+    path: String,
+    /// Opened with Scovo (otherwise: changed).
+    opened: bool,
+}
+
+/// Files changed (`changed`: path, modified ms) and opened (`opens`: secs,
+/// path) on `day`, latest first; a file opened and changed keeps both.
+fn timeline_rows(day: chrono::NaiveDate, changed: &[(String, i64)], opens: &[(u64, String)]) -> Vec<TimelineRow> {
+    use chrono::{Local, TimeZone, Timelike};
+    let local = |secs: i64| Local.timestamp_opt(secs, 0).single();
+    let mut rows = Vec::new();
+    for (p, ms) in changed {
+        if let Some(t) = local(ms / 1000).filter(|t| t.date_naive() == day) {
+            rows.push(TimelineRow { at: t.num_seconds_from_midnight(), path: p.clone(), opened: false });
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (secs, p) in opens.iter().rev() {
+        if let Some(t) = local(*secs as i64).filter(|t| t.date_naive() == day) {
+            // One line per file per hour is enough.
+            if seen.insert((p.to_lowercase(), t.hour())) {
+                rows.push(TimelineRow { at: t.num_seconds_from_midnight(), path: p.clone(), opened: true });
+            }
+        }
+    }
+    rows.sort_by(|a, b| b.at.cmp(&a.at).then(a.path.cmp(&b.path)));
+    rows
+}
+
+impl App {
+    /// Ctrl+H: what you changed and opened on one day, hour by hour.
+    fn timeline_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(mut day) = self.timeline else { return };
+        let today = chrono::Local::now().date_naive();
+        let (left, right, esc) = ctx.input_mut(|i| {
+            (i.consume_key(Modifiers::NONE, Key::ArrowLeft), i.consume_key(Modifiers::NONE, Key::ArrowRight), i.consume_key(Modifiers::NONE, Key::Escape))
+        });
+        if left {
+            day = day.pred_opt().unwrap_or(day);
+        }
+        if right && day < today {
+            day = day.succ_opt().unwrap_or(day);
+        }
+        // Read again every 5 s: the index may still be loading, files change.
+        if self.timeline_cache.as_ref().is_none_or(|(d, at, _)| *d != day || at.elapsed().as_secs() >= 5) {
+            let r = self.engine.search(&format!("date:{}", day.format("%Y-%m-%d")), &[], 400);
+            let changed: Vec<(String, i64)> = r.items.into_iter().filter(|i| !i.is_dir).filter_map(|i| Some((i.path, i.modified?))).collect();
+            self.timeline_cache = Some((day, std::time::Instant::now(), timeline_rows(day, &changed, &crate::together::opens())));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        let rows = self.timeline_cache.as_ref().map(|(_, _, r)| r.clone()).unwrap_or_default();
+        let mut open = !esc;
+        let mut go: Option<String> = None;
+        let mut reveal: Option<String> = None;
+        egui::Window::new(tr("Cronologia del giorno")).frame(egui::Frame::window(&ctx.global_style()).fill(p.menu.to_opaque()))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 70.0))
+            .min_width(380.0)
+            .max_width(380.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("‹").on_hover_text(tr("Giorno prima (freccia sinistra)")).clicked() {
+                        day = day.pred_opt().unwrap_or(day);
+                    }
+                    let label = if day == today { tr("Oggi").to_string() } else if Some(day) == today.pred_opt() { tr("Ieri").to_string() } else { day.format("%d/%m/%Y").to_string() };
+                    ui.label(RichText::new(label).strong().size(15.0));
+                    if ui.add_enabled(day < today, egui::Button::new("›")).on_hover_text(tr("Giorno dopo (freccia destra)")).clicked() {
+                        day = day.succ_opt().unwrap_or(day);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{} {}", rows.len(), tr("file"))).size(12.0).color(p.text3));
+                    });
+                });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(520.0).min_scrolled_height(520.0_f32.min(rows.len().max(1) as f32 * 30.0 + 30.0)).show(ui, |ui| {
+                    if rows.is_empty() {
+                        ui.label(RichText::new(tr("Nessun file modificato o aperto in questo giorno.")).color(p.text2));
+                    }
+                    let mut hour = u32::MAX;
+                    for r in &rows {
+                        if r.at / 3600 != hour {
+                            hour = r.at / 3600;
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("{hour:02}:00")).size(12.0).strong().color(p.text3));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{:02}:{:02}", r.at / 3600, r.at / 60 % 60)).monospace().size(11.5).color(p.text3));
+                            let b = ui.add(egui::Button::new(RichText::new(file_name(&r.path)).size(13.5)).frame(false)).on_hover_text(&r.path);
+                            if b.clicked() {
+                                go = Some(r.path.clone());
+                            }
+                            if b.secondary_clicked() {
+                                reveal = Some(r.path.clone());
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(tr(if r.opened { "aperto" } else { "modificato" })).size(11.5).color(if r.opened { p.accent } else { p.text3 }));
+                            });
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr("Clic apre · clic destro mostra nella cartella · Esc chiude")).size(11.5).color(p.text3));
+            });
+        if let Some(path) = go {
+            crate::recent::record(&path);
+            self.close();
+            platform::open(&path);
+            open = false;
+        }
+        if let Some(path) = reveal {
+            platform::reveal(&path);
+        }
+        self.timeline = open.then_some(day);
+    }
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    use super::*;
+    use chrono::{Local, TimeZone};
+
+    #[test]
+    fn changed_and_opened_on_one_day() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let at = |h: u32, m: u32| Local.from_local_datetime(&day.and_hms_opt(h, m, 0).unwrap()).single().unwrap().timestamp();
+        let changed = vec![("C:\\a.docx".to_string(), at(9, 15) * 1000), ("C:\\vecchio.txt".to_string(), at(9, 15) * 1000 - 86_400_000)];
+        let opens = vec![(at(11, 0) as u64, "C:\\b.pdf".to_string()), (at(11, 30) as u64, "C:\\b.pdf".to_string())];
+        let rows = timeline_rows(day, &changed, &opens);
+        let names: Vec<(&str, bool)> = rows.iter().map(|r| (r.path.as_str(), r.opened)).collect();
+        assert_eq!(names, vec![("C:\\b.pdf", true), ("C:\\a.docx", false)]);
+        assert_eq!(rows[0].at, 11 * 3600 + 30 * 60);
     }
 }

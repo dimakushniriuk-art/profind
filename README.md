@@ -49,6 +49,9 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Raccolta temporanea** (Ctrl+B): metti da parte file trovati con ricerche diverse, poi copiali, spostali, comprimili o etichettali tutti insieme dalla barra in basso. Resta finché chiudi Scovo.
 - **Copia il testo del file** (Ctrl+Shift+E): mette negli appunti il testo di PDF, documenti Office, mail e, con l'OCR, delle immagini.
 - **Riassunto del file** (Ctrl+Shift+U): le 5 frasi che dicono di più, scelte dal testo del file. Funziona sul PC, senza internet e senza modelli da scaricare.
+- **Ricerche sorvegliate**: clic destro sulla stella (o "Avvisami" in Ctrl+K) e Scovo ti avvisa quando arrivano file nuovi per quella ricerca: notifica di Windows e una barra in cima alla finestra. Vale anche per i file arrivati mentre Scovo era chiuso.
+- **Cronologia del giorno** (Ctrl+H): i file modificati e aperti in un giorno, ora per ora; frecce per cambiare giorno.
+- **Usati insieme**: nel menu col tasto destro, i file che di solito apri a pochi minuti da quello scelto.
 - **Trascina** uno o più risultati in Esplora file, sul desktop, in una mail o in un'altra app, come da Esplora file.
 - Sopra l'anteprima: **Apri**, **Mostra nella cartella**, "pagina X di Y" nei PDF e le frecce (o **F3** / **Shift+F3**) per passare da una parola trovata alla successiva.
 - Con più file selezionati compare in basso una barra con Copia, Taglia, Sposta, ZIP e Cestino. Passando sopra una riga compaiono i pulsanti "apri cartella" e "copia".
@@ -120,10 +123,10 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 
 ## Indice
 
-- **Nomi**: legge direttamente la tabella NTFS (MFT) di ogni disco e segue le modifiche in tempo reale tramite il journal USN. Dischi non NTFS, esterni e di rete vengono scansionati periodicamente.
+- **Nomi**: legge direttamente la tabella NTFS (MFT) di ogni disco e segue le modifiche in tempo reale tramite il journal USN. Dischi non NTFS (chiavette exFAT/FAT), esterni e di rete vengono letti cartella per cartella e poi **seguiti anche loro in tempo reale** con le notifiche di Windows sulle cartelle: dopo una modifica, 2 secondi di calma e quel disco viene riletto.
 - L'indice dei nomi viene salvato su disco (compresso, circa 40 byte per file): al riavvio la ricerca è pronta subito (circa 0,4 secondi per 3 milioni di file nei test), mentre l'aggiornamento completo prosegue in background.
 - **OCR** (facoltativo): legge il testo di immagini e PDF scansionati a 300 dpi, ingrandisce le immagini piccole e riprova le pagine girate di lato.
-- **Contenuto**: testo e codice, PDF, Word/Excel/PowerPoint, OpenDocument, archivi **ZIP e 7z** (nomi dei file contenuti e loro testo), **e-mail** `.eml`, Outlook `.msg` (mittente, destinatari, oggetto, testo, allegati) e caselle Outlook `.pst`. Cartelle, dimensione massima per file e spazio massimo dell'indice si scelgono nelle impostazioni. I RAR per ora non sono letti, per restare con librerie tutte in Rust.
+- **Contenuto**: testo e codice, PDF, Word/Excel/PowerPoint, OpenDocument, **e-book EPUB**, pagine **HTML**, **RTF** e **Markdown** (letti come testo, senza tag né simboli), archivi **ZIP e 7z** (nomi dei file contenuti e loro testo), **e-mail** `.eml`, Outlook `.msg` (mittente, destinatari, oggetto, testo, allegati) e caselle Outlook `.pst`. Cartelle, dimensione massima per file e spazio massimo dell'indice si scelgono nelle impostazioni. I RAR per ora non sono letti, per restare con librerie tutte in Rust.
 - L'indicizzazione del contenuto lavora a bassa priorità e **si mette in pausa** quando il PC va a batteria o quando altri programmi usano più del 70% della CPU (disattivabile nelle impostazioni).
 - **OCR** (facoltativo, spento di default): legge il testo nelle immagini e nei PDF scansionati con il motore OCR integrato in Windows, nelle lingue installate.
 - **Ricerca per significato** (facoltativa, spenta di default): trova documenti che parlano di ciò che cerchi anche con parole diverse (es. "contratto affitto" trova "locazione"). Usa il modello [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (licenza MIT, circa 470 MB), scaricato una sola volta su richiesta e poi eseguito sul PC, senza internet.

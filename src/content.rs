@@ -68,6 +68,11 @@ pub struct Content {
     pub read: AtomicUsize,
     stop: AtomicBool,
     writer_lock: Mutex<()>,
+    /// Where the index lives (for the readers' version mark).
+    dir: PathBuf,
+    /// Files read by an older reader that must be read again (HTML, RTF,
+    /// Markdown and e-books became plain text in readers version 2).
+    reread: AtomicBool,
     last_error: RwLock<Option<String>>,
 }
 
@@ -95,6 +100,16 @@ fn schema() -> (Schema, Fields) {
     let duration = sb.add_u64_field("duration", INDEXED | FAST);
     let gps = sb.add_u64_field("gps", INDEXED);
     (sb.build(), Fields { path, body, mtime, people, title, camera, duration, gps })
+}
+
+/// Bumped when a reader changes what text it gives, so those files are read again.
+const READERS_VERSION: &str = "2";
+const READERS_FILE: &str = "readers.ver";
+
+/// Files whose reader changed in `READERS_VERSION`.
+fn reread_ext(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "html" | "htm" | "xhtml" | "rtf" | "md" | "markdown" | "epub")
 }
 
 impl Content {
@@ -130,6 +145,8 @@ impl Content {
             commits: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
             writer_lock: Mutex::new(()),
+            reread: AtomicBool::new(std::fs::read_to_string(dir.join(READERS_FILE)).ok().as_deref().map(str::trim) != Some(READERS_VERSION)),
+            dir,
             last_error: RwLock::new(None),
         }))
     }
@@ -297,6 +314,7 @@ impl Content {
         let mut since_commit = 0;
         crate::throttle::background_thread();
         let mut last_check = std::time::Instant::now() - std::time::Duration::from_secs(60);
+        let reread = self.reread.load(Ordering::Relaxed);
         for (path, _, _) in todo {
             if self.stop.load(Ordering::Relaxed) {
                 break;
@@ -312,7 +330,7 @@ impl Content {
                 continue;
             }
             let mtime = crate::index::mtime_ms(&meta);
-            if known.get(path) == Some(&mtime) {
+            if known.get(path) == Some(&mtime) && !(reread && reread_ext(path)) {
                 self.done.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
@@ -364,6 +382,10 @@ impl Content {
             }
         }
         self.commit(&mut writer)?;
+        if reread && !self.stop.load(Ordering::Relaxed) {
+            let _ = std::fs::write(self.dir.join(READERS_FILE), READERS_VERSION);
+            self.reread.store(false, Ordering::Relaxed);
+        }
         Ok(())
     }
 

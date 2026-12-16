@@ -14,9 +14,13 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default)]
 pub struct RootInfo {
     pub path: String,
-    /// "mft" (instant + live), "scan" (folder walk) or "offline".
+    /// "mft" (instant + live), "watch" (folder walk, then followed live),
+    /// "scan" (folder walk) or "offline".
     pub mode: &'static str,
     pub count: usize,
+    /// Place in the index's roots and the id the walk gave its top folder.
+    pub slot: u8,
+    pub tag: u64,
 }
 
 #[derive(Clone, Default)]
@@ -696,6 +700,7 @@ impl Engine {
             *me.status.lock() = st.clone();
             notify(st);
             start_monitors(&me, gen, monitors);
+            watch_walked_roots(&me, gen);
             if !me.status.lock().meta_ready {
                 load_metadata(&me, gen);
             }
@@ -792,6 +797,82 @@ fn load_metadata(engine: &Arc<Engine>, gen: u64) {
     }
 }
 
+/// Roots read by a folder walk (exFAT/FAT sticks, network shares, plain
+/// folders) have no change journal: watch them with the system's folder
+/// notifications and walk again only the root that changed, 2 s after the
+/// last change.
+fn watch_walked_roots(engine: &Arc<Engine>, gen: u64) {
+    use notify::{RecursiveMode, Watcher};
+    let roots: Vec<RootInfo> = engine.status.lock().roots.iter().filter(|r| r.mode == "scan").cloned().collect();
+    if roots.is_empty() {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<u8>();
+    let mut watchers = Vec::new();
+    let mut watched = Vec::new();
+    for r in &roots {
+        let tx = tx.clone();
+        let slot = r.slot;
+        let w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+            if ev.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
+                let _ = tx.send(slot);
+            }
+        });
+        let Ok(mut w) = w else { continue };
+        if w.watch(std::path::Path::new(&r.path), RecursiveMode::Recursive).is_ok() {
+            watchers.push(w);
+            watched.push(r.slot);
+        }
+    }
+    if watched.is_empty() {
+        return;
+    }
+    {
+        let mut st = engine.status.lock();
+        for r in st.roots.iter_mut().filter(|r| watched.contains(&r.slot)) {
+            r.mode = "watch";
+        }
+        st.live = st.roots.iter().all(|r| matches!(r.mode, "mft" | "watch" | "offline")) && st.roots.iter().any(|r| r.mode != "offline");
+    }
+    let engine = engine.clone();
+    std::thread::spawn(move || {
+        let _keep = watchers;
+        let mut dirty: std::collections::HashSet<u8> = Default::default();
+        while engine.generation() == gen {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(slot) => {
+                    dirty.insert(slot);
+                    continue; // wait for 2 s of quiet
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => break,
+            }
+            if dirty.is_empty() || engine.status.lock().indexing {
+                continue;
+            }
+            let cfg = engine.config();
+            for slot in dirty.drain() {
+                let Some(r) = roots.iter().find(|r| r.slot == slot) else { continue };
+                let recs = walk_records(&r.path, r.tag, &cfg);
+                if engine.generation() != gen {
+                    return;
+                }
+                let mut ix = engine.index.write();
+                ix.replace_root(slot, r.tag, recs);
+                ix.apply_excludes(|ix, i| cfg.is_excluded(ix.name(&ix.entries[i as usize]), || ix.full_path(i)));
+                let count = ix.len();
+                drop(ix);
+                engine.status.lock().count = count;
+            }
+            engine.changes.fetch_add(1, Ordering::Relaxed);
+            if !engine.status.lock().meta_ready {
+                load_metadata(&engine, gen);
+            }
+            engine.refresh_content();
+        }
+    });
+}
+
 /// Rebuilds periodically when some roots cannot be followed live.
 fn spawn_rescan_timer(engine: Arc<Engine>) {
     std::thread::spawn(move || {
@@ -800,8 +881,21 @@ fn spawn_rescan_timer(engine: Arc<Engine>) {
         let started = Instant::now();
         let mut last_health: Option<Instant> = None;
         let mut last_vision: Option<Instant> = None;
+        let mut watched_at: Option<u64> = None;
         loop {
             std::thread::sleep(Duration::from_secs(30));
+            // Watched searches: look again when the index changed.
+            let changes = engine.changes.load(Ordering::Relaxed);
+            let ready = { let st = engine.status.lock(); !st.indexing && st.count > 0 };
+            if ready && watched_at != Some(changes) && !crate::watched::list().is_empty() {
+                watched_at = Some(changes);
+                let found = crate::watched::check(|q| engine.search(q, &[], 2000).items.into_iter().filter(|i| !i.is_dir).map(|i| i.path).collect());
+                for (q, paths) in found {
+                    let first = paths[0].rsplit(['\\', '/']).next().unwrap_or("").to_string();
+                    let title = format!("{} {} «{q}»", paths.len(), crate::i18n::tr(if paths.len() == 1 { "file nuovo per" } else { "file nuovi per" }));
+                    crate::platform::notify(&title, &first);
+                }
+            }
             // Pictures for "foto:": new ones every 20 minutes.
             if last_vision.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(1200)) && !engine.status.lock().indexing && engine.status.lock().count > 0 {
                 last_vision = Some(Instant::now());
@@ -997,7 +1091,7 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
                 "offline"
             }
         };
-        st.roots.push(RootInfo { path, mode, count: ix.len() - before });
+        st.roots.push(RootInfo { path, mode, count: ix.len() - before, slot, tag: root_id });
     }
     st.live = all_live && !volumes.is_empty();
     (ix, st, volumes)
@@ -1091,7 +1185,7 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
             }
             "offline"
         };
-        st.roots.push(RootInfo { path: path.clone(), mode, count: ix.len() - before });
+        st.roots.push(RootInfo { path: path.clone(), mode, count: ix.len() - before, slot, tag });
     }
     (ix, st, ())
 }

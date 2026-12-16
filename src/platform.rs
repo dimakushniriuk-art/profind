@@ -971,3 +971,39 @@ pub fn zip(paths: &[String]) -> std::io::Result<String> {
     }
     Ok(dest.to_string_lossy().into_owned())
 }
+
+/// Windows notification (bottom right, and in the notification centre).
+/// Scovo is not installed, so it registers its own name under HKCU the
+/// first time; if Windows refuses, the news still waits in the window.
+#[cfg(windows)]
+pub fn notify(title: &str, body: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    const AUMID: &str = "Kushniriuk.Scovo";
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        use std::os::windows::process::CommandExt;
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{AUMID}");
+        let _ = std::process::Command::new("reg.exe").args(["add", &key, "/v", "DisplayName", "/d", "Scovo", "/f"]).creation_flags(0x0800_0000).status();
+    });
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let xml = format!(
+        "<toast launch=\"scovo\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        esc(title),
+        esc(body)
+    );
+    let show = || -> windows::core::Result<()> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(xml))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&toast)
+    };
+    show().is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn notify(title: &str, body: &str) -> bool {
+    eprintln!("[scovo] {title}: {body}");
+    false
+}

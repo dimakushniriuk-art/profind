@@ -217,6 +217,26 @@ impl Index {
         }
     }
 
+    /// Throws away everything under root `root` and puts `records` in its
+    /// place (a folder walk done again after a change on a non-NTFS drive).
+    pub fn replace_root(&mut self, root: u8, root_id: u64, records: Vec<Record>) {
+        let entries = &mut self.entries;
+        let mut gone = 0;
+        self.ids.retain(|_, &mut i| {
+            let e = &mut entries[i as usize];
+            if e.root != root {
+                return true;
+            }
+            if !e.is_deleted() {
+                e.flags |= FLAG_DELETED;
+                gone += 1;
+            }
+            false
+        });
+        self.live -= gone;
+        self.add_records(root, root_id, records);
+    }
+
     /// Inserts or updates one record (used by live change tracking).
     pub fn upsert(&mut self, root: u8, root_id: u64, r: Record) {
         let parent = if r.parent_id == root_id {
@@ -489,6 +509,20 @@ fn truncate_utf8(s: &str, max: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_one_root_only() {
+        let mut ix = Index::new();
+        let a = ix.add_root("A".into());
+        let b = ix.add_root("B".into());
+        ix.add_records(a, 0, vec![Record::new(1, 0, "uno.txt".into(), false)]);
+        ix.add_records(b, 100, vec![Record::new(101, 100, "due.txt".into(), false)]);
+        ix.replace_root(a, 0, vec![Record::new(1, 0, "tre.txt".into(), false), Record::new(2, 0, "quattro.txt".into(), false)]);
+        assert_eq!(ix.len(), 3);
+        let names: Vec<String> = (0..ix.entries.len()).filter(|&i| !ix.entries[i].is_deleted()).map(|i| ix.name(&ix.entries[i]).to_string()).collect();
+        assert_eq!(names, vec!["due.txt", "tre.txt", "quattro.txt"]);
+        assert!(ix.lookup(101).is_some());
+    }
 
     #[test]
     fn snapshot_roundtrip() {

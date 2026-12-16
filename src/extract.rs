@@ -14,7 +14,7 @@ pub const TEXT_EXTS: &[&str] = &[
     "ts", "tsx", "jsx", "py", "c", "h", "cpp", "hpp", "cs", "java", "go", "html", "htm", "css", "scss", "sql", "sh",
     "ps1", "bat", "cmd", "php", "rb", "kt", "swift", "lua", "dart", "vue", "tex", "rtf", "srt",
 ];
-pub const DOC_EXTS: &[&str] = &["pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp"];
+pub const DOC_EXTS: &[&str] = &["pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp", "epub"];
 pub const ARCHIVE_EXTS: &[&str] = &["zip", "7z"];
 pub const MAIL_EXTS: &[&str] = &["eml", "msg", "pst"];
 
@@ -57,6 +57,10 @@ pub fn extract(path: &std::path::Path, ocr: bool) -> Option<String> {
         "eml" => eml(&std::fs::read(path).ok()?)?,
         "msg" => msg(std::fs::File::open(path).ok()?)?,
         "pst" => pst(path)?,
+        "epub" => epub(std::io::BufReader::new(std::fs::File::open(path).ok()?))?,
+        "html" | "htm" | "xhtml" => crate::markup::html_text(&plain(path)?),
+        "rtf" => crate::markup::rtf_text(&plain(path)?),
+        "md" | "markdown" => crate::markup::md_text(&plain(path)?),
         e if TEXT_EXTS.contains(&e) => plain(path)?,
         _ => return None,
     };
@@ -121,6 +125,83 @@ fn zip_xml_from<R: Read + std::io::Seek>(reader: R, want: impl Fn(&str) -> bool)
     Some(out)
 }
 
+/// Text of an e-book: its chapters (XHTML files inside the zip) in the
+/// reading order of the book's spine, or by name when there is none.
+fn epub<R: Read + std::io::Seek>(reader: R) -> Option<String> {
+    let mut zip = zip::ZipArchive::new(reader).ok()?;
+    let mut pages: Vec<String> = zip.file_names().flatten().map(|n| n.into_owned()).filter(|n| n.ends_with(".xhtml") || n.ends_with(".html") || n.ends_with(".htm")).collect();
+    pages.sort_by_key(|n| (n.len(), n.clone()));
+    let mut read = |name: &str| -> Option<String> {
+        let mut f = zip.by_name(name).ok()?;
+        if f.size() > 64 << 20 {
+            return None;
+        }
+        let mut s = String::new();
+        f.read_to_string(&mut s).ok()?;
+        Some(s)
+    };
+    let mut order = Vec::new();
+    // META-INF/container.xml names the .opf file; its spine lists the chapters.
+    if let Some(container) = read("META-INF/container.xml") {
+        if let Some(opf_path) = attr_after(&container, "rootfile", "full-path") {
+            if let Some(opf) = read(&opf_path) {
+                let base = opf_path.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
+                let mut hrefs = std::collections::HashMap::new();
+                for item in opf.split("<item ").skip(1) {
+                    if let (Some(id), Some(href)) = (attr_in(item, "id"), attr_in(item, "href")) {
+                        hrefs.insert(id, href);
+                    }
+                }
+                for itemref in opf.split("<itemref ").skip(1) {
+                    if let Some(h) = attr_in(itemref, "idref").and_then(|id| hrefs.get(&id)) {
+                        order.push(format!("{base}{}", h.replace("%20", " ")));
+                    }
+                }
+            }
+        }
+    }
+    if order.is_empty() {
+        order = pages;
+    }
+    let mut out = String::new();
+    for name in order {
+        if let Some(h) = read(&name) {
+            out.push_str(&crate::markup::html_text(&h));
+            out.push_str("\n\n");
+        }
+        if out.len() > MAX_CHARS {
+            break;
+        }
+    }
+    (!out.trim().is_empty()).then_some(out)
+}
+
+/// Value of `name="…"` inside one tag's attributes.
+fn attr_in(tag: &str, name: &str) -> Option<String> {
+    let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+    let key = format!("{name}=");
+    let mut from = 0;
+    while let Some(k) = tag[from..].find(&key) {
+        let at = from + k;
+        // Whole attribute name only (idref is not id).
+        if at == 0 || tag.as_bytes()[at - 1].is_ascii_whitespace() {
+            let rest = &tag[at + key.len()..];
+            let q = rest.chars().next()?;
+            if q == '"' || q == '\'' {
+                return rest[1..].find(q).map(|e| rest[1..1 + e].to_string());
+            }
+        }
+        from = at + key.len();
+    }
+    None
+}
+
+/// `attr` of the first `<element …>` in `xml`.
+fn attr_after(xml: &str, element: &str, attr: &str) -> Option<String> {
+    let at = xml.find(&format!("<{element} "))?;
+    attr_in(&xml[at + element.len() + 2..], attr)
+}
+
 /// Appends the text content of an XML document, with a newline after each
 /// paragraph-like element.
 pub fn xml_text(xml: &str, out: &mut String) {
@@ -168,6 +249,29 @@ pub fn xml_text(xml: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn epub_chapters_in_spine_order() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let o = zip::write::SimpleFileOptions::default();
+            let mut add = |n: &str, s: &str| {
+                z.start_file(n, o).unwrap();
+                z.write_all(s.as_bytes()).unwrap();
+            };
+            add("META-INF/container.xml", r#"<container><rootfiles><rootfile full-path="OEBPS/book.opf" media-type="x"/></rootfiles></container>"#);
+            add("OEBPS/book.opf", r#"<package><manifest><item id="c2" href="b.xhtml"/><item id="c1" href="a.xhtml"/></manifest><spine><itemref idref="c2"/><itemref idref="c1"/></spine></package>"#);
+            add("OEBPS/a.xhtml", "<html><body><p>Secondo capitolo</p></body></html>");
+            add("OEBPS/b.xhtml", "<html><body><p>Primo capitolo &amp; inizio</p></body></html>");
+            z.finish().unwrap();
+        }
+        buf.set_position(0);
+        let t = epub(buf).unwrap();
+        let (a, b) = (t.find("Primo capitolo & inizio").unwrap(), t.find("Secondo capitolo").unwrap());
+        assert!(a < b);
+    }
     use std::io::Write;
 
     #[test]
@@ -210,6 +314,10 @@ fn inner(name: &str, bytes: Vec<u8>, depth: u8) -> Option<String> {
         "xlsx" | "xlsm" => zip_xml_from(cursor(), |n| n == "xl/sharedStrings.xml"),
         "pptx" | "pptm" => zip_xml_from(cursor(), |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")),
         "odt" | "ods" | "odp" => zip_xml_from(cursor(), |n| n == "content.xml"),
+        "epub" => epub(cursor()),
+        "html" | "htm" | "xhtml" => Some(crate::markup::html_text(&String::from_utf8_lossy(&bytes))),
+        "rtf" => Some(crate::markup::rtf_text(&String::from_utf8_lossy(&bytes))),
+        "md" | "markdown" => Some(crate::markup::md_text(&String::from_utf8_lossy(&bytes))),
         "zip" if depth < 2 => archive_zip(cursor(), depth + 1),
         "eml" => eml(&bytes),
         "msg" => msg(cursor()),
