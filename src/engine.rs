@@ -45,6 +45,24 @@ pub struct Item {
     pub modified: Option<i64>,
     /// For content matches: text around the match and highlighted ranges.
     pub snippet: Option<(String, Vec<std::ops::Range<usize>>)>,
+    /// Why the file is in the list (shown next to it).
+    pub reason: Reason,
+}
+
+/// Why a result was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Reason {
+    /// The name (or path) matches.
+    #[default]
+    Name,
+    /// The name matches and the text inside too.
+    NameAndText,
+    /// Only the text inside matches.
+    Text,
+    /// Close in meaning (local AI).
+    Meaning,
+    /// Opened before after the same search.
+    Chosen,
 }
 
 pub struct Results {
@@ -290,13 +308,14 @@ impl Engine {
                     size: (!e.is_dir() && m.mtime != 0).then_some(m.size),
                     modified: (m.mtime != 0).then_some(m.mtime),
                     snippet: None,
+                    reason: Reason::Name,
                 }
             })
             .collect();
         drop(ix);
         let mut group_counts = [hits.group_counts[0], hits.group_counts[1], hits.group_counts[2], 0];
         if cfg.content && !q.words.is_empty() {
-            let mut found = self.content_items(&q, &items, cats);
+            let mut found = self.content_items(&q, &mut items, cats);
             if cfg.semantic {
                 let meaning = self.meaning_items(text, &items, &found, cats);
                 found.extend(meaning);
@@ -306,6 +325,8 @@ impl Engine {
         }
         if let Some(r) = &ranked {
             items.sort_by(|a, b| r.get(&b.path.to_lowercase()).unwrap_or(&0.0).total_cmp(r.get(&a.path.to_lowercase()).unwrap_or(&0.0)));
+        } else if cfg.sort.key == crate::config::SortKey::Relevance && q.mode == crate::query::Mode::Normal {
+            rank_together(&mut items, &crate::choices::get().for_query(text), cfg.group);
         }
         if q.mode == crate::query::Mode::Recent {
             let r = crate::recent::get();
@@ -377,6 +398,7 @@ impl Engine {
                     size: Some(g.size),
                     modified,
                     snippet,
+                    reason: Reason::Name,
                 });
             }
         }
@@ -399,11 +421,22 @@ impl Engine {
     }
 
     /// Content matches not already listed among the name matches.
-    fn content_items(&self, q: &Query, shown: &[Item], cats: &[u8]) -> Vec<Item> {
+    fn content_items(&self, q: &Query, shown: &mut [Item], cats: &[u8]) -> Vec<Item> {
         let Some(c) = &self.content else { return Vec::new() };
+        let hits = c.search(&q.words, 60);
+        // Listed by name and matching inside too: show the sentence as well.
+        let mut inside: std::collections::HashMap<&str, &crate::content::Hit> = std::collections::HashMap::new();
+        for h in &hits {
+            inside.insert(h.path.as_str(), h);
+        }
+        for it in shown.iter_mut() {
+            if let Some(h) = inside.get(it.path.as_str()) {
+                it.snippet = Some((h.snippet.replace(['\n', '\r', '\t'], " "), h.highlights.clone()));
+                it.reason = Reason::NameAndText;
+            }
+        }
         let seen: std::collections::HashSet<&str> = shown.iter().map(|i| i.path.as_str()).collect();
-        c.search(&q.words, 60)
-            .into_iter()
+        hits.into_iter()
             .filter(|h| !seen.contains(h.path.as_str()))
             .filter(|h| q.only.as_ref().is_none_or(|(_, paths)| paths.contains(&h.path.to_lowercase())))
             .filter_map(|h| {
@@ -423,6 +456,7 @@ impl Engine {
                     size: Some(meta.len()),
                     modified: Some(crate::index::mtime_ms(&meta)).filter(|t| *t != 0),
                     snippet: Some((h.snippet.replace(['\n', '\r', '\t'], " "), h.highlights)),
+                    reason: Reason::Text,
                     path: h.path,
                 })
             })
@@ -455,7 +489,8 @@ impl Engine {
                     group: Group::Content,
                     size: Some(meta.len()),
                     modified: Some(crate::index::mtime_ms(&meta)).filter(|t| *t != 0),
-                    snippet: Some((format!("{}: {snippet}", crate::i18n::tr("Per significato")), Vec::new())),
+                    snippet: Some((snippet, Vec::new())),
+                    reason: Reason::Meaning,
                     path: h.path.clone(),
                 })
             })
@@ -1074,5 +1109,80 @@ mod tests {
             plan_roots(&cfg, &['C', 'D']),
             [Root::Drive('E'), Root::Folder("\\\\nas\\foto".into()), Root::Folder("C:\\Users\\Dima".into())]
         );
+    }
+}
+
+/// One list ordered by relevance: files opened before after this search
+/// first, then files that match by name and inside, then the rest. Without
+/// groups, text-only and meaning matches are mixed in (one every three rows)
+/// instead of waiting at the bottom.
+pub fn rank_together(items: &mut Vec<Item>, chosen: &[(String, f64)], grouped: bool) {
+    let pos = |it: &Item| chosen.iter().position(|(p, _)| p.eq_ignore_ascii_case(&it.path));
+    let mut picked: Vec<(usize, Item)> = Vec::new();
+    let mut rest = Vec::with_capacity(items.len());
+    for it in items.drain(..) {
+        match pos(&it) {
+            Some(k) => picked.push((k, it)),
+            None => rest.push(it),
+        }
+    }
+    picked.sort_by_key(|(k, _)| *k);
+    for (_, it) in &mut picked {
+        it.reason = Reason::Chosen;
+    }
+    if grouped {
+        // Keep the groups in their order; a chosen file goes first in its own.
+        for (_, it) in picked.into_iter().rev() {
+            let at = rest.iter().position(|r| r.group == it.group).unwrap_or(rest.len());
+            rest.insert(at, it);
+        }
+        *items = rest;
+        return;
+    }
+    let (names, texts): (Vec<Item>, Vec<Item>) = rest.into_iter().partition(|it| matches!(it.reason, Reason::Name | Reason::NameAndText));
+    let (mut both, names): (Vec<Item>, Vec<Item>) = names.into_iter().partition(|it| it.reason == Reason::NameAndText);
+    let mut out: Vec<Item> = picked.into_iter().map(|(_, it)| it).collect();
+    out.append(&mut both);
+    let mut texts = texts.into_iter();
+    for (k, it) in names.into_iter().enumerate() {
+        out.push(it);
+        if k % 2 == 1 {
+            out.extend(texts.next());
+        }
+    }
+    out.extend(texts);
+    *items = out;
+}
+
+#[cfg(test)]
+mod rank_tests {
+    use super::*;
+
+    fn item(path: &str, reason: Reason, group: Group) -> Item {
+        Item { name: path.into(), dir: String::new(), path: path.into(), is_dir: false, cat: 0, group, size: None, modified: None, snippet: None, reason }
+    }
+
+    #[test]
+    fn chosen_first_then_both_then_mixed() {
+        let mut v = vec![
+            item("a", Reason::Name, Group::Files),
+            item("b", Reason::Name, Group::Files),
+            item("c", Reason::NameAndText, Group::Files),
+            item("d", Reason::Name, Group::Files),
+            item("t1", Reason::Text, Group::Content),
+            item("t2", Reason::Text, Group::Content),
+        ];
+        rank_together(&mut v, &[("D".into(), 2.0)], false);
+        let order: Vec<&str> = v.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(order, vec!["d", "c", "a", "b", "t1", "t2"]);
+        assert_eq!(v[0].reason, Reason::Chosen);
+    }
+
+    #[test]
+    fn groups_keep_their_order() {
+        let mut v = vec![item("f", Reason::Name, Group::Folders), item("a", Reason::Name, Group::Files), item("b", Reason::Name, Group::Files)];
+        rank_together(&mut v, &[("b".into(), 1.0)], true);
+        let order: Vec<&str> = v.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(order, vec!["f", "b", "a"]);
     }
 }

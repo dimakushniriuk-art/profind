@@ -6,6 +6,7 @@
 mod app;
 mod assist;
 mod category;
+mod choices;
 mod cloud;
 mod config;
 mod content;

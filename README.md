@@ -72,6 +72,13 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 
   ![Pagina iniziale, filtri come etichette, nessun risultato](docs/semplicita.png)
 
+- **Perché è in lista**: accanto al file una parola dice come è stato trovato (*nome e testo*, *nel testo*, *per significato*, *scelto altre volte*). Anche i file trovati per nome mostrano la frase in cui compare la parola, se c'è anche dentro, e la frase parte poco prima della parola.
+- **Impara dalle tue scelte**: se dopo "fatt" apri sempre la stessa fattura, la prossima volta è in cima (anche scrivendo "fattura" o "fatt"). Senza gruppi, nome e contenuto stanno in un'unica classifica.
+- **Anteprima sul punto giusto**: un PDF si apre alla prima pagina che contiene la parola cercata; in Excel e CSV le celle che la contengono sono evidenziate e la prima è già in vista.
+- **Vista a colonne** quando la finestra è larga: nome, cartella, modificato, dimensione, tipo; un clic sul titolo della colonna ordina.
+
+  ![Motivi dei risultati e vista a colonne](docs/risultati.png)
+
 - **Tieni premuto Ctrl** per vedere cosa fa ogni tasto con Ctrl; **Ctrl+,** apre le impostazioni. Il messaggio "Ctrl+Z per annullare" in basso si può anche cliccare.
 - Apertura e chiusura con una breve dissolvenza e un leggero ingrandimento (spente se in Windows sono disattivati gli effetti di animazione).
 - **Regole automatiche** (Impostazioni › Organizza): "i PDF in Download con *fattura* nel nome vanno in `Documenti\Fatture\{anno}`". Si provano con Anteprima, si lanciano con Applica ora o da sole ogni minuto; ogni esecuzione si annulla con Ctrl+Z. Guardano solo i file direttamente nella cartella indicata e lasciano stare i download non finiti.
