@@ -22,6 +22,7 @@ mod quality;
 mod bench;
 mod summary;
 mod explorer;
+mod folders;
 mod extract;
 mod i18n;
 mod icons;
@@ -158,6 +159,10 @@ fn main() -> eframe::Result {
         if let Some(dir) = args.iter().position(|a| a == "--in").and_then(|i| args.get(i + 1)) {
             explorer::request_folder(dir);
         }
+        // Double click on a shared list of folders (.scovo).
+        if let Some(f) = args.iter().skip(1).find(|a| a.to_lowercase().ends_with(".scovo")) {
+            folders::request_import(f);
+        }
     }
     if !platform::single_instance() {
         platform::activate_existing(app::TITLE);
@@ -166,6 +171,7 @@ fn main() -> eframe::Result {
 
     let cfg = config::Config::load();
     plugins::reload(&cfg.plugins_off);
+    std::thread::spawn(folders::register_file_type);
     let geom = cfg.window;
     let win_w = app::clamp_width(cfg.window_width);
     let start_hidden = std::env::args().any(|a| a == "--background");

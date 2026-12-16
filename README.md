@@ -12,7 +12,7 @@ Creato da **Kushniriuk D.**
 
 Dalla pagina [Releases](https://github.com/dimakushniriuk-art/profind/releases) scarica `Scovo-x64.exe` (PC normali) o `Scovo-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
 
-Scovo gira come un programma normale. Per l'**indice istantaneo** (lettura diretta della tabella NTFS, milioni di file in pochi secondi e aggiornamento in tempo reale) un piccolo aiutante di Scovo legge i dischi con i permessi di amministratore: Windows lo chiede **una volta sola** (UAC), poi Scovo registra un'attività pianificata su quel PC e non lo chiede più. Si può spegnere in Impostazioni › Dove cercare; se dici di no, Scovo scorre le cartelle normalmente (più lento, senza aggiornamento in tempo reale). L'aiutante comunica solo con la finestra di Scovo dell'utente che l'ha avviato e si chiude con lei.
+Scovo gira come un programma normale. Per l'**indice istantaneo** (lettura diretta della tabella NTFS, milioni di file in pochi secondi e aggiornamento in tempo reale) un piccolo aiutante di Scovo legge i dischi con i permessi di amministratore: Windows lo chiede **una volta sola** (UAC), poi Scovo registra un'attività pianificata su quel PC e non lo chiede più. Si può spegnere in Impostazioni › Cartelle di ricerca; se dici di no, Scovo scorre le cartelle normalmente (più lento, senza aggiornamento in tempo reale). L'aiutante comunica solo con la finestra di Scovo dell'utente che l'ha avviato e si chiude con lei.
 
 ## Da chiavetta USB
 
@@ -68,7 +68,7 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Elimina in modo sicuro** (tasto destro, Ctrl+Shift+Canc): sovrascrive il contenuto, cambia il nome e cancella; non passa dal cestino. Sicuro su dischi tradizionali e chiavette, "il più possibile" sugli SSD (che possono tenere copie interne).
 - **Avvisi su attività sospette** (con l'indice istantaneo): file rinominati in `.locked`/`.encrypted` o note di riscatto, centinaia di file cambiati in un minuto, raffiche di copie. Scovo avvisa soltanto; si spegne in Impostazioni › Privacy e sicurezza.
 - **Griglia di miniature** per foto e video: pulsante accanto a "Ordina" o **Ctrl+G**; nella griglia le frecce si muovono tra le miniature.
-- **Impostazioni** come sul telefono: un elenco di 9 pagine (Aspetto, Tasti e avvio, Dove cercare, Contenuto e IA, Risultati, Organizza, Privacy e sicurezza, Plugin, Aggiornamenti e info) con una casella per cercare un'opzione; ogni pagina ha blocchi arrotondati e tutto allineato a sinistra, e Esc o la freccia tornano all'elenco. La sintassi di ricerca è nella guida (**?** o F1).
+- **Impostazioni** come sul telefono: un elenco di 9 pagine (Aspetto, Tasti e avvio, Cartelle di ricerca, Contenuto e IA, Risultati, Organizza, Privacy e sicurezza, Plugin, Aggiornamenti e info) con una casella per cercare un'opzione; ogni pagina ha blocchi arrotondati e tutto allineato a sinistra, e Esc o la freccia tornano all'elenco. La sintassi di ricerca è nella guida (**?** o F1).
 
   ![Impostazioni](docs/impostazioni.png)
 
@@ -132,9 +132,14 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Ricerca per significato** (facoltativa, spenta di default): trova documenti che parlano di ciò che cerchi anche con parole diverse (es. "contratto affitto" trova "locazione"). Usa il modello [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (licenza MIT, circa 470 MB), scaricato una sola volta su richiesta e poi eseguito sul PC, senza internet.
 - Impostazioni e indice stanno accanto all'exe se la cartella è scrivibile, altrimenti in `%APPDATA%\Scovo`.
 
+## Cartelle di ricerca
+
+- In **Impostazioni › Cartelle di ricerca** (e al primo avvio, con «Scelgo io le cartelle») c'è l'elenco delle cartelle in cui cercare, una per riga: cartelle del PC, dischi esterni, cartelle condivise e di un server (`\\server\cartella`). Ogni riga mostra il tipo, lo stato (in tempo reale, scollegata, non raggiungibile…), quanti file contiene, e ha i pulsanti per spegnerla, aprirla o toglierla.
+- **Condividere l'elenco**: «Esporta…» salva cartelle ed esclusioni in un file `.scovo`. Chi lo riceve lo apre con un doppio clic (Scovo si registra da solo per i file `.scovo`, solo per l'utente e senza permessi di amministratore), lo trascina nella finestra o usa «Importa…»: le cartelle che non aveva vengono aggiunte e l'indice si aggiorna. I percorsi dentro la propria cartella utente vengono salvati come `%USERPROFILE%` e diventano quelli di chi importa.
+
 ## Cloud, NAS e dischi scollegati
 
-- **OneDrive, Google Drive, Dropbox e iCloud**: Impostazioni › Dove cercare › Cloud e rete mostra le cartelle trovate sul PC, con "Aggiungi" se non sono già nell'indice.
+- **OneDrive, Google Drive, Dropbox e iCloud**: Impostazioni › Cartelle di ricerca › Cloud e rete mostra le cartelle trovate sul PC, con "Aggiungi" se non sono già nell'indice.
 - **File solo online**: si trovano per nome, ma Scovo non ne legge mai il contenuto da solo (contenuto, foto, duplicati), così il servizio cloud non li scarica.
 - **NAS e cartelle di rete**: aggiungi il percorso `\\server\cartella`; viene riscansionato a intervalli (Indice › Riscansiona).
 - **Dischi scollegati**: per dischi USB, altri dischi e cartelle di rete Scovo salva l'elenco dei file. Quando non sono collegati i loro file restano cercabili, segnati "scollegato"; aprirli dice che il disco non c'è.
