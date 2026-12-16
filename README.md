@@ -8,6 +8,8 @@ Creato da **Kushniriuk D.**
 
 ![Scovo](docs/screenshot.png)
 
+**Documentazione**: [manuale utente (PDF, 24 pagine)](docs/Manuale-Scovo.pdf) · [documentazione tecnica](docs/TECNICO.md)
+
 ## Scaricare
 
 Dalla pagina [Releases](https://github.com/dimakushniriuk-art/profind/releases) scarica `Scovo-x64.exe` (PC normali) o `Scovo-arm64.exe` (PC con processore ARM, es. Snapdragon). È portatile: non serve installarlo. Ogni file ha accanto il suo `.sha256` per verificarlo.
