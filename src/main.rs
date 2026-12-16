@@ -15,6 +15,7 @@ mod metadata;
 mod natural;
 mod offline;
 mod engine;
+mod summary;
 mod explorer;
 mod extract;
 mod i18n;

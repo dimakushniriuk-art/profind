@@ -44,7 +44,11 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Proprietà dei file** (con la ricerca nel contenuto attiva): `autore:rossi` e `titolo:` (Office, PDF, musica), `fotocamera:canon` e `gps:` (EXIF delle foto), `durata:>10m` (audio e video). I nomi dei luoghi non si possono cercare: servirebbe un database geografico, che Scovo non scarica.
 - Operatori: spazio o `AND` = tutte le parole, `|` o `OR` = una delle due, `-parola` o `NOT parola` = escludi, `/regex/` = espressione regolare.
 - **Anteprime**: codice con i colori della sintassi, Markdown formattato, tabelle `.csv` e database Access (`.mdb`, `.accdb`) come griglia ordinabile (clic sull'intestazione), disegni SVG, font, modelli 3D (`.stl`, `.obj`), audio e video riprodotti nel pannello (Spazio sulla copertina o il pulsante ▶, barra per spostarsi).
-- **Confronta**: seleziona due file con Ctrl+clic e premi "Confronta" nella barra in basso: le righe diverse sono evidenziate affiancate.
+- **Confronta**: seleziona due file con Ctrl+clic e premi "Confronta" nella barra in basso (o cercalo in Ctrl+K): le righe diverse sono evidenziate affiancate.
+- **Ctrl+K**: tutte le azioni in un elenco; scrivi parte del nome ("sposta", "testo") e premi Invio. Accanto a ogni voce c'è la sua scorciatoia.
+- **Raccolta temporanea** (Ctrl+B): metti da parte file trovati con ricerche diverse, poi copiali, spostali, comprimili o etichettali tutti insieme dalla barra in basso. Resta finché chiudi Scovo.
+- **Copia il testo del file** (Ctrl+Shift+E): mette negli appunti il testo di PDF, documenti Office, mail e, con l'OCR, delle immagini.
+- **Riassunto del file** (Ctrl+Shift+U): le 5 frasi che dicono di più, scelte dal testo del file. Funziona sul PC, senza internet e senza modelli da scaricare.
 - **Trascina** uno o più risultati in Esplora file, sul desktop, in una mail o in un'altra app, come da Esplora file.
 - Sopra l'anteprima: **Apri**, **Mostra nella cartella**, "pagina X di Y" nei PDF e le frecce (o **F3** / **Shift+F3**) per passare da una parola trovata alla successiva.
 - Con più file selezionati compare in basso una barra con Copia, Taglia, Sposta, ZIP e Cestino. Passando sopra una riga compaiono i pulsanti "apri cartella" e "copia".
