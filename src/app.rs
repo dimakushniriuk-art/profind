@@ -623,6 +623,7 @@ impl App {
             }
             RowAction::Open => {
                 crate::recent::record(&path);
+                crate::choices::record(&self.query, &path);
                 crate::assist::remember(&self.query);
                 self.close();
                 platform::open(&path);
@@ -2104,6 +2105,28 @@ impl App {
 }
 
 /// How a result row looks beyond its data: picked, labels.
+/// Below this list width the rows stay two-line; above it, columns.
+const COLUMNS_MIN_W: f32 = 640.0;
+
+/// Where each column starts, from the left of the row.
+struct Cols {
+    folder: f32,
+    date: f32,
+    size: f32,
+    kind: f32,
+}
+
+impl Cols {
+    fn new(w: f32) -> Cols {
+        // Name and folder share what is left after date, size and type.
+        let kind = w - 70.0;
+        let size = kind - 80.0;
+        let date = size - 120.0;
+        let folder = 8.0 + (date - 8.0) * 0.5;
+        Cols { folder, date, size, kind }
+    }
+}
+
 struct RowLook {
     marked: bool,
     tags: Vec<String>,
@@ -2686,6 +2709,7 @@ impl App {
         }
         let terms = highlight_terms(&self.query);
         let mut action: Option<(usize, RowAction)> = None;
+        let mut sort_click: Option<SortKey> = None;
         let have_items = self.results.as_ref().is_some_and(|r| !r.items.is_empty());
         // ---------- the keys that help right now ----------
         if have_items && self.marked.len() <= 1 && cfg.key_bar {
@@ -2752,6 +2776,36 @@ impl App {
                     }
                 });
             } else {
+            // Wide window: Explorer-like columns, with sortable headings.
+            let cols = (cfg.columns && list_rect.width() >= COLUMNS_MIN_W).then(|| Cols::new(list_rect.width() - 12.0));
+            if let Some(c) = &cols {
+                let head = Rect::from_min_size(child.cursor().min, vec2(list_rect.width() - 12.0, 24.0));
+                child.advance_cursor_after_rect(head);
+                let x0 = head.left();
+                for (label, x, key) in [
+                    (tr("Nome"), x0 + 8.0, Some(SortKey::Name)),
+                    (tr("Cartella"), x0 + c.folder, None),
+                    (tr("Modificato"), x0 + c.date, Some(SortKey::Modified)),
+                    (tr("Dimensione"), x0 + c.size, Some(SortKey::Size)),
+                    (tr("Tipo"), x0 + c.kind, Some(SortKey::Type)),
+                ] {
+                    let on = key.is_some_and(|k| k == cfg.sort.key);
+                    let text = if on { format!("{label} {}", if cfg.sort.descending { "▾" } else { "▴" }) } else { label.to_string() };
+                    let g = child.painter().layout_no_wrap(text, FontId::new(12.0, theme::bold()), if on { p.text } else { p.text3 });
+                    let r = Rect::from_min_size(pos2(x, head.center().y - g.size().y / 2.0), g.size()).expand(3.0);
+                    if let Some(k) = key {
+                        let resp = child.interact(r, child.scope_id().with(("col", label)), Sense::click()).on_hover_text(tr("Clic per ordinare"));
+                        if resp.hovered() {
+                            child.painter().rect_filled(r, CornerRadius::same(4), p.chip_hover);
+                        }
+                        if resp.clicked() {
+                            sort_click = Some(k);
+                        }
+                    }
+                    child.painter().galley(r.min + vec2(3.0, 3.0), g, p.text3);
+                }
+                child.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, p.line));
+            }
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
                 if fuzzy {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP_H), Sense::hover());
@@ -2759,14 +2813,18 @@ impl App {
                 }
                 let mut last_group: Option<Group> = None;
                 for (i, it) in res.items.iter().enumerate() {
-                    if (grouped || it.group == Group::Content) && last_group != Some(it.group) {
+                    if grouped && last_group != Some(it.group) {
                         last_group = Some(it.group);
                         let count = res.group_counts[it.group as usize];
                         draw_group_header(ui, it.group, count, p);
                     }
                     let rename = renaming.as_mut().filter(|(ri, _)| *ri == i).map(|(_, s)| s);
                     let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: cfg.compact, offline: is_under(&offline, &it.path) };
-                    if let Some(a) = draw_row(ui, it, i == sel, scroll && i == sel, &terms, p, rename, &look) {
+                    let a = match &cols {
+                        Some(c) => draw_row_cols(ui, it, i == sel, scroll && i == sel, &terms, p, rename, &look, c),
+                        None => draw_row(ui, it, i == sel, scroll && i == sel, &terms, p, rename, &look),
+                    };
+                    if let Some(a) = a {
                         action = Some((i, a));
                     }
                 }
@@ -2774,6 +2832,9 @@ impl App {
             }
             self.renaming = renaming;
             self.grid_cols = grid_cols;
+            if let Some(k) = sort_click {
+                self.set_sort(k);
+            }
         } else if self.query.trim().is_empty() {
             // Empty box: a start page. Examples for new users, files opened
             // lately, folders used most, today's downloads, favourites,
@@ -3213,6 +3274,14 @@ impl App {
         } else if !tex.is_empty() {
             let truncated = pv.as_ref().is_some_and(|v| v.truncated);
             let mut tops = Vec::with_capacity(tex.len());
+            // PDF: open on the first page where a searched word is.
+            let page_key = format!("{path}\n{}", self.query);
+            let terms_low: Vec<String> = highlight_terms(&self.query).iter().map(|t| t.to_lowercase()).collect();
+            let has_text = pv.as_ref().is_some_and(|v| !v.page_text.is_empty());
+            let want_page = if has_text && self.pv_scrolled.as_deref() != Some(page_key.as_str()) { pv.as_ref().and_then(|v| v.page_with(&terms_low)) } else { None };
+            if has_text && want_page.is_none_or(|k| k < tex.len()) {
+                self.pv_scrolled = Some(page_key);
+            }
             let out = egui::ScrollArea::both().id_salt(("pv", &path)).auto_shrink(false).show(&mut child, |ui| {
                 let w = (inner_w - 10.0) * zoom;
                 let origin = ui.min_rect().top();
@@ -3222,7 +3291,10 @@ impl App {
                     let h = w * size.y / size.x.max(1.0);
                     // A single picture smaller than the pane is not blown up at 100%.
                     let (w, h) = if tex.len() == 1 && zoom == 1.0 && size.x < w { (size.x, size.y) } else { (w, h) };
-                    ui.add(egui::Image::new((t.id(), vec2(w, h))).corner_radius(4));
+                    let img = ui.add(egui::Image::new((t.id(), vec2(w, h))).corner_radius(4));
+                    if want_page == Some(tops.len() - 1) {
+                        img.scroll_to_me(Some(egui::Align::TOP));
+                    }
                     ui.add_space(8.0);
                 }
                 if truncated {
@@ -3367,6 +3439,13 @@ impl App {
         let info = if t.more > 0 { format!("{} {} · {} {}", thousands(t.rows.len() as u64), tr("righe mostrate"), thousands(t.more as u64), tr("altre")) } else { format!("{} {}", thousands(t.rows.len() as u64), tr("righe")) };
         ui.label(RichText::new(info).size(12.5).color(p.text2));
         let mut click = None;
+        // Cells with a searched word are marked; the first one is scrolled to once.
+        let terms: Vec<String> = highlight_terms(&self.query).iter().map(|t| t.to_lowercase()).filter(|t| !t.is_empty()).collect();
+        let key = format!("table\n{path}\n{sheet}\n{}", self.query);
+        let mut want = !terms.is_empty() && self.pv_scrolled.as_deref() != Some(key.as_str());
+        if want {
+            self.pv_scrolled = Some(key);
+        }
         egui::ScrollArea::both().id_salt(("table", path, sheet)).auto_shrink(false).show(ui, |ui| {
             egui::Grid::new(("grid", path, sheet)).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
                 for (k, h) in t.header.iter().enumerate() {
@@ -3384,7 +3463,13 @@ impl App {
                     for k in 0..t.header.len().max(t.rows[i].len()) {
                         let cell = t.rows[i].get(k).map_or("", String::as_str);
                         let short: String = cell.chars().take(80).collect();
-                        let resp = ui.label(RichText::new(short).size(13.0));
+                        let hit = !terms.is_empty() && { let low = cell.to_lowercase(); terms.iter().any(|w| low.contains(w.as_str())) };
+                        let text = if hit { RichText::new(short).size(13.0).strong().color(p.text).background_color(p.accent_soft) } else { RichText::new(short).size(13.0) };
+                        let resp = ui.label(text);
+                        if hit && want {
+                            resp.scroll_to_me(Some(egui::Align::Center));
+                            want = false;
+                        }
                         if cell.chars().count() > 80 {
                             resp.on_hover_text(cell);
                         }
@@ -3642,6 +3727,7 @@ impl App {
                     pick(ui, tr("Righe"), &mut cfg.compact, &[(false, tr("Comode")), (true, tr("Compatte"))]);
                     switch(ui, &mut cfg.tile_labels, tr("Nomi sotto le icone dei tipi di file"), p);
                     switch(ui, &mut cfg.key_bar, tr("Riga con i tasti utili sotto i risultati"), p);
+                    switch(ui, &mut cfg.columns, tr("Colonne (nome, cartella, data, dimensione, tipo) quando la finestra è larga"), p);
                 });
                 group(ui, tr("Finestra"), p, |ui| {
                     ui.label(tr("Larghezza della finestra"));
@@ -4924,8 +5010,28 @@ fn draw_row(
         painter.galley(pos2(text_left, r.top() + name_y), name, p.text);
     }
 
+    // Why it is here, when it is not just the name: a small word in colour.
+    let why = match it.reason {
+        crate::engine::Reason::Chosen => Some(tr("scelto altre volte")),
+        crate::engine::Reason::NameAndText => Some(tr("nome e testo")),
+        crate::engine::Reason::Text => Some(tr("nel testo")),
+        crate::engine::Reason::Meaning => Some(tr("per significato")),
+        crate::engine::Reason::Name => None,
+    };
+    let mut text_left = text_left;
+    let mut text_w = text_w;
+    if let Some(w) = why {
+        let g = painter.layout_no_wrap(format!("{w}  "), FontId::new(small - 0.5, theme::bold()), p.accent);
+        let gw = g.size().x;
+        painter.galley(pos2(text_left, r.top() + line_y + 0.5), g, p.accent);
+        text_left += gw;
+        text_w = (text_w - gw).max(30.0);
+    }
     if let Some((snip, marks)) = &it.snippet {
         // Content match: show the text around the match instead of the folder.
+        // Start a little before the first marked word, so it is in view.
+        let (snip, marks) = snippet_from_first_mark(snip, marks, 12);
+        let (snip, marks) = (&snip, &marks);
         let mut job = LayoutJob::default();
         let normal = TextFormat { font_id: FontId::proportional(12.5), color: p.text2, ..Default::default() };
         let marked = TextFormat { font_id: FontId::new(12.5, theme::bold()), color: p.mark, ..Default::default() };
@@ -4975,6 +5081,88 @@ fn draw_row(
         action = Some(a);
     }
     action
+}
+
+/// One line per result, in columns: name, folder, modified, size, type.
+#[allow(clippy::too_many_arguments)]
+fn draw_row_cols(ui: &mut egui::Ui, it: &Item, selected: bool, scroll: bool, terms: &[String], p: &Palette, rename: Option<&mut String>, look: &RowLook, c: &Cols) -> Option<RowAction> {
+    let editing = rename.is_some();
+    let row_h = 28.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, row_h), Sense::click_and_drag());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected || look.marked, format!("{}, {}", it.name, it.dir)));
+    if scroll {
+        resp.scroll_to_me(None);
+    }
+    if !ui.is_rect_visible(r) {
+        return None;
+    }
+    let painter = ui.painter_at(r.expand(1.0));
+    if look.marked {
+        painter.rect_filled(r, CornerRadius::same(6), p.accent_soft);
+    } else if selected {
+        painter.rect_filled(r, CornerRadius::same(6), p.sel);
+    } else if resp.hovered() {
+        painter.rect_filled(r, CornerRadius::same(6), p.chip);
+    }
+    let icon = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 9.0), vec2(18.0, 18.0));
+    let ext = if it.is_dir { "" } else { extension(&it.name) };
+    draw_icon(&painter, icon, it.cat, ext, &it.path, it.is_dir);
+    let cy = r.center().y;
+    let name_x = icon.right() + 8.0;
+    let name_w = (r.left() + c.folder - name_x - 12.0).max(40.0);
+    if let Some(buf) = rename {
+        let e = ui.put(Rect::from_min_size(pos2(name_x - 4.0, cy - 11.0), vec2(name_w, 22.0)), egui::TextEdit::singleline(buf).font(FontId::proportional(13.5)));
+        e.request_focus();
+    } else {
+        let mut job = highlight(&it.name, terms, p);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
+        let g = painter.layout_job(job);
+        painter.galley(pos2(name_x, cy - g.size().y / 2.0), g, p.text);
+    }
+    let folder_w = (c.date - c.folder - 12.0).max(30.0);
+    let folder = elide_middle(&painter, &it.dir, FontId::proportional(12.5), folder_w);
+    let col = |x: f32, t: String| {
+        painter.text(pos2(r.left() + x, cy), Align2::LEFT_CENTER, t, FontId::proportional(12.5), p.text3);
+    };
+    col(c.folder, folder);
+    col(c.date, it.modified.map(human_date).unwrap_or_default());
+    col(c.size, it.size.map(human_size).unwrap_or_default());
+    let kind = if it.is_dir { tr("Cartella").to_string() } else if ext.is_empty() { tr(cat::label(it.cat)).to_string() } else { ext.to_uppercase() };
+    col(c.kind, kind);
+    let resp = resp.on_hover_text(&it.path);
+    let mut action = None;
+    if resp.clicked() {
+        action = Some(RowAction::Select);
+    }
+    if resp.double_clicked() {
+        action = Some(RowAction::Open);
+    }
+    if resp.drag_started() && !editing && cfg!(windows) {
+        action = Some(RowAction::Drag);
+    }
+    if let Some(a) = row_menu(&resp, it, look) {
+        action = Some(a);
+    }
+    action
+}
+
+/// Cuts the start of a snippet so the first marked word comes after at
+/// most `before` characters ("…di condominio del 12 marzo").
+fn snippet_from_first_mark(snip: &str, marks: &[std::ops::Range<usize>], before: usize) -> (String, Vec<std::ops::Range<usize>>) {
+    let first = marks.iter().filter(|m| m.end <= snip.len() && snip.is_char_boundary(m.start)).map(|m| m.start).min();
+    let Some(first) = first else { return (snip.to_string(), marks.to_vec()) };
+    if snip[..first].chars().count() <= before + 4 {
+        return (snip.to_string(), marks.to_vec());
+    }
+    // Back `before` characters, then forward to the start of a word.
+    let mut cut = snip[..first].char_indices().rev().nth(before).map(|(i, _)| i).unwrap_or(0);
+    if let Some(sp) = snip[cut..first].find(' ') {
+        cut += sp + 1;
+    }
+    let out = format!("…{}", &snip[cut..]);
+    let shift = cut as isize - '…'.len_utf8() as isize;
+    let marks = marks.iter().filter(|m| m.start >= cut).map(|m| ((m.start as isize - shift) as usize)..((m.end as isize - shift) as usize)).collect();
+    (out, marks)
 }
 
 /// Right-click menu of a result (list row or grid tile).
@@ -5332,7 +5520,8 @@ fn middle_candidates(s: &str) -> Vec<String> {
     let sep = if s.contains('\\') { '\\' } else { '/' };
     let parts: Vec<&str> = s.split(sep).filter(|p| !p.is_empty()).collect();
     let unc = s.starts_with("\\\\");
-    let root = if unc && parts.len() >= 2 { format!("\\\\{}\\{}", parts[0], parts[1]) } else { parts.first().map(|p| p.to_string()).unwrap_or_default() };
+    let lead = if !unc && s.starts_with(sep) { sep.to_string() } else { String::new() };
+    let root = if unc && parts.len() >= 2 { format!("\\\\{}\\{}", parts[0], parts[1]) } else { format!("{lead}{}", parts.first().copied().unwrap_or_default()) };
     let skip = if unc { 2 } else { 1 };
     let rest = &parts[skip.min(parts.len())..];
     (1..rest.len()).map(|keep| format!("{root}{sep}…{sep}{}", rest[rest.len() - keep..].join(&sep.to_string()))).rev().collect()
@@ -5653,6 +5842,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snippet_starts_near_the_match() {
+        let s = "Verbale dell'assemblea di condominio del 12 marzo 2026.";
+        let at = s.find("condominio").unwrap();
+        let (out, marks) = snippet_from_first_mark(s, &[at..at + 10], 8);
+        assert!(out.starts_with('…'), "{out}");
+        assert_eq!(&out[marks[0].clone()], "condominio");
+        let (same, _) = snippet_from_first_mark(s, &[0..7], 8);
+        assert_eq!(same, s);
+    }
 
     #[test]
     fn path_ancestors() {

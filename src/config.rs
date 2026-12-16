@@ -56,6 +56,9 @@ pub struct Config {
     /// Line with the useful keys under the results.
     #[serde(default = "yes")]
     pub key_bar: bool,
+    /// Columns (name, folder, date, size, type) when the window is wide.
+    #[serde(default = "yes")]
+    pub columns: bool,
     /// Width of the window in points, set by dragging its sides.
     pub window_width: f32,
     /// Images as a grid of thumbnails instead of a list.
@@ -229,6 +232,7 @@ impl Default for Config {
             compact: false,
             tile_labels: false,
             key_bar: true,
+            columns: true,
             window_width: crate::app::WIDTH,
             grid: false,
             fast_index: true,

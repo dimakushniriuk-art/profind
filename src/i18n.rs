@@ -633,6 +633,12 @@ const EN: &[(&str, &str)] = &[
     ("scegli", "choose"),
     ("senza", "without"),
     ("Frecce", "Arrows"),
+    ("Colonne (nome, cartella, data, dimensione, tipo) quando la finestra è larga", "Columns (name, folder, date, size, type) when the window is wide"),
+    ("Modificato", "Modified"),
+    ("nel testo", "in the text"),
+    ("nome e testo", "name and text"),
+    ("per significato", "by meaning"),
+    ("scelto altre volte", "picked before"),
 ];
 
 #[cfg(test)]

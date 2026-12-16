@@ -21,6 +21,19 @@ pub struct Preview {
     partial: bool,
     /// Code colours, Markdown, tables, audio/video (see `rich`).
     pub rich: crate::rich::Rich,
+    /// Lowercase text of each rendered PDF page, to open on the page where
+    /// the searched word is.
+    pub page_text: Vec<String>,
+}
+
+impl Preview {
+    /// First rendered page whose text contains one of `terms` (lowercase).
+    pub fn page_with(&self, terms: &[String]) -> Option<usize> {
+        if terms.is_empty() {
+            return None;
+        }
+        self.page_text.iter().take(self.pages.len()).position(|t| terms.iter().any(|w| !w.is_empty() && t.contains(w.as_str())))
+    }
 }
 
 /// PDF pages rendered at most, and their width in pixels.
@@ -201,7 +214,7 @@ impl Previewer {
 fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
     let meta = std::fs::metadata(path).ok();
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false, rich: Default::default() };
+    let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false, rich: Default::default(), page_text: Vec::new() };
     let Some(meta) = meta else { return out };
     if meta.is_dir() {
         // A folder: its contents, folders first.
@@ -215,6 +228,10 @@ fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
     if ext == "pdf" {
         let (pages, more) = pdf_pages(path, pdf_pages_max);
         if !pages.is_empty() {
+            // Page texts only for the full render (not the quick first page).
+            if pdf_pages_max > 1 {
+                out.page_text = pdf_page_text(path);
+            }
             out.pages = pages;
             out.truncated = more;
             out.partial = more && pdf_pages_max < PDF_PAGES;
@@ -402,6 +419,19 @@ fn pdf_pages(path: &str, max: u32) -> (Vec<egui::ColorImage>, bool) {
         Ok((pages, count > max))
     };
     render().unwrap_or_default()
+}
+
+/// Lowercase text of each PDF page (empty if the PDF cannot be read).
+fn pdf_page_text(path: &str) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+    std::panic::catch_unwind(move || pdf_extract::extract_text_from_mem_by_pages(&bytes).ok())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .into_iter()
+        .take(PDF_PAGES as usize)
+        .map(|t| t.to_lowercase())
+        .collect()
 }
 
 #[cfg(not(windows))]
