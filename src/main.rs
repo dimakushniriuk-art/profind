@@ -15,6 +15,7 @@ mod metadata;
 mod natural;
 mod offline;
 mod engine;
+mod explorer;
 mod extract;
 mod i18n;
 mod icons;
@@ -139,6 +140,14 @@ fn main() -> eframe::Result {
         }
     }
     update::cleanup();
+    // "Cerca con Scovo qui" from Explorer: leave the folder for the window
+    // (this copy, or the one already running).
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(dir) = args.iter().position(|a| a == "--in").and_then(|i| args.get(i + 1)) {
+            explorer::request_folder(dir);
+        }
+    }
     if !platform::single_instance() {
         platform::activate_existing(app::TITLE);
         return Ok(());

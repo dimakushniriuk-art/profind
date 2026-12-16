@@ -59,6 +59,11 @@ pub struct Config {
     /// Columns (name, folder, date, size, type) when the window is wide.
     #[serde(default = "yes")]
     pub columns: bool,
+    /// "Cerca con Scovo qui" in Explorer's right-click menu.
+    #[serde(default)]
+    pub explorer_menu: bool,
+    #[serde(default)]
+    pub backdrop: Backdrop,
     /// Width of the window in points, set by dragging its sides.
     pub window_width: f32,
     /// Images as a grid of thumbnails instead of a list.
@@ -98,6 +103,19 @@ pub struct Config {
 pub struct Filter {
     pub cat: u8,
     pub visible: bool,
+}
+
+/// Which Windows backdrop is behind the glass.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Backdrop {
+    /// Acrylic when plugged in, Mica on battery (Windows 11).
+    #[default]
+    Auto,
+    /// Blurs what is behind the window: the most "glass".
+    Acrylic,
+    /// Tinted by the wallpaper (Windows 11): uses less battery.
+    Mica,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,6 +251,8 @@ impl Default for Config {
             tile_labels: false,
             key_bar: true,
             columns: true,
+            explorer_menu: false,
+            backdrop: Backdrop::Auto,
             window_width: crate::app::WIDTH,
             grid: false,
             fast_index: true,

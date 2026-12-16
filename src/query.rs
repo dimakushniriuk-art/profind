@@ -75,6 +75,8 @@ pub struct Query {
     pub meta: crate::content::MetaFilter,
     /// How the query was read when written in plain language.
     pub understood: Option<String>,
+    /// `in:"C:\\cartella"`: only what is directly inside this folder.
+    pub inside: Option<String>,
     /// Set by the engine for property filters: only these files (lowercase
     /// names for a cheap first check, then lowercase full paths).
     pub only: Option<(std::collections::HashSet<Vec<u8>>, std::collections::HashSet<String>)>,
@@ -105,6 +107,7 @@ impl Query {
             && self.mode == Mode::Normal
             && self.meta.is_empty()
             && self.only.is_none()
+            && self.inside.is_none()
     }
 
     pub fn needs_meta(&self) -> bool {
@@ -218,6 +221,12 @@ impl Query {
                             return if val.is_empty() { None } else { self.plain(val, negate, false, tok.quoted) };
                         }
                         "path" | "percorso" => return self.plain(val, negate, true, true),
+                        "in" | "dentro" | "inside" => {
+                            if !val.is_empty() {
+                                self.inside = Some(val.to_string());
+                            }
+                            return None;
+                        }
                         "tag" | "etichetta" => {
                             self.tags.extend(val.split([',', '|']).map(crate::tags::normalize).filter(|t| !t.is_empty()));
                             return None;
@@ -340,6 +349,14 @@ impl Query {
     }
 }
 
+/// The folder of an `in:"…"` filter in `text`, if there is one.
+pub fn inside_of(text: &str) -> Option<String> {
+    tokenize(text).into_iter().find_map(|t| {
+        let (k, v) = t.text.split_once(':')?;
+        matches!(k.to_lowercase().as_str(), "in" | "dentro" | "inside").then(|| v.trim_matches('"').to_string()).filter(|v| !v.is_empty())
+    })
+}
+
 /// A filter read from the query, shown under the search box as a small
 /// removable label ("PDF ×", "ieri ×").
 #[derive(Clone, Debug, PartialEq)]
@@ -420,6 +437,10 @@ fn chip_label(t: &Tok) -> Option<String> {
         "size" | "dim" | "dimensione" => "Dimensione",
         "date" | "data" | "dm" | "modified" | "modificato" => "Data",
         "path" | "percorso" => "Percorso",
+        "in" | "dentro" | "inside" => {
+            let name = v.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or(v);
+            return Some(format!("{}: {name}", tr("Dentro")));
+        }
         "tag" | "etichetta" => "Etichetta",
         "foto" | "photo" | "vede" | "mostra" => "Foto",
         "simili" | "simile" | "similar" | "like" => "Simili a",
@@ -732,6 +753,8 @@ mod tests {
         assert_eq!(labels, vec![".pdf", "Data: ieri", "senza bozza"]);
         assert_eq!(c[0].without, "fattura date:ieri -bozza");
         assert!(chips("fattura 2026").is_empty());
+        assert_eq!(inside_of("in:\"C:\\Users\\Dima\" pdf").as_deref(), Some("C:\\Users\\Dima"));
+        assert_eq!(chips("in:\"C:\\Users\\Dima\"")[0].label, "Dentro: Dima");
         assert_eq!(pretty_dates("2026-12-14..2026-12-14"), "14/12/2026");
         assert_eq!(pretty_dates("2026-12-14..2026-12-20"), "14/12–20/12/2026");
         assert_eq!(pretty_dates("ieri"), "ieri");
