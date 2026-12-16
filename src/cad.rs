@@ -4,8 +4,82 @@
 //! AutoCAD saves inside them. Pure Rust, nothing to install.
 
 use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 pub const EXTS: &[&str] = &["dxf", "dwg"];
+
+/// What the preview shows next to a DXF drawing: its layers and sizes.
+#[derive(Clone, Default)]
+pub struct Info {
+    /// Layer names with their colour, in the drawing's order.
+    pub layers: Vec<(String, [u8; 3])>,
+    /// Width and height of everything drawn, in drawing units.
+    pub size: Option<(f64, f64)>,
+    /// "mm", "cm", "m", "in"... or empty when the file does not say.
+    pub units: &'static str,
+    /// Measurements written in the drawing's dimensions.
+    pub dims: Vec<f64>,
+}
+
+fn infos() -> &'static Mutex<HashMap<String, Info>> {
+    static I: OnceLock<Mutex<HashMap<String, Info>>> = OnceLock::new();
+    I.get_or_init(Default::default)
+}
+
+fn hidden_map() -> &'static Mutex<HashMap<String, HashSet<String>>> {
+    static H: OnceLock<Mutex<HashMap<String, HashSet<String>>>> = OnceLock::new();
+    H.get_or_init(Default::default)
+}
+
+/// Layers and sizes of a drawing already shown in the preview.
+pub fn info(path: &str) -> Option<Info> {
+    infos().lock().ok()?.get(path).cloned()
+}
+
+pub fn is_hidden(path: &str, layer: &str) -> bool {
+    hidden_map().lock().map(|m| m.get(path).is_some_and(|s| s.contains(layer))).unwrap_or(false)
+}
+
+/// Shows or hides a layer; the preview must then be drawn again.
+pub fn toggle_layer(path: &str, layer: &str) {
+    if let Ok(mut m) = hidden_map().lock() {
+        let set = m.entry(path.to_string()).or_default();
+        if !set.remove(layer) {
+            set.insert(layer.to_string());
+        }
+    }
+}
+
+/// AutoCAD colour index to RGB, darkened where it would vanish on white paper.
+fn aci(i: u8) -> [u8; 3] {
+    match i {
+        1 => [220, 30, 30],
+        2 => [180, 150, 0],
+        3 => [20, 150, 40],
+        4 => [0, 150, 170],
+        5 => [30, 60, 220],
+        6 => [190, 30, 190],
+        8 => [110, 110, 110],
+        9 => [150, 150, 150],
+        _ => [30, 30, 36],
+    }
+}
+
+fn units_name(u: dxf::enums::Units) -> &'static str {
+    use dxf::enums::Units as U;
+    match u {
+        U::Millimeters => "mm",
+        U::Centimeters => "cm",
+        U::Meters => "m",
+        U::Kilometers => "km",
+        U::Inches => "in",
+        U::Feet => "ft",
+        U::Yards => "yd",
+        U::Miles => "mi",
+        _ => "",
+    }
+}
 
 pub fn render(path: &str, px: u32) -> Option<egui::ColorImage> {
     if path.to_lowercase().ends_with(".dwg") {
@@ -15,9 +89,9 @@ pub fn render(path: &str, px: u32) -> Option<egui::ColorImage> {
     }
 }
 
-/// A shape in drawing units.
+/// A shape in drawing units: points, closed, colour.
 enum Shape {
-    Poly(Vec<(f64, f64)>, bool),
+    Poly(Vec<(f64, f64)>, bool, [u8; 3]),
 }
 
 fn arc_points(cx: f64, cy: f64, rx: f64, ry: f64, rot: f64, a0: f64, a1: f64) -> Vec<(f64, f64)> {
@@ -68,45 +142,67 @@ fn bulged(pts: &[(f64, f64, f64)], closed: bool) -> Vec<(f64, f64)> {
     out
 }
 
-fn shapes_of(e: &dxf::entities::EntityType, out: &mut Vec<Shape>, drawing: &dxf::Drawing, depth: u32) {
+/// Colour of an entity: its own, or its layer's.
+fn color_of(c: &dxf::Color, layer: &str, layers: &HashMap<String, [u8; 3]>) -> [u8; 3] {
+    match c.index() {
+        Some(i) if !c.is_by_layer() && !c.is_by_block() => aci(i),
+        _ => layers.get(layer).copied().unwrap_or([30, 30, 36]),
+    }
+}
+
+/// The geometry of a dimension: its block holds lines and arrows already
+/// placed in the drawing.
+fn dimension_block(name: &str, out: &mut Vec<Shape>, drawing: &dxf::Drawing, rgb: [u8; 3], depth: u32) {
+    let Some(block) = drawing.blocks().find(|b| b.name == name) else { return };
+    for be in &block.entities {
+        shapes_of(&be.specific, out, drawing, depth + 1, rgb);
+    }
+}
+
+fn shapes_of(e: &dxf::entities::EntityType, out: &mut Vec<Shape>, drawing: &dxf::Drawing, depth: u32, rgb: [u8; 3]) {
     use dxf::entities::EntityType as T;
     match e {
-        T::Line(l) => out.push(Shape::Poly(vec![(l.p1.x, l.p1.y), (l.p2.x, l.p2.y)], false)),
-        T::Circle(c) => out.push(Shape::Poly(arc_points(c.center.x, c.center.y, c.radius, c.radius, 0.0, 0.0, std::f64::consts::TAU), true)),
-        T::Arc(a) => out.push(Shape::Poly(arc_points(a.center.x, a.center.y, a.radius, a.radius, 0.0, a.start_angle.to_radians(), a.end_angle.to_radians()), false)),
+        T::RotatedDimension(d) if depth < 4 => dimension_block(&d.dimension_base.block_name, out, drawing, rgb, depth),
+        T::RadialDimension(d) if depth < 4 => dimension_block(&d.dimension_base.block_name, out, drawing, rgb, depth),
+        T::DiameterDimension(d) if depth < 4 => dimension_block(&d.dimension_base.block_name, out, drawing, rgb, depth),
+        T::AngularThreePointDimension(d) if depth < 4 => dimension_block(&d.dimension_base.block_name, out, drawing, rgb, depth),
+        T::OrdinateDimension(d) if depth < 4 => dimension_block(&d.dimension_base.block_name, out, drawing, rgb, depth),
+        T::Line(l) => out.push(Shape::Poly(vec![(l.p1.x, l.p1.y), (l.p2.x, l.p2.y)], false, rgb)),
+        T::Circle(c) => out.push(Shape::Poly(arc_points(c.center.x, c.center.y, c.radius, c.radius, 0.0, 0.0, std::f64::consts::TAU), true, rgb)),
+        T::Arc(a) => out.push(Shape::Poly(arc_points(a.center.x, a.center.y, a.radius, a.radius, 0.0, a.start_angle.to_radians(), a.end_angle.to_radians()), false, rgb)),
         T::Ellipse(el) => {
             let (mx, my) = (el.major_axis.x, el.major_axis.y);
             let rx = (mx * mx + my * my).sqrt();
             let ry = rx * el.minor_axis_ratio;
-            out.push(Shape::Poly(arc_points(el.center.x, el.center.y, rx, ry, my.atan2(mx), el.start_parameter, el.end_parameter), false));
+            out.push(Shape::Poly(arc_points(el.center.x, el.center.y, rx, ry, my.atan2(mx), el.start_parameter, el.end_parameter), false, rgb));
         }
         T::LwPolyline(p) => {
             let pts: Vec<(f64, f64, f64)> = p.vertices.iter().map(|v| (v.x, v.y, v.bulge)).collect();
             let closed = p.is_closed();
-            out.push(Shape::Poly(bulged(&pts, closed), closed));
+            out.push(Shape::Poly(bulged(&pts, closed), closed, rgb));
         }
         T::Polyline(p) => {
             let pts: Vec<(f64, f64, f64)> = p.vertices().map(|v| (v.location.x, v.location.y, v.bulge)).collect();
             let closed = p.is_closed();
-            out.push(Shape::Poly(bulged(&pts, closed), closed));
+            out.push(Shape::Poly(bulged(&pts, closed), closed, rgb));
         }
         T::Spline(s) => {
             let pts: Vec<(f64, f64)> = if s.fit_points.len() >= 2 { s.fit_points.iter().map(|p| (p.x, p.y)).collect() } else { s.control_points.iter().map(|p| (p.x, p.y)).collect() };
             if pts.len() >= 2 {
-                out.push(Shape::Poly(pts, false));
+                out.push(Shape::Poly(pts, false, rgb));
             }
         }
-        T::Solid(s) => out.push(Shape::Poly(vec![(s.first_corner.x, s.first_corner.y), (s.second_corner.x, s.second_corner.y), (s.fourth_corner.x, s.fourth_corner.y), (s.third_corner.x, s.third_corner.y)], true)),
+        T::Solid(s) => out.push(Shape::Poly(vec![(s.first_corner.x, s.first_corner.y), (s.second_corner.x, s.second_corner.y), (s.fourth_corner.x, s.fourth_corner.y), (s.third_corner.x, s.third_corner.y)], true, rgb)),
         T::Insert(ins) if depth < 4 => {
             // A block placed in the drawing: its entities, moved, scaled and rotated.
             let Some(block) = drawing.blocks().find(|b| b.name == ins.name) else { return };
             let mut inner = Vec::new();
             for be in &block.entities {
-                shapes_of(&be.specific, &mut inner, drawing, depth + 1);
+                shapes_of(&be.specific, &mut inner, drawing, depth + 1, rgb);
             }
             let (s, c) = ins.rotation.to_radians().sin_cos();
             let (bx, by) = (block.base_point.x, block.base_point.y);
-            for Shape::Poly(pts, closed) in inner {
+            for Shape::Poly(pts, closed, col) in inner {
                 let moved = pts
                     .into_iter()
                     .map(|(x, y)| {
@@ -114,7 +210,7 @@ fn shapes_of(e: &dxf::entities::EntityType, out: &mut Vec<Shape>, drawing: &dxf:
                         (ins.location.x + x * c - y * s, ins.location.y + x * s + y * c)
                     })
                     .collect();
-                out.push(Shape::Poly(moved, closed));
+                out.push(Shape::Poly(moved, closed, col));
             }
         }
         _ => {}
@@ -123,13 +219,36 @@ fn shapes_of(e: &dxf::entities::EntityType, out: &mut Vec<Shape>, drawing: &dxf:
 
 fn dxf(path: &str, px: u32) -> Option<egui::ColorImage> {
     // The parser is strict and old files are not: never let it take Scovo down.
+    let path_s = path.to_string();
     let path = path.to_string();
     let drawing = std::panic::catch_unwind(move || dxf::Drawing::load_file(&path).ok()).ok().flatten()?;
+    let layer_rgb: HashMap<String, [u8; 3]> = drawing.layers().map(|l| (l.name.clone(), l.color.index().map(aci).unwrap_or([30, 30, 36]))).collect();
     let mut shapes = Vec::new();
+    let mut used: Vec<String> = Vec::new();
+    let mut dims = Vec::new();
     for e in drawing.entities() {
-        shapes_of(&e.specific, &mut shapes, &drawing, 0);
+        let layer = &e.common.layer;
+        if !used.contains(layer) {
+            used.push(layer.clone());
+        }
+        use dxf::entities::EntityType as T;
+        let m = match &e.specific {
+            T::RotatedDimension(d) => Some(d.dimension_base.actual_measurement),
+            T::RadialDimension(d) => Some(d.dimension_base.actual_measurement),
+            T::DiameterDimension(d) => Some(d.dimension_base.actual_measurement),
+            T::OrdinateDimension(d) => Some(d.dimension_base.actual_measurement),
+            _ => None,
+        };
+        if let Some(m) = m.filter(|m| m.is_finite() && *m > 0.0) {
+            dims.push(m);
+        }
+        if is_hidden(&path_s, layer) {
+            continue;
+        }
+        let rgb = color_of(&e.common.color, layer, &layer_rgb);
+        shapes_of(&e.specific, &mut shapes, &drawing, 0, rgb);
     }
-    let pts = shapes.iter().flat_map(|Shape::Poly(p, _)| p.iter()).filter(|(x, y)| x.is_finite() && y.is_finite());
+    let pts = shapes.iter().flat_map(|Shape::Poly(p, _, _)| p.iter()).filter(|(x, y)| x.is_finite() && y.is_finite());
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for &(x, y) in pts {
         x0 = x0.min(x);
@@ -137,7 +256,23 @@ fn dxf(path: &str, px: u32) -> Option<egui::ColorImage> {
         x1 = x1.max(x);
         y1 = y1.max(y);
     }
-    if shapes.is_empty() || x1 <= x0 && y1 <= y0 {
+    let drawn = !(shapes.is_empty() || x1 <= x0 && y1 <= y0);
+    let layers = used.iter().map(|l| (l.clone(), layer_rgb.get(l).copied().unwrap_or([30, 30, 36]))).collect();
+    let size = drawn.then(|| (x1 - x0, y1 - y0)).or_else(|| info(&path_s).and_then(|i| i.size));
+    let units = units_name(drawing.header.default_drawing_units);
+    if let Ok(mut m) = infos().lock() {
+        if m.len() > 50 {
+            m.clear();
+        }
+        m.insert(path_s.clone(), Info { layers, size, units, dims });
+    }
+    if !drawn {
+        // Every layer hidden: an empty page.
+        if !used.is_empty() && used.iter().all(|l| is_hidden(&path_s, l)) {
+            let mut pix = Pixmap::new(px.max(400), (px.max(400) as f32 * 0.6) as u32)?;
+            pix.fill(Color::WHITE);
+            return Some(egui::ColorImage::from_rgba_premultiplied([pix.width() as usize, pix.height() as usize], pix.data()));
+        }
         // No geometry we can draw: the thumbnail some programs save in the header.
         let img = drawing.thumbnail.as_ref()?.to_rgba8();
         let (w, h) = img.dimensions();
@@ -153,12 +288,18 @@ fn dxf(path: &str, px: u32) -> Option<egui::ColorImage> {
     let oy = (h as f64 - dh * scale) / 2.0;
     let mut pix = Pixmap::new(w, h)?;
     pix.fill(Color::WHITE);
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(30, 30, 36, 255);
-    paint.anti_alias = true;
     let stroke = Stroke { width: (w as f32 / 450.0).max(1.5), ..Default::default() };
-    let mut pb = PathBuilder::new();
-    for Shape::Poly(p, closed) in &shapes {
+    // One path per colour, so each layer keeps its colour.
+    let mut by_color: Vec<([u8; 3], PathBuilder)> = Vec::new();
+    for Shape::Poly(p, closed, rgb) in &shapes {
+        let i = match by_color.iter().position(|(c, _)| c == rgb) {
+            Some(i) => i,
+            None => {
+                by_color.push((*rgb, PathBuilder::new()));
+                by_color.len() - 1
+            }
+        };
+        let pb = &mut by_color[i].1;
         let mut first = true;
         for &(x, y) in p {
             if !x.is_finite() || !y.is_finite() {
@@ -177,8 +318,13 @@ fn dxf(path: &str, px: u32) -> Option<egui::ColorImage> {
             pb.close();
         }
     }
-    let path = pb.finish()?;
-    pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    for (rgb, pb) in by_color {
+        let Some(path) = pb.finish() else { continue };
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
+        paint.anti_alias = true;
+        pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
     let _ = FillRule::Winding;
     Some(egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pix.data()))
 }

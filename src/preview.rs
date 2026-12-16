@@ -27,6 +27,14 @@ pub struct Preview {
 }
 
 impl Preview {
+    /// Every rendered page whose text contains one of `terms` (lowercase).
+    pub fn pages_with(&self, terms: &[String]) -> Vec<usize> {
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        self.page_text.iter().take(self.pages.len()).enumerate().filter(|(_, t)| terms.iter().any(|w| !w.is_empty() && t.contains(w.as_str()))).map(|(i, _)| i).collect()
+    }
+
     /// First rendered page whose text contains one of `terms` (lowercase).
     pub fn page_with(&self, terms: &[String]) -> Option<usize> {
         if terms.is_empty() {
@@ -199,6 +207,19 @@ impl Previewer {
     pub fn trimmer(&self) -> impl Fn() + Send + 'static {
         let done = self.done.clone();
         move || done.lock().clear()
+    }
+
+    /// Drops this file's preview so it is drawn again (e.g. CAD layers changed).
+    pub fn forget(&self, path: &str) {
+        let mut c = self.done.lock();
+        let keys: Vec<Key> = c.map.keys().filter(|k| k.path == path).cloned().collect();
+        for k in keys {
+            if let Some(p) = c.map.remove(&k) {
+                c.bytes -= weight(&p);
+            }
+            c.order.retain(|o| o != &k);
+        }
+        *self.asked.lock() = None;
     }
 
     pub fn prefetch(&self, paths: Vec<String>) {
