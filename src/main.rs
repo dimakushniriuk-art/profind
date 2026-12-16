@@ -45,6 +45,8 @@ mod search;
 mod setup;
 mod tags;
 mod dupes;
+mod docpdf;
+mod cad;
 mod semantic;
 mod theme;
 mod thumbs;
@@ -188,7 +190,7 @@ fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title(app::TITLE)
         .with_app_id("scovo")
-        .with_inner_size([win_w, app::HEIGHT])
+        .with_inner_size([win_w, app::WIN_H])
         .with_min_inner_size([300.0, 500.0])
         .with_decorations(false)
         .with_transparent(true)

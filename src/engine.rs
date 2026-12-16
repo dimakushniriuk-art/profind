@@ -143,6 +143,7 @@ impl Engine {
     /// Saves new settings; rebuilds the index if what is indexed changed.
     pub fn set_config(self: &Arc<Self>, cfg: Config, notify: impl Fn() + Send + 'static) -> std::io::Result<()> {
         crate::throttle::configure(cfg.pause_on_battery, cfg.pause_when_busy);
+        crate::docpdf::set_enabled(cfg.office_pages);
         let old = std::mem::replace(&mut *self.config.write(), cfg.clone());
         let reindex = old.all_drives != cfg.all_drives || old.locations != cfg.locations || old.exclude != cfg.exclude
             || old.fast_index != cfg.fast_index

@@ -136,12 +136,6 @@ pub fn remember(query: &str) {
     write("history.txt", &l.history);
 }
 
-pub fn clear_history() {
-    let mut l = lists().lock();
-    l.history.clear();
-    write("history.txt", &l.history);
-}
-
 pub fn is_saved(query: &str) -> bool {
     let q = query.trim();
     lists().lock().saved.iter().any(|s| s == q)

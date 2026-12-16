@@ -62,6 +62,10 @@ pub struct Config {
     /// "Cerca con Scovo qui" in Explorer's right-click menu.
     #[serde(default)]
     pub explorer_menu: bool,
+    /// Word, Excel, PowerPoint… previewed as pages, through the office
+    /// suite installed on the PC (see `docpdf`).
+    #[serde(default = "yes")]
+    pub office_pages: bool,
     #[serde(default)]
     pub backdrop: Backdrop,
     /// Width of the window in points, set by dragging its sides.
@@ -109,7 +113,7 @@ pub struct Filter {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Backdrop {
-    /// Acrylic when plugged in, Mica on battery (Windows 11).
+    /// Clear glass: what is behind the window shows through, blurred.
     #[default]
     Auto,
     /// Blurs what is behind the window: the most "glass".
@@ -252,6 +256,7 @@ impl Default for Config {
             key_bar: true,
             columns: true,
             explorer_menu: false,
+            office_pages: true,
             backdrop: Backdrop::Auto,
             window_width: crate::app::WIDTH,
             grid: false,

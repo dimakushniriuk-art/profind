@@ -12,7 +12,7 @@ use egui::{
     RichText, Sense, Shape, Stroke, StrokeKind, UiBuilder,
 };
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,6 +28,31 @@ pub fn clamp_width(w: f32) -> f32 {
     if w.is_finite() { w.clamp(MIN_WIDTH, MAX_WIDTH) } else { WIDTH }
 }
 pub const HEIGHT: f32 = 956.0;
+/// The title bar on top (icon, name, version, window buttons).
+pub const TITLE_H: f32 = 34.0;
+/// Whole window height: the phone screen plus the title bar.
+pub const WIN_H: f32 = HEIGHT + TITLE_H;
+
+/// How the window is placed: phone-sized and centred (default), on half
+/// of the screen, or on the whole screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WinMode {
+    Phone = 0,
+    HalfLeft = 1,
+    HalfRight = 2,
+    Full = 3,
+}
+
+impl WinMode {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => WinMode::HalfLeft,
+            2 => WinMode::HalfRight,
+            3 => WinMode::Full,
+            _ => WinMode::Phone,
+        }
+    }
+}
 /// The preview opens to the right, this many times the phone width.
 const PREVIEW_RATIO: f32 = 1.45;
 
@@ -68,6 +93,8 @@ pub struct Shared {
     shown_at: AtomicU64,
     /// Window width in points (f32 bits), as the user left it.
     width: AtomicU64,
+    /// WinMode as u8.
+    mode: AtomicU8,
     /// An Open/Save window that was in front when Scovo was called: the
     /// chosen result can be sent to it (handle, title).
     dialog: Mutex<Option<(isize, String)>>,
@@ -78,9 +105,34 @@ impl Shared {
         *self.dialog.lock() = platform::file_dialog_in_front(self.hwnd);
         self.shown_at.store(now_ms(), Ordering::Relaxed);
         self.just_shown.store(true, Ordering::Relaxed);
-        let z = zoom();
-        platform::place(self.hwnd, self.width() * z, HEIGHT * z, true);
+        self.apply_mode(true);
         self.ctx.request_repaint();
+    }
+
+    pub fn mode(&self) -> WinMode {
+        WinMode::from_u8(self.mode.load(Ordering::Relaxed))
+    }
+
+    fn set_mode(&self, m: WinMode) {
+        self.mode.store(m as u8, Ordering::Relaxed);
+        self.apply_mode(false);
+    }
+
+    /// Puts the window where its mode says: centred phone size, or a half
+    /// or all of the monitor's work area (the taskbar stays visible).
+    fn apply_mode(&self, show: bool) {
+        let z = zoom();
+        match self.mode() {
+            WinMode::Phone => platform::place(self.hwnd, self.width() * z, WIN_H * z, show),
+            m => platform::place_area(self.hwnd, m as u8, show),
+        }
+        if !cfg!(windows) {
+            let cmd = match self.mode() {
+                WinMode::Phone => egui::ViewportCommand::InnerSize(vec2(self.width(), WIN_H)),
+                _ => egui::ViewportCommand::InnerSize(vec2(1600.0, WIN_H)),
+            };
+            self.ctx.send_viewport_cmd(cmd);
+        }
     }
 
     pub fn hide(&self) {
@@ -91,8 +143,7 @@ impl Shared {
     /// Re-applies the window size (after a text size change) if shown.
     fn show_if_visible(&self) {
         if platform::is_foreground(self.hwnd) {
-            let z = zoom();
-            platform::place(self.hwnd, self.width() * z, HEIGHT * z, false);
+            self.apply_mode(false);
         }
     }
 
@@ -325,9 +376,10 @@ pub struct App {
     toast: Option<(String, f64)>,
     was_focused: bool,
     indexing_seen: bool,
-    applied_theme: Option<(bool, ThemeChoice, Color32, Color32, Color32, bool)>,
+    applied_theme: Option<(bool, ThemeChoice, Color32, Color32, Color32, u8)>,
     /// Mica instead of Acrylic, and when that was last decided.
-    mica: (bool, Option<std::time::Instant>),
+    /// Backdrop in use (0 clear glass, 1 Acrylic, 2 Mica) and when it was chosen.
+    mica: (u8, Option<std::time::Instant>),
     /// Closing animation under way (hide when it ends).
     closing: Option<std::time::Instant>,
     /// Since when Ctrl alone is held (shows the shortcut hints).
@@ -368,6 +420,8 @@ pub struct App {
     table_view: (String, usize, Option<(usize, bool)>),
     /// Two files compared side by side.
     diff: Option<(String, String, Vec<crate::rich::DiffLine>)>,
+    /// Browsing inside a selected folder, in the preview pane.
+    browse: Option<Browse>,
     /// For the fade-in of the window and of new results.
     shown_at: std::time::Instant,
     results_at: std::time::Instant,
@@ -400,7 +454,6 @@ pub struct App {
     /// Filters read from the query, shown as labels: (query, chips).
     chip_cache: (String, Vec<crate::query::Chip>),
     /// Start page lists, refreshed every few seconds: (when, recent files, top folders, downloaded today).
-    start_cache: Option<(std::time::Instant, StartLists)>,
     /// Downloads clean-up: None = closed; the list arrives from a thread.
     cleanup: Option<Arc<Mutex<Option<Vec<crate::cleanup::Item>>>>>,
     /// Rule whose preview is shown in settings, and its moves.
@@ -467,6 +520,7 @@ impl App {
             shown_at: AtomicU64::new(now_ms()),
             width: AtomicU64::new((clamp_width(cfg.window_width) as f64).to_bits()),
             dialog: Mutex::new(None),
+            mode: AtomicU8::new(WinMode::Phone as u8),
         });
 
         let ctx = cc.egui_ctx.clone();
@@ -511,7 +565,7 @@ impl App {
             was_focused: false,
             indexing_seen: true,
             applied_theme: None,
-            mica: (false, None),
+            mica: (0, None),
             closing: None,
             ctrl_since: None,
             new_location: String::new(),
@@ -535,6 +589,7 @@ impl App {
             player_seen: 0,
             table_view: (String::new(), 0, None),
             // Development screenshots only: SCOVO_DIFF=fileA|fileB.
+            browse: None,
             diff: std::env::var("SCOVO_DIFF").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| {
                 let (a, b) = v.split_once('|')?;
                 let (ta, tb) = (std::fs::read_to_string(a).ok()?, std::fs::read_to_string(b).ok()?);
@@ -596,11 +651,11 @@ impl App {
             new_pin: String::new(),
             settings_query: String::new(),
             chip_cache: (String::new(), Vec::new()),
-            start_cache: None,
             cleanup: None,
             rule_preview: None,
         };
         app.check_updates_later();
+        crate::docpdf::set_enabled(app.engine.config().office_pages);
         if app.engine.config().explorer_menu {
             // The exe may have moved (USB stick): point the menu at this copy.
             std::thread::spawn(|| crate::explorer::set_menu(true));
@@ -707,7 +762,8 @@ impl App {
         self.marked.clear();
         self.seq += 1;
         let seq = self.seq;
-        let text = self.query.clone();
+        // Empty box and no filter: the files opened lately, newest first.
+        let text = if self.query.trim().is_empty() && self.cats.is_empty() { "recenti:".to_string() } else { self.query.clone() };
         let cats = self.cats.clone();
         let engine = self.engine.clone();
         let inbox = self.inbox.clone();
@@ -1742,14 +1798,101 @@ impl App {
     fn set_window_width(&mut self, ctx: &egui::Context, w: f32, save: bool) {
         self.shared.set_width(w);
         let w = self.shared.width();
-        if cfg!(windows) {
+        if cfg!(windows) && save {
             let z = zoom();
-            platform::place(self.shared.hwnd, w * z, HEIGHT * z, false);
+            platform::place(self.shared.hwnd, w * z, WIN_H * z, false);
         } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, HEIGHT)));
+            // While dragging, the window is resized by the window system
+            // after the frame (not from inside it), keeping its centre:
+            // resizing it from inside the frame could crash on Windows.
+            let outer = ctx.input(|i| i.viewport().outer_rect);
+            if let Some(o) = outer {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2((o.center().x - w / 2.0).round(), o.top())));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, WIN_H)));
         }
         if save {
             let _ = self.engine.update_config(|c| c.window_width = w);
+        }
+    }
+
+    /// Title bar like a Windows program: icon, name and version on the
+    /// left; half screen, full screen and close on the right. Drag it to
+    /// move the window, double click it for full screen.
+    fn title_bar(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        let mode = self.shared.mode();
+        let bw = 46.0;
+        let close = Rect::from_min_size(pos2(r.right() - bw, r.top()), vec2(bw, r.height()));
+        let full_b = close.translate(vec2(-bw, 0.0));
+        let half_b = full_b.translate(vec2(-bw, 0.0));
+        // Drag area: everything left of the buttons.
+        let drag_r = Rect::from_min_max(r.min, pos2(half_b.left(), r.bottom()));
+        let drag = ui.interact(drag_r, ui.scope_id().with("titlebar"), Sense::click_and_drag());
+        if drag.double_clicked() {
+            self.shared.set_mode(if mode == WinMode::Full { WinMode::Phone } else { WinMode::Full });
+        } else if drag.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        // Icon and name.
+        let ic = pos2(r.left() + 20.0, r.center().y);
+        ui.painter().rect_filled(Rect::from_center_size(ic, vec2(18.0, 18.0)), CornerRadius::same(5), p.accent);
+        paint_magnifier(&ui.painter().with_clip_rect(Rect::from_center_size(ic, vec2(18.0, 18.0))), ic, Color32::WHITE);
+        let label = format!("Scovo  {}", env!("CARGO_PKG_VERSION"));
+        ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), p.text2);
+        // Buttons.
+        let button = |ui: &mut egui::Ui, b: Rect, id: &str, tip: &str, danger: bool| -> (bool, Color32) {
+            let resp = ui.interact(b, ui.scope_id().with(("winbtn", id)), Sense::click()).on_hover_text(tip);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+            let fg = if resp.hovered() && danger { Color32::WHITE } else { p.text2 };
+            if resp.hovered() {
+                ui.painter().rect_filled(b, CornerRadius::ZERO, if danger { Color32::from_rgb(196, 43, 28) } else { p.chip_hover });
+            }
+            (resp.clicked(), fg)
+        };
+        let st = |c: Color32| Stroke::new(1.2, c);
+        // Half screen: left half, then right half, then back.
+        let half_tip = match mode {
+            WinMode::HalfLeft => tr("Metà destra dello schermo"),
+            WinMode::HalfRight => tr("Dimensione normale"),
+            _ => tr("Metà sinistra dello schermo"),
+        };
+        let (clicked, fg) = button(ui, half_b, "half", half_tip, false);
+        let box_r = Rect::from_center_size(half_b.center(), vec2(12.0, 10.0));
+        ui.painter().rect_stroke(box_r, CornerRadius::same(1), st(fg), StrokeKind::Middle);
+        let fill_r = match mode {
+            WinMode::HalfLeft => Rect::from_min_max(pos2(box_r.center().x, box_r.top()), box_r.max),
+            _ => Rect::from_min_max(box_r.min, pos2(box_r.center().x, box_r.bottom())),
+        };
+        ui.painter().rect_filled(fill_r, CornerRadius::ZERO, fg);
+        if clicked {
+            self.shared.set_mode(match mode {
+                WinMode::HalfLeft => WinMode::HalfRight,
+                WinMode::HalfRight => WinMode::Phone,
+                _ => WinMode::HalfLeft,
+            });
+        }
+        // Full screen / back to normal.
+        let full_tip = if mode == WinMode::Full { tr("Dimensione normale") } else { tr("Schermo intero") };
+        let (clicked, fg) = button(ui, full_b, "full", full_tip, false);
+        if mode == WinMode::Full {
+            let a = Rect::from_center_size(full_b.center() + vec2(-1.5, 1.5), vec2(9.0, 9.0));
+            ui.painter().rect_stroke(a, CornerRadius::same(1), st(fg), StrokeKind::Middle);
+            ui.painter().line_segment([a.left_top() + vec2(3.0, -3.0), a.right_top() + vec2(3.0, -3.0)], st(fg));
+            ui.painter().line_segment([a.right_top() + vec2(3.0, -3.0), a.right_bottom() + vec2(3.0, -3.0)], st(fg));
+        } else {
+            ui.painter().rect_stroke(Rect::from_center_size(full_b.center(), vec2(10.0, 10.0)), CornerRadius::same(1), st(fg), StrokeKind::Middle);
+        }
+        if clicked {
+            self.shared.set_mode(if mode == WinMode::Full { WinMode::Phone } else { WinMode::Full });
+        }
+        // Close: hides Scovo (it stays ready for double Ctrl; quit from the tray icon).
+        let (clicked, fg) = button(ui, close, "close", tr("Chiudi (Scovo resta pronto: doppio Ctrl)"), true);
+        let c = close.center();
+        ui.painter().line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], st(fg));
+        ui.painter().line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], st(fg));
+        if clicked {
+            self.close();
         }
     }
 
@@ -2554,9 +2697,9 @@ impl eframe::App for App {
         // Mica or Acrylic: decided again every 10 s (the charger may be unplugged).
         if self.mica.1.is_none_or(|t| t.elapsed().as_secs() >= 10) {
             let want = match self.engine.config().backdrop {
-                crate::config::Backdrop::Acrylic => false,
-                crate::config::Backdrop::Mica => true,
-                crate::config::Backdrop::Auto => crate::throttle::on_battery(),
+                crate::config::Backdrop::Auto => 0,
+                crate::config::Backdrop::Acrylic => 1,
+                crate::config::Backdrop::Mica => 2,
             };
             self.mica = (want, Some(std::time::Instant::now()));
         }
@@ -2635,28 +2778,31 @@ impl eframe::App for App {
             self.preview_open = cfg!(debug_assertions) && std::env::var("SCOVO_PREVIEW").is_ok();
             self.more_open = false;
             self.layout = Some(false);
-            if !self.query.is_empty() || !self.cats.is_empty() {
-                self.start_search();
-            }
+            // Also with an empty box: the start page lists the files opened lately.
+            self.start_search();
         }
         // Grow to the right for the preview, shrink back when it closes.
         let want = self.view == View::Search && self.preview_open && self.selected().is_some();
+        if self.layout != Some(want) && self.shared.mode() != WinMode::Phone {
+            // Half or full screen: the window keeps its place, the list makes room.
+            self.layout = Some(want);
+        }
         if self.layout != Some(want) {
             self.layout = Some(want);
             let base = self.shared.width();
             let w = if want { base * (1.0 + PREVIEW_RATIO) } else { base };
             if cfg!(windows) {
                 let z = zoom();
-                platform::place(self.shared.hwnd, w * z, HEIGHT * z, false);
+                platform::place(self.shared.hwnd, w * z, WIN_H * z, false);
             } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, HEIGHT)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, WIN_H)));
             }
         }
 
         // Hide when the user clicks elsewhere, like Spotlight.
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(false);
         let shown_at = self.shared.shown_at.load(Ordering::Relaxed);
-        if self.was_focused && !focused && now_ms().saturating_sub(shown_at) > 400 && now_ms() > shown_at {
+        if self.was_focused && !focused && self.shared.mode() == WinMode::Phone && now_ms().saturating_sub(shown_at) > 400 && now_ms() > shown_at {
             self.shared.hide();
         }
         self.was_focused = focused;
@@ -2710,15 +2856,27 @@ impl eframe::App for App {
             ctx.set_transform_layer(ui.layer_id(), egui::emath::TSTransform::IDENTITY);
         }
 
-        let full = ui.max_rect();
-        paint_backdrop(ui.painter(), full, &p);
+        let whole = ui.max_rect();
+        paint_backdrop(ui.painter(), whole, &p);
         let status = self.engine.status();
+        let title = Rect::from_min_size(whole.min, vec2(whole.width(), TITLE_H));
+        self.title_bar(ui, title, &p);
+        let full = Rect::from_min_max(pos2(whole.left(), title.bottom()), whole.max);
+        let mode = self.shared.mode();
 
         // The phone-sized column on the left; the preview fills the rest.
-        let col_w = (full.height() * self.shared.width() / HEIGHT).min(full.width());
+        // On half or full screen the list takes the window, or 40% of it
+        // with the preview open.
+        let col_w = if mode == WinMode::Phone {
+            (full.height() * self.shared.width() / HEIGHT).min(full.width())
+        } else if self.layout == Some(true) {
+            (full.width() * 0.4).clamp(MIN_WIDTH.min(full.width()), MAX_WIDTH.max(MIN_WIDTH)).min(full.width())
+        } else {
+            full.width()
+        };
         let col = Rect::from_min_size(full.min, vec2(col_w, full.height()));
         // Drag either side to change the width; it is kept for next time.
-        if self.layout != Some(true) {
+        if self.layout != Some(true) && mode == WinMode::Phone {
             self.resize_handles(ui, col);
         }
 
@@ -2849,9 +3007,27 @@ impl App {
         let capsule = header.shrink2(vec2(14.0, 11.0)).translate(vec2(0.0, 3.0));
         ui.painter().rect_filled(capsule, CornerRadius::same(14), p.chip);
         paint_magnifier(ui.painter(), pos2(capsule.left() + 20.0, capsule.center().y), p.text2);
-        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - 40.0, capsule.bottom() - 5.0));
+        let has_text = !self.query.is_empty();
+        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - if has_text { 72.0 } else { 40.0 }, capsule.bottom() - 5.0));
         // Star: save or forget this search (Ctrl+S).
         let star_r = Rect::from_center_size(pos2(capsule.right() - 22.0, capsule.center().y), vec2(28.0, 28.0));
+        // ×: empty the box (like Esc), back to the files opened lately.
+        let mut cleared = false;
+        if has_text {
+            let x_r = star_r.translate(vec2(-32.0, 0.0));
+            let x = ui.interact(x_r, ui.scope_id().with("clear-search"), Sense::click()).on_hover_text(tr("Cancella la ricerca"));
+            x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Cancella la ricerca")));
+            let c = x_r.center();
+            if x.hovered() {
+                ui.painter().circle_filled(c, 11.0, p.chip_hover);
+            }
+            let st = Stroke::new(1.8, if x.hovered() { p.text } else { p.text2 });
+            ui.painter().line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], st);
+            ui.painter().line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], st);
+            if x.clicked() {
+                cleared = true;
+            }
+        }
         if !self.query.trim().is_empty() {
             let star = ui.interact(star_r, ui.scope_id().with("star"), Sense::click());
             let on = crate::assist::is_saved(&self.query);
@@ -2881,6 +3057,10 @@ impl App {
                 .hint_text(RichText::new(tr("Cerca file e cartelle")).color(p.text3).size(19.0))
                 .desired_width(input_rect.width()),
         );
+        if cleared {
+            self.set_query(&ctx, "");
+            edit.request_focus();
+        }
         if self.shared.just_shown.swap(false, Ordering::Relaxed) {
             edit.request_focus();
             // Called from Explorer's "Cerca con Scovo qui": show that folder.
@@ -3237,7 +3417,7 @@ impl App {
             let mut child = ui.new_child(UiBuilder::new().max_rect(list_rect));
             let sel = self.sel;
             let scroll = std::mem::take(&mut self.scroll_to_sel);
-            let grouped = cfg.group;
+            let grouped = cfg.group && !(self.query.trim().is_empty() && self.cats.is_empty());
             let fuzzy = res.fuzzy;
             let exact = res.exact;
             let mut renaming = self.renaming.take();
@@ -3333,167 +3513,6 @@ impl App {
             self.grid_cols = grid_cols;
             if let Some(k) = sort_click {
                 self.set_sort(k);
-            }
-        } else if self.query.trim().is_empty() {
-            // Empty box: a start page. Examples for new users, files opened
-            // lately, folders used most, today's downloads, favourites,
-            // labels, saved searches (Alt+1..9) and recent ones.
-            if self.start_cache.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 10) {
-                self.start_cache = Some((std::time::Instant::now(), StartLists::load()));
-            }
-            let start = self.start_cache.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
-            let saved = crate::assist::saved();
-            let history = crate::assist::history();
-            let mut pick: Option<String> = None;
-            let mut clear = false;
-            let mut unsave: Option<String> = None;
-            let mut child = ui.new_child(UiBuilder::new().max_rect(list_rect.shrink2(vec2(10.0, 4.0))));
-            let tags = crate::tags::get();
-            let favs = tags.with(crate::tags::FAVORITE);
-            let labels: Vec<(String, usize)> = tags.all().into_iter().filter(|(t, _)| t != crate::tags::FAVORITE).collect();
-            let mut open: Option<String> = None;
-            egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
-                let heading = |ui: &mut egui::Ui, t: &'static str| {
-                    ui.label(RichText::new(tr(t)).size(13.0).color(p.text3).strong());
-                };
-                if history.len() < 5 {
-                    heading(ui, "Prova a cercare");
-                    ui.horizontal_wrapped(|ui| {
-                        for ex in EXAMPLES {
-                            let ex = tr(ex);
-                            if ui.add(egui::Button::new(RichText::new(ex).size(13.0).color(p.text)).fill(p.accent_soft).corner_radius(CornerRadius::same(11))).clicked() {
-                                pick = Some(ex.to_string());
-                            }
-                        }
-                    });
-                    ui.add(egui::Label::new(RichText::new(tr("Puoi scrivere come parli (\"pdf di ieri\") o usare i filtri: i filtri capiti compaiono come etichette sotto le icone. F1 per la guida.")).size(12.0).color(p.text3)).wrap());
-                    ui.add_space(10.0);
-                }
-                let file_row = |ui: &mut egui::Ui, path: &str, folder: bool| -> bool {
-                    let name = path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or(path).to_string();
-                    let b = ui.add(egui::Button::new(RichText::new(format!("        {name}")).size(14.0).color(p.text)).frame(false).min_size(vec2(ui.available_width(), 28.0)));
-                    let c = pos2(b.rect.left() + 12.0, b.rect.center().y);
-                    if folder {
-                        ui.painter().rect_filled(Rect::from_center_size(c + vec2(0.0, 1.0), vec2(12.0, 9.0)), CornerRadius::same(2), p.accent);
-                        ui.painter().rect_filled(Rect::from_min_size(c + vec2(-6.0, -6.0), vec2(5.0, 3.0)), CornerRadius::same(1), p.accent);
-                    } else {
-                        ui.painter().rect_stroke(Rect::from_center_size(c, vec2(9.0, 12.0)), CornerRadius::same(2), Stroke::new(1.3, p.text2), StrokeKind::Middle);
-                    }
-                    b.on_hover_text(path).clicked()
-                };
-                if !start.recent.is_empty() {
-                    heading(ui, "Aperti di recente");
-                    for f in &start.recent {
-                        if file_row(ui, f, false) {
-                            open = Some(f.clone());
-                        }
-                    }
-                    if ui.add(egui::Button::new(RichText::new(tr("Mostra tutti")).size(13.0).color(p.accent)).frame(false)).clicked() {
-                        pick = Some("recenti: ".into());
-                    }
-                    ui.add_space(10.0);
-                }
-                if !start.downloads.is_empty() {
-                    heading(ui, "Scaricati oggi");
-                    for f in &start.downloads {
-                        if file_row(ui, f, false) {
-                            open = Some(f.clone());
-                        }
-                    }
-                    ui.add_space(10.0);
-                }
-                if !start.folders.is_empty() {
-                    heading(ui, "Cartelle che usi di più");
-                    for f in &start.folders {
-                        if file_row(ui, f, true) {
-                            open = Some(f.clone());
-                        }
-                    }
-                    ui.add_space(10.0);
-                }
-                if !favs.is_empty() {
-                    ui.label(RichText::new(tr("Preferiti")).size(13.0).color(p.text3).strong());
-                    for f in favs.iter().take(12) {
-                        let name = std::path::Path::new(f).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone());
-                        let b = ui.add(egui::Button::new(RichText::new(format!("        {name}")).size(14.0).color(p.text)).frame(false).min_size(vec2(ui.available_width(), 28.0)));
-                        paint_star(ui.painter(), pos2(b.rect.left() + 12.0, b.rect.center().y), 6.5, true, p.accent);
-                        if b.clicked() {
-                            open = Some(f.clone());
-                        }
-                        let _ = b.on_hover_text(f);
-                    }
-                    if favs.len() > 12 && ui.add(egui::Button::new(RichText::new(tr("Mostra tutti")).size(13.0).color(p.accent)).frame(false)).clicked() {
-                        pick = Some("fav:".into());
-                    }
-                    ui.add_space(10.0);
-                }
-                if !labels.is_empty() {
-                    ui.label(RichText::new(tr("Etichette")).size(13.0).color(p.text3).strong());
-                    ui.horizontal_wrapped(|ui| {
-                        for (t, n) in &labels {
-                            if ui.button(format!("#{t}  {n}")).clicked() {
-                                pick = Some(format!("tag:{t}"));
-                            }
-                        }
-                    });
-                    ui.add_space(10.0);
-                }
-                if !saved.is_empty() {
-                    ui.label(RichText::new(tr("Ricerche salvate")).size(13.0).color(p.text3).strong());
-                    for (k, q) in saved.iter().enumerate() {
-                        let keys = if k < 9 { format!("Alt+{}", k + 1) } else { String::new() };
-                        let watched = crate::watched::is_watched(q);
-                        let pad = if watched { "             " } else { "        " };
-                        let b = ui.add(egui::Button::new(RichText::new(format!("{pad}{q}")).size(14.0).color(p.text)).frame(false).shortcut_text(keys).min_size(vec2(ui.available_width(), 28.0)));
-                        paint_star(ui.painter(), pos2(b.rect.left() + 12.0, b.rect.center().y), 6.5, true, p.accent);
-                        if watched {
-                            paint_bell(ui.painter(), pos2(b.rect.left() + 30.0, b.rect.center().y), 5.0, p.accent);
-                        }
-                        if b.clicked() {
-                            pick = Some(q.clone());
-                        }
-                        b.context_menu(|ui| {
-                            if ui.button(tr(if watched { "Non avvisarmi più" } else { "Avvisami dei nuovi file" })).clicked() {
-                                crate::watched::toggle(q);
-                                ui.close();
-                            }
-                            if ui.button(tr("Rimuovi dalle salvate")).clicked() {
-                                unsave = Some(q.clone());
-                                ui.close();
-                            }
-                        });
-                    }
-                    ui.add_space(10.0);
-                }
-                if !history.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr("Ricerche recenti")).size(13.0).color(p.text3).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(RichText::new(tr("Cancella")).size(12.5).color(p.text3)).frame(false)).clicked() {
-                                clear = true;
-                            }
-                        });
-                    });
-                    for q in history.iter().take(15) {
-                        if ui.add(egui::Button::new(RichText::new(q).size(14.0).color(p.text2)).frame(false).min_size(vec2(ui.available_width(), 28.0))).clicked() {
-                            pick = Some(q.clone());
-                        }
-                    }
-                }
-            });
-            if let Some(q) = unsave {
-                crate::assist::toggle_saved(&q);
-            }
-            if clear {
-                crate::assist::clear_history();
-            }
-            if let Some(q) = pick {
-                self.set_query(&ctx, &q);
-            }
-            if let Some(f) = open {
-                crate::recent::record(&f);
-                self.close();
-                platform::open(&f);
             }
         } else {
             let (title, sub) = empty_text(&self.query, &self.cats, status, self.results.as_ref());
@@ -3702,6 +3721,26 @@ impl App {
             return;
         }
         let Some((path, name, c, is_dir)) = self.selected().map(|i| (i.path.clone(), i.name.clone(), i.cat, i.is_dir)) else { return };
+        // A folder: browse it like Explorer; a file picked inside shows here.
+        if self.browse.as_ref().is_some_and(|b| b.root != path) {
+            self.browse = None;
+        }
+        if is_dir && self.browse.is_none() {
+            self.browse = Some(Browse::new(&path));
+        }
+        let browsing_file = self.browse.as_ref().and_then(|b| b.file.clone());
+        if self.browse.is_some() && browsing_file.is_none() {
+            self.folder_browser(ui, r, p);
+            return;
+        }
+        let (path, name, c, is_dir) = match browsing_file {
+            Some(f) => {
+                let n = std::path::Path::new(&f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let cat = crate::category::of_name(&n);
+                (f, n, cat, false)
+            }
+            None => (path, name, c, is_dir),
+        };
         // Another file selected: stop what was playing.
         if self.player.as_ref().is_some_and(|pl| pl.path != path) {
             self.player = None;
@@ -3732,10 +3771,24 @@ impl App {
         if button(ui, "−", "out", &mut x) {
             zoom /= 1.25;
         }
-        let mut job = LayoutJob::simple(name.clone(), FontId::new(16.0, theme::bold()), p.text, (x - bar.left() - 8.0).max(40.0));
+        let mut title_x = bar.left();
+        if self.browse.as_ref().is_some_and(|b| b.file.is_some()) {
+            // "‹": back to the folder list.
+            let br = Rect::from_min_size(pos2(bar.left(), bar.center().y - 13.0), vec2(30.0, 26.0));
+            let resp = ui.interact(br, ui.scope_id().with("browse-back-file"), Sense::click()).on_hover_text(tr("Torna alla cartella"));
+            ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { p.chip_hover } else { p.chip });
+            ui.painter().text(br.center(), Align2::CENTER_CENTER, "‹", FontId::new(18.0, theme::bold()), p.text);
+            if resp.clicked() {
+                if let Some(b) = self.browse.as_mut() {
+                    b.file = None;
+                }
+            }
+            title_x = br.right() + 8.0;
+        }
+        let mut job = LayoutJob::simple(name.clone(), FontId::new(16.0, theme::bold()), p.text, (x - title_x - 8.0).max(40.0));
         job.wrap.max_rows = 2;
         let g = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(bar.left(), bar.center().y - g.size().y / 2.0), g, p.text);
+        ui.painter().galley(pos2(title_x, bar.center().y - g.size().y / 2.0), g, p.text);
 
         // Second row: open / show in folder on the left, page or match counter on the right.
         let tools = Rect::from_min_size(pos2(r.left(), bar.bottom() + 2.0), vec2(r.width(), 28.0));
@@ -3865,6 +3918,99 @@ impl App {
         self.preview_tools(ui, tools, counter, hits_n, p);
     }
 
+    /// A folder in the preview pane, like Explorer: its folders and files
+    /// with Windows icons. Click a folder to go in, a file to preview it,
+    /// double click to open; "‹" goes up.
+    fn folder_browser(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        let Some(b) = self.browse.as_mut() else { return };
+        b.load();
+        let title_h = 40.0;
+        let bar = Rect::from_min_size(r.min, vec2(r.width(), title_h));
+        let mut x = bar.left();
+        let mut go: Option<String> = None;
+        let up = std::path::Path::new(&b.cur).parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty());
+        if let Some(up) = &up {
+            let br = Rect::from_min_size(pos2(x, bar.center().y - 13.0), vec2(30.0, 26.0));
+            let resp = ui.interact(br, ui.scope_id().with("browse-up"), Sense::click()).on_hover_text(tr("Cartella superiore"));
+            ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { p.chip_hover } else { p.chip });
+            ui.painter().text(br.center(), Align2::CENTER_CENTER, "‹", FontId::new(18.0, theme::bold()), p.text);
+            if resp.clicked() {
+                go = Some(up.clone());
+            }
+            x = br.right() + 8.0;
+        }
+        let name = std::path::Path::new(&b.cur).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| b.cur.clone());
+        let mut job = LayoutJob::simple(name, FontId::new(16.0, theme::bold()), p.text, (bar.right() - x - 8.0).max(40.0));
+        job.wrap.max_rows = 1;
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(x, bar.center().y - g.size().y / 2.0), g, p.text);
+        // Path and counts under the title.
+        let info = Rect::from_min_size(pos2(r.left(), bar.bottom()), vec2(r.width(), 22.0));
+        let font = FontId::proportional(12.5);
+        let path_txt = elide_middle(ui.painter(), &b.cur, font.clone(), (r.width() - 110.0).max(60.0));
+        let count = format!("{}  ·  {} {}", path_txt, b.entries.len(), tr("elementi"));
+        ui.painter().text(pos2(info.left() + 2.0, info.center().y), Align2::LEFT_CENTER, count, font, p.text3);
+        let body = Rect::from_min_max(pos2(r.left(), info.bottom() + 4.0), r.max);
+        ui.painter().rect_filled(body, CornerRadius::same(12), p.chip);
+        let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink(6.0)));
+        let mut open: Option<String> = None;
+        let mut show_file: Option<String> = None;
+        let now = chrono::Local::now();
+        let en = crate::i18n::is_english();
+        egui::ScrollArea::vertical().id_salt(("browse", &b.cur)).auto_shrink(false).show(&mut child, |ui| {
+            if b.entries.is_empty() {
+                ui.add_space(20.0);
+                ui.label(RichText::new(if b.error { tr("Impossibile aprire questa cartella") } else { tr("Cartella vuota") }).color(p.text3));
+            }
+            for e in &b.entries {
+                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(row, CornerRadius::same(7), p.chip_hover);
+                }
+                let icon = Rect::from_min_size(pos2(row.left() + 6.0, row.center().y - 12.0), vec2(24.0, 24.0));
+                let cat = if e.is_dir { crate::category::FOLDER } else { crate::category::of_name(&e.name) };
+                draw_icon(ui.painter(), icon, cat, if e.is_dir { "" } else { extension(&e.name) }, &e.path, e.is_dir);
+                let right = if e.is_dir {
+                    String::new()
+                } else {
+                    let d = e.modified.map(|m| relative_date(m, now, en)).unwrap_or_default();
+                    format!("{}   {d}", human_size(e.size))
+                };
+                let rg = ui.painter().layout_no_wrap(right, FontId::proportional(12.0), p.text3);
+                let rx = row.right() - rg.size().x - 8.0;
+                ui.painter().galley(pos2(rx, row.center().y - rg.size().y / 2.0), rg, p.text3);
+                let mut job = LayoutJob::simple(e.name.clone(), FontId::proportional(14.0), p.text, (rx - icon.right() - 18.0).max(40.0));
+                job.wrap.max_rows = 1;
+                let ng = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(icon.right() + 10.0, row.center().y - ng.size().y / 2.0), ng, p.text);
+                let resp = resp.on_hover_text(&e.path);
+                if resp.double_clicked() {
+                    open = Some(e.path.clone());
+                } else if resp.clicked() {
+                    if e.is_dir {
+                        go = Some(e.path.clone());
+                    } else {
+                        show_file = Some(e.path.clone());
+                    }
+                }
+            }
+        });
+        if let Some(d) = go {
+            b.cur = d;
+            b.loaded = None;
+        }
+        if let Some(f) = show_file {
+            b.file = Some(f);
+        }
+        if let Some(f) = open {
+            crate::recent::record(&f);
+            platform::open(&f);
+            self.close();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
     /// Buttons under the preview title: open, show in folder, page or match counter.
     fn preview_tools(&mut self, ui: &mut egui::Ui, r: Rect, counter: Option<String>, hits: usize, p: &Palette) {
         let ctx = ui.ctx().clone();
@@ -3882,6 +4028,17 @@ impl App {
         };
         let (open, x) = pill(ui, r.left(), tr("Apri"), "open", false, true);
         let (reveal, _) = pill(ui, x, tr("Mostra nella cartella"), "reveal", false, true);
+        if let Some(f) = self.browse.as_ref().and_then(|b| b.file.clone()) {
+            if open {
+                crate::recent::record(&f);
+                platform::open(&f);
+                return;
+            }
+            if reveal {
+                platform::reveal(&f);
+                return;
+            }
+        }
         if open {
             self.act(&ctx, RowAction::Open);
             return;
@@ -4234,7 +4391,7 @@ impl App {
                     switch(ui, &mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"), p);
                     if cfg!(windows) {
                         use crate::config::Backdrop;
-                        pick(ui, tr("Effetto"), &mut cfg.backdrop, &[(Backdrop::Auto, tr("Automatico (Mica a batteria)")), (Backdrop::Acrylic, tr("Acrylic: più trasparente")), (Backdrop::Mica, tr("Mica: consuma meno (Windows 11)"))]);
+                        pick(ui, tr("Effetto"), &mut cfg.backdrop, &[(Backdrop::Auto, tr("Vetro trasparente")), (Backdrop::Acrylic, tr("Acrylic: vetro smerigliato")), (Backdrop::Mica, tr("Mica: consuma meno (Windows 11)"))]);
                     }
                 });
                 group(ui, tr("Testo e righe"), p, |ui| {
@@ -4244,6 +4401,9 @@ impl App {
                     switch(ui, &mut cfg.tile_labels, tr("Nomi sotto le icone dei tipi di file"), p);
                     switch(ui, &mut cfg.key_bar, tr("Riga con i tasti utili sotto i risultati"), p);
                     switch(ui, &mut cfg.columns, tr("Colonne (nome, cartella, data, dimensione, tipo) quando la finestra è larga"), p);
+                });
+                group(ui, tr("Anteprima"), p, |ui| {
+                    switch(ui, &mut cfg.office_pages, tr("Word, Excel, PowerPoint e Visio impaginati come i PDF (usa Office o LibreOffice del PC, la prima volta qualche secondo)"), p);
                 });
                 group(ui, tr("Finestra"), p, |ui| {
                     ui.label(tr("Larghezza della finestra"));
@@ -5058,20 +5218,28 @@ fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove
 }
 
 #[cfg(windows)]
-fn apply_glass(frame: &eframe::Frame, dark: bool, mica: bool) {
-    use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
+fn apply_glass(frame: &eframe::Frame, dark: bool, kind: u8) {
+    use window_vibrancy::{apply_acrylic, apply_blur, apply_mica, clear_acrylic, clear_blur, clear_mica};
     let _ = clear_acrylic(frame);
     let _ = clear_mica(frame);
-    // Mica exists from Windows 11 on; elsewhere Acrylic stays.
-    if mica && apply_mica(frame, Some(dark)).is_ok() {
+    let _ = clear_blur(frame);
+    // Mica exists from Windows 11 on; elsewhere the clear glass is used.
+    if kind == 2 && apply_mica(frame, Some(dark)).is_ok() {
         return;
     }
-    let tint = if dark { (20, 20, 26, 90) } else { (240, 240, 245, 80) };
-    let _ = apply_acrylic(frame, Some(tint));
+    if kind == 1 {
+        let tint = if dark { (20, 20, 26, 60) } else { (240, 240, 245, 50) };
+        if apply_acrylic(frame, Some(tint)).is_ok() {
+            return;
+        }
+    }
+    // Clear glass: Windows only blurs what is behind; the tint is painted
+    // by Scovo itself, so the window really is see-through.
+    let _ = apply_blur(frame, Some((0, 0, 0, 0)));
 }
 
 #[cfg(not(windows))]
-fn apply_glass(_: &eframe::Frame, _: bool, _: bool) {}
+fn apply_glass(_: &eframe::Frame, _: bool, _: u8) {}
 
 fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
@@ -5370,8 +5538,6 @@ fn fit_rect(size: egui::Vec2, area: Rect) -> Rect {
     let scale = (area.width() / size.x).min(area.height() / size.y).min(2.0);
     Rect::from_center_size(area.center(), size * scale)
 }
-
-/// Small on/off switch with a label; returns the clickable response.
 
 /// Sort buttons on the left, group and preview switches on the right.
 enum BarClick {
@@ -6043,57 +6209,6 @@ fn highlight(name: &str, terms: &[String], p: &Palette) -> LayoutJob {
     job
 }
 
-/// Shortens a path from the left ("…\Progetti\2026") so the end stays visible.
-/// Example searches on the start page, until the user has made a few.
-const EXAMPLES: &[&str] = &["pdf di ieri", "fattura 2026", "foto della settimana", "size:>100mb", "ext:docx"];
-
-/// What the start page lists before anything is typed.
-#[derive(Clone, Default)]
-struct StartLists {
-    recent: Vec<String>,
-    folders: Vec<String>,
-    downloads: Vec<String>,
-}
-
-impl StartLists {
-    fn load() -> StartLists {
-        let r = crate::recent::get();
-        // Skip files that are gone; network paths are not checked (they can be slow).
-        let here = |p: &String| p.starts_with("\\\\") || std::path::Path::new(p).exists();
-        StartLists {
-            recent: r.latest(24).into_iter().filter(here).take(6).collect(),
-            folders: r.top_folders(8).into_iter().map(|(f, _)| f).filter(here).take(4).collect(),
-            downloads: downloads_today(6),
-        }
-    }
-}
-
-/// Files that arrived in Downloads today, newest first (not half-finished ones).
-fn downloads_today(n: usize) -> Vec<String> {
-    use chrono::{Local, TimeZone};
-    let Some(dir) = crate::cleanup::downloads_dir() else { return Vec::new() };
-    let Some(midnight) = Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|d| Local.from_local_datetime(&d).single()) else { return Vec::new() };
-    let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs(midnight.timestamp().max(0) as u64);
-    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
-    let mut v: Vec<(std::time::SystemTime, String)> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            if [".crdownload", ".part", ".partial", ".tmp", ".download"].iter().any(|x| name.ends_with(x)) || name == "desktop.ini" {
-                return None;
-            }
-            let md = e.metadata().ok()?;
-            if md.is_dir() {
-                return None;
-            }
-            let m = md.modified().ok()?;
-            (m >= since).then(|| (m, e.path().to_string_lossy().into_owned()))
-        })
-        .collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
-    v.into_iter().take(n).map(|(_, p)| p).collect()
-}
-
 /// `C:\…\Fatture\2026`: keeps the drive and as many of the last folders
 /// as fit, so both ends of the path stay readable.
 fn elide_middle(painter: &egui::Painter, s: &str, font: FontId, max_w: f32) -> String {
@@ -6228,6 +6343,13 @@ fn relative_date(ms: i64, now: chrono::DateTime<chrono::Local>, en: bool) -> Str
 
 fn meta_text(res: Option<&Results>, query: &str, cats: &[u8]) -> String {
     match res {
+        Some(r) if query.trim().is_empty() && cats.is_empty() => {
+            if r.items.is_empty() {
+                String::new()
+            } else {
+                tr("Aperti di recente").into()
+            }
+        }
         Some(r) if !query.trim().is_empty() || !cats.is_empty() => {
             let n = if r.total == 1 { format!("1 {}", tr("risultato")) } else { format!("{} {}", thousands(r.total as u64), tr("risultati")) };
             match &r.note {
@@ -6972,5 +7094,62 @@ impl App {
             }
             Err(e) => self.toast(ctx, format!("{}: {e}", f.display())),
         }
+    }
+}
+
+/// One entry of a folder shown in the preview pane.
+struct BrowseEntry {
+    name: String,
+    path: String,
+    is_dir: bool,
+    size: u64,
+    modified: Option<i64>,
+}
+
+/// Browsing a folder in the preview pane.
+struct Browse {
+    /// The selected result the browsing started from.
+    root: String,
+    /// The folder shown now.
+    cur: String,
+    /// A file picked in it, previewed instead of the list.
+    file: Option<String>,
+    entries: Vec<BrowseEntry>,
+    /// Which folder `entries` belongs to, and when it was read.
+    loaded: Option<(String, std::time::Instant)>,
+    error: bool,
+}
+
+impl Browse {
+    fn new(root: &str) -> Self {
+        Browse { root: root.to_string(), cur: root.to_string(), file: None, entries: Vec::new(), loaded: None, error: false }
+    }
+
+    /// Reads the folder (again every few seconds, so new files appear).
+    fn load(&mut self) {
+        if self.loaded.as_ref().is_some_and(|(d, t)| d == &self.cur && t.elapsed().as_secs() < 3) {
+            return;
+        }
+        self.loaded = Some((self.cur.clone(), std::time::Instant::now()));
+        let rd = std::fs::read_dir(&self.cur);
+        self.error = rd.is_err();
+        let mut v: Vec<BrowseEntry> = rd
+            .map(|rd| {
+                rd.flatten()
+                    .take(5000)
+                    .filter_map(|e| {
+                        let m = e.metadata().ok()?;
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db") {
+                            return None;
+                        }
+                        Some(BrowseEntry { path: e.path().to_string_lossy().into_owned(), is_dir: m.is_dir(), size: m.len(), modified: Some(crate::index::mtime_ms(&m)).filter(|&t| t != 0), name })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Folders first, then files, by name, as in Explorer.
+        v.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        self.entries = v;
     }
 }
