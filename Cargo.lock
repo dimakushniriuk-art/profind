@@ -4872,7 +4872,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scovo"
-version = "0.2.10"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "candle-core",
@@ -4923,6 +4923,20 @@ dependencies = [
  "windows-sys 0.101.0",
  "winresource",
  "zip",
+]
+
+[[package]]
+name = "scovo-setup"
+version = "1.0.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "image",
+ "rfd",
+ "window-vibrancy",
+ "windows",
+ "windows-sys 0.101.0",
+ "winresource",
 ]
 
 [[package]]

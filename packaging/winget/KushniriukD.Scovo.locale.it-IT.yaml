@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 PackageIdentifier: KushniriukD.Scovo
-PackageVersion: 0.2.0
+PackageVersion: 1.0.0
 PackageLocale: it-IT
 Publisher: Kushniriuk D.
 Author: Kushniriuk D.
@@ -16,6 +16,6 @@ Tags:
   - file-search
   - everything
   - rust
-ReleaseNotesUrl: https://github.com/dimakushniriuk-art/profind/releases/tag/v0.2.0
+ReleaseNotesUrl: https://github.com/dimakushniriuk-art/profind/releases/tag/v1.0.0
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0

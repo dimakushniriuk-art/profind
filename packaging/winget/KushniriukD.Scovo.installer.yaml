@@ -1,16 +1,25 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 PackageIdentifier: KushniriukD.Scovo
-PackageVersion: 0.2.0
-InstallerType: portable
-Commands:
-  - scovo
+PackageVersion: 1.0.0
+InstallerType: exe
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+InstallerSwitches:
+  Silent: --silent --no-launch
+  SilentWithProgress: --silent --no-launch
+  InstallLocation: --dir "<INSTALLPATH>"
+UpgradeBehavior: install
+ProductCode: Scovo
 MinimumOSVersion: 10.0.19045.0
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/dimakushniriuk-art/profind/releases/download/v0.2.0/Scovo-x64.exe
-    InstallerSha256: <SHA256 da Scovo-x64.exe.sha256>
+    InstallerUrl: https://github.com/dimakushniriuk-art/profind/releases/download/v1.0.0/Scovo-Setup-x64.exe
+    InstallerSha256: <SHA256 da Scovo-Setup-x64.exe.sha256>
   - Architecture: arm64
-    InstallerUrl: https://github.com/dimakushniriuk-art/profind/releases/download/v0.2.0/Scovo-arm64.exe
-    InstallerSha256: <SHA256 da Scovo-arm64.exe.sha256>
+    InstallerUrl: https://github.com/dimakushniriuk-art/profind/releases/download/v1.0.0/Scovo-Setup-arm64.exe
+    InstallerSha256: <SHA256 da Scovo-Setup-arm64.exe.sha256>
 ManifestType: installer
 ManifestVersion: 1.10.0

@@ -1,0 +1,30 @@
+Scovo - versione portatile
+Creato da Kushniriuk D. - licenza MIT
+
+Come si usa
+1. Copia la cartella "Scovo" dove vuoi: sul PC o su una chiavetta USB.
+2. Apri Scovo.exe. Non serve installare niente.
+3. Al primo avvio Scovo chiede dove cercare. Poi lo richiami con doppio Ctrl.
+
+Impostazioni e indice restano in questa cartella, accanto a Scovo.exe
+(Scovo.toml e la cartella Scovo-data). Su una chiavetta l'indice è
+separato per ogni PC; impostazioni, preferiti ed etichette sono condivisi.
+
+Per toglierlo basta eliminare la cartella. Se avevi attivato "Avvia con
+Windows" o il menu "Cerca con Scovo qui", spegnili prima dalle
+impostazioni di Scovo.
+
+Windows SmartScreen: finché Scovo non è firmato, al primo avvio Windows
+può mostrare "Windows ha protetto il PC". Premi "Ulteriori informazioni"
+e poi "Esegui comunque".
+
+------------------------------------------------------------------
+
+Scovo - portable version
+Created by Kushniriuk D. - MIT license
+
+Copy the "Scovo" folder anywhere (PC or USB stick) and open Scovo.exe.
+Nothing to install. Settings and index stay next to Scovo.exe.
+To remove it, delete the folder.
+
+https://github.com/dimakushniriuk-art/profind
