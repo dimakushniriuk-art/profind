@@ -165,6 +165,100 @@ enum RowAction {
     /// Takes the Open/Save window that was in front to this folder (or to
     /// this file's folder, with its name filled in).
     ToDialog,
+    /// Puts the text inside the file (OCR for pictures) on the clipboard.
+    CopyText,
+    /// The few sentences that say the most, picked from the file's text.
+    Summary,
+    /// Adds to (or takes out of) the temporary basket.
+    Basket,
+}
+
+/// One line of the Ctrl+K action panel.
+#[derive(Clone, Copy)]
+enum PaletteCmd {
+    /// Same as pressing these keys.
+    Keys(Modifiers, Key),
+    /// An action on the selected (or marked) results.
+    Row(fn() -> RowAction),
+    BasketShow,
+    BasketClear,
+}
+
+/// Entries of the Ctrl+K panel: label, keys shown, command, needs a result.
+fn palette_entries(marked: usize, basket: usize) -> Vec<(String, &'static str, PaletteCmd, bool)> {
+    use PaletteCmd::*;
+    const C: Modifiers = Modifiers::COMMAND;
+    let mut v: Vec<(String, &'static str, PaletteCmd, bool)> = vec![
+        (tr("Apri").into(), "Invio", Row(|| RowAction::Open), true),
+        (tr("Mostra nella cartella").into(), "Ctrl+Invio", Row(|| RowAction::Reveal), true),
+        (tr("Apri con…").into(), "Shift+Invio", Row(|| RowAction::OpenWith), true),
+        (tr("Anteprima").into(), "Spazio", Keys(C, Key::Y), true),
+        (tr("Copia percorso").into(), "Ctrl+C", Row(|| RowAction::Copy), true),
+        (tr("Copia file").into(), "Ctrl+Shift+C", Row(|| RowAction::CopyFile), true),
+        (tr("Taglia file").into(), "Ctrl+Shift+X", Row(|| RowAction::CutFile), true),
+        (tr("Copia in…").into(), "Ctrl+Shift+K", Row(|| RowAction::CopyTo), true),
+        (tr("Sposta in…").into(), "Ctrl+Shift+M", Row(|| RowAction::MoveTo), true),
+        (tr("Copia il testo del file").into(), "Ctrl+Shift+E", Row(|| RowAction::CopyText), true),
+        (tr("Riassunto del file").into(), "Ctrl+Shift+U", Row(|| RowAction::Summary), true),
+        (tr("Aggiungi alla raccolta temporanea").into(), "Ctrl+B", Row(|| RowAction::Basket), true),
+        (tr("Comprimi in ZIP").into(), "Ctrl+Shift+Z", Row(|| RowAction::Zip), true),
+        (tr("Rinomina").into(), "F2", Row(|| RowAction::Rename), true),
+        (tr("Rinomina in blocco…").into(), "Ctrl+Shift+R", Row(|| RowAction::BulkRename), true),
+        (tr("Sposta nel cestino").into(), "Shift+Canc", Row(|| RowAction::Recycle), true),
+        (tr("Elimina in modo sicuro…").into(), "Ctrl+Shift+Canc", Row(|| RowAction::Shred), true),
+        (tr("Aggiungi ai preferiti").into(), "Ctrl+D", Row(|| RowAction::Favorite), true),
+        (tr("Etichette…").into(), "Ctrl+T", Row(|| RowAction::Tags), true),
+        (tr("Aggiungi a raccolta…").into(), "Ctrl+Shift+A", Row(|| RowAction::Collection), true),
+        (tr("Trova simili").into(), "Ctrl+Shift+S", Row(|| RowAction::Similar), true),
+        (tr("Apri nel terminale").into(), "Ctrl+Shift+T", Row(|| RowAction::Terminal), true),
+        (tr("Proprietà").into(), "Alt+Invio", Row(|| RowAction::Properties), true),
+    ];
+    if cfg!(windows) {
+        v.push((tr("Condividi…").into(), "", Row(|| RowAction::Share), true));
+    }
+    if marked == 2 {
+        v.insert(4, (tr("Confronta i due file").into(), "", Row(|| RowAction::Compare), true));
+    }
+    if basket > 0 {
+        v.push((format!("{} ({basket})", tr("Mostra la raccolta temporanea")), "", BasketShow, false));
+        v.push((tr("Svuota la raccolta temporanea").into(), "", BasketClear, false));
+    }
+    v.extend([
+        (tr("Salva la ricerca").into(), "Ctrl+S", Keys(C, Key::S), false),
+        (tr("Griglia di miniature / elenco").into(), "Ctrl+G", Keys(C, Key::G), false),
+        (tr("Annulla l'ultima operazione").into(), "Ctrl+Z", Keys(C, Key::Z), false),
+        (tr("Sblocca / blocca le cartelle private").into(), "Ctrl+L", Keys(C, Key::L), false),
+        (tr("Impostazioni").into(), "Ctrl+,", Keys(C, Key::Comma), false),
+        (tr("Guida e scorciatoie").into(), "F1", Keys(Modifiers::NONE, Key::F1), false),
+    ]);
+    v
+}
+
+/// Lines of `entries` whose label has every word of `filter` (any order).
+fn palette_filter(labels: &[String], filter: &str) -> Vec<usize> {
+    let words: Vec<String> = filter.split_whitespace().map(|w| w.to_lowercase()).collect();
+    labels.iter().enumerate().filter(|(_, l)| {
+        let l = l.to_lowercase();
+        words.iter().all(|w| l.contains(w.as_str()))
+    }).map(|(k, _)| k).collect()
+}
+
+/// The text in a file: what the content index reads (OCR for pictures
+/// when Windows has it), otherwise the bytes when they are text.
+fn file_text(p: &str) -> Option<String> {
+    let path = std::path::Path::new(p);
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ocr = crate::ocr::available();
+    if crate::extract::supported(&ext, ocr) {
+        return crate::extract::extract(path, ocr).filter(|t| !t.trim().is_empty());
+    }
+    let bytes = std::fs::read(p).ok()?;
+    let head = &bytes[..bytes.len().min(8192)];
+    if head.contains(&0) {
+        return None;
+    }
+    let t = String::from_utf8_lossy(&bytes[..bytes.len().min(16 << 20)]).into_owned();
+    (!t.trim().is_empty()).then_some(t)
 }
 
 /// "Copia percorso come": label and how to write the path.
@@ -312,6 +406,19 @@ pub struct App {
     can_update: Option<bool>,
     /// The keyboard shortcuts page (F1 or "?").
     help_open: bool,
+    /// Ctrl+K panel: filter text and selected line.
+    palette: Option<(String, usize)>,
+    /// Chosen in the panel, run on the next keyboard pass.
+    palette_pick: Option<PaletteCmd>,
+    /// Files put aside to copy, move or zip together later.
+    basket: Vec<String>,
+    basket_list: bool,
+    /// When set, the next action works on these paths instead of the selection.
+    act_on: Option<Vec<String>>,
+    /// Text read in the background, to put on the clipboard.
+    copy_out: Arc<Mutex<Option<String>>>,
+    /// File name and its summary (None while it is being read).
+    summary: Arc<Mutex<Option<(String, Option<Vec<String>>)>>>,
     /// Settings page shown: 0 general, 1 index, 2 contents, 3 results, 4 about.
     settings_tab: u8,
     /// First-run steps: which one, and the start-with-Windows answer.
@@ -438,6 +545,17 @@ impl App {
             width_drag: None,
             can_update: None,
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
+            palette: (cfg!(debug_assertions) && std::env::var("SCOVO_PALETTE").is_ok()).then(Default::default),
+            palette_pick: None,
+            basket: if cfg!(debug_assertions) { std::env::var("SCOVO_BASKET").map(|v| v.split('|').map(String::from).collect()).unwrap_or_default() } else { Vec::new() },
+            basket_list: false,
+            act_on: None,
+            copy_out: Default::default(),
+            summary: Arc::new(Mutex::new(if cfg!(debug_assertions) {
+                std::env::var("SCOVO_SUMMARY").ok().map(|p| (file_name(&p), Some(file_text(&p).map(|t| crate::summary::summarize(&t, 5)).unwrap_or_default())))
+            } else {
+                None
+            })),
             settings_tab: if cfg!(debug_assertions) { std::env::var("SCOVO_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(SETTINGS_HOME) } else { SETTINGS_HOME },
             welcome_step: 0,
             welcome_autostart: None,
@@ -600,12 +718,19 @@ impl App {
     }
 
     fn act(&mut self, ctx: &egui::Context, a: RowAction) {
-        let Some(it) = self.selected() else { return };
-        let path = it.path.clone();
-        let name = it.name.clone();
-        let it_dir = it.dir.clone();
-        let it_is_dir = it.is_dir;
-        let targets = self.targets();
+        let over = self.act_on.take();
+        let (path, name, it_dir, it_is_dir) = match &over {
+            Some(t) => {
+                let Some(p) = t.first() else { return };
+                let dir = std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                (p.clone(), file_name(p), dir, std::path::Path::new(p).is_dir())
+            }
+            None => {
+                let Some(it) = self.selected() else { return };
+                (it.path.clone(), it.name.clone(), it.dir.clone(), it.is_dir)
+            }
+        };
+        let targets = over.unwrap_or_else(|| self.targets());
         let many = targets.len() > 1;
         let what = if many { format!("{} {}", targets.len(), tr("elementi")) } else { name.clone() };
         match a {
@@ -767,6 +892,9 @@ impl App {
                         };
                         crate::undo::push(format!("{verb} {dir}: {what}"), op);
                         if mv {
+                            for b in self.basket.iter_mut().filter(|b| targets.contains(b)) {
+                                *b = dest(b);
+                            }
                             let sep = if dir.ends_with(['\\', '/']) { "" } else { std::path::MAIN_SEPARATOR_STR };
                             if let Some(r) = &mut self.results {
                                 for it in r.items.iter_mut().filter(|i| targets.contains(&i.path)) {
@@ -803,6 +931,52 @@ impl App {
                 self.toast(ctx, format!("{what}: {}", tr(if on { "aggiunto ai preferiti" } else { "tolto dai preferiti" })));
             }
             RowAction::Tags => self.tag_edit = Some((targets, String::new())),
+            RowAction::Basket => {
+                if targets.iter().all(|t| self.basket.contains(t)) {
+                    self.basket.retain(|b| !targets.contains(b));
+                    self.toast(ctx, format!("{what}: {}", tr("tolto dalla raccolta temporanea")));
+                } else {
+                    for t in targets {
+                        if !self.basket.contains(&t) {
+                            self.basket.push(t);
+                        }
+                    }
+                    self.toast(ctx, format!("{what} · {} ({})", tr("nella raccolta temporanea"), self.basket.len()));
+                }
+            }
+            RowAction::CopyText => {
+                if it_is_dir {
+                    return self.toast(ctx, tr("Le cartelle non hanno testo da copiare").to_string());
+                }
+                self.toast(ctx, format!("{} {name}…", tr("Lettura del testo di")));
+                let (out, toast, c) = (self.copy_out.clone(), self.bg_toast.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let msg = match file_text(&path) {
+                        Some(t) => {
+                            let n = t.split_whitespace().count();
+                            *out.lock() = Some(t);
+                            format!("{name} · {} {} {}", tr("testo copiato"), thousands(n as u64), tr("parole"))
+                        }
+                        None => format!("{name}: {}", tr("nessun testo da copiare")),
+                    };
+                    *toast.lock() = Some(msg);
+                    c.request_repaint();
+                });
+            }
+            RowAction::Summary => {
+                if it_is_dir {
+                    return self.toast(ctx, tr("Scegli un file, non una cartella").to_string());
+                }
+                *self.summary.lock() = Some((name.clone(), None));
+                let (out, c) = (self.summary.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let lines = file_text(&path).map(|t| crate::summary::summarize(&t, 5)).unwrap_or_default();
+                    if let Some(s) = out.lock().as_mut().filter(|s| s.0 == name) {
+                        s.1 = Some(lines);
+                    }
+                    c.request_repaint();
+                });
+            }
         }
     }
 
@@ -1733,11 +1907,11 @@ impl App {
     /// Every keyboard shortcut, grouped.
     fn help_window(&mut self, ctx: &egui::Context, p: &Palette) {
         const GROUPS: &[(&str, &[(&str, &str)])] = &[
-            ("Finestra", &[("Ctrl Ctrl", "Mostra o nasconde Scovo"), ("Esc", "Chiude (o annulla la selezione)"), ("F1  ·  ?", "Questa pagina")]),
+            ("Finestra", &[("Ctrl Ctrl", "Mostra o nasconde Scovo"), ("Ctrl+K", "Tutte le azioni, cercandole per nome"), ("Esc", "Chiude (o annulla la selezione)"), ("F1  ·  ?", "Questa pagina")]),
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
             ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("→ · ←", "Entra nella cartella / torna su"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
-            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta"), ("Ctrl+Shift+Canc", "Elimina in modo sicuro"), ("Ctrl+L", "Sblocca / blocca le cartelle private")]),
+            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta"), ("Ctrl+Shift+Canc", "Elimina in modo sicuro"), ("Ctrl+L", "Sblocca / blocca le cartelle private"), ("Ctrl+B", "Aggiungi alla raccolta temporanea"), ("Ctrl+Shift+E", "Copia il testo del file"), ("Ctrl+Shift+U", "Riassunto del file")]),
             ("Vista", &[("Ctrl (tenuto premuto)", "Mostra le scorciatoie con Ctrl"), ("Ctrl+G", "Griglia di miniature / elenco"), ("← → ↑ ↓", "Nella griglia: muove tra le miniature"), ("Ctrl+,", "Impostazioni")]),
         ];
         let mut open = true;
@@ -1895,6 +2069,28 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        let mut picked_row = None;
+        match self.palette_pick.take() {
+            Some(PaletteCmd::Keys(m, key)) => ctx.input_mut(|i| {
+                let modifiers = Modifiers { ctrl: m.command || m.ctrl, command: m.command || m.ctrl, ..m };
+                i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+            }),
+            Some(PaletteCmd::Row(f)) => picked_row = Some(f()),
+            Some(PaletteCmd::BasketShow) => self.basket_list = true,
+            Some(PaletteCmd::BasketClear) => self.basket.clear(),
+            None => {}
+        }
+        if self.view == View::Search && self.renaming.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+            self.palette = if self.palette.is_some() { None } else { Some(Default::default()) };
+        }
+        if self.palette.is_some() {
+            return; // the panel has the keyboard
+        }
+        if let Some(a) = picked_row {
+            if self.view == View::Search && (self.selected().is_some() || !self.marked.is_empty()) {
+                self.act(ctx, a);
+            }
+        }
         if self.renaming.is_some() {
             let (enter, esc) = ctx.input_mut(|i| {
                 (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape))
@@ -2069,6 +2265,15 @@ impl App {
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A) {
                 action = Some(RowAction::Collection);
             }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::E) {
+                action = Some(RowAction::CopyText);
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::U) {
+                action = Some(RowAction::Summary);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::B) {
+                action = Some(RowAction::Basket);
+            }
             if i.consume_key(Modifiers::COMMAND, Key::Comma) {
                 open_settings = true;
             }
@@ -2197,6 +2402,8 @@ struct RowLook {
     compact: bool,
     /// On a drive or share that is not connected now.
     offline: bool,
+    /// In the temporary basket.
+    in_basket: bool,
 }
 
 /// Is `path` inside one of `roots` (lower case)?
@@ -2522,6 +2729,12 @@ impl App {
         if let Some(m) = bg {
             self.toast(&ctx, m);
         }
+        if let Some(t) = self.copy_out.lock().take() {
+            ctx.copy_text(t);
+        }
+        self.palette_window(&ctx, p);
+        self.summary_window(&ctx, p);
+        self.basket_window(&ctx, p);
         self.tag_editor(&ctx, p);
         self.bulk_window(&ctx, p);
         self.collection_editor(&ctx, p);
@@ -2567,7 +2780,7 @@ impl App {
             }
             select_all(&ctx, edit.id, &self.query);
         }
-        if !edit.has_focus() && self.renaming.is_none() {
+        if !edit.has_focus() && self.renaming.is_none() && self.palette.is_none() && self.tag_edit.is_none() {
             edit.request_focus();
         }
         if edit.changed() {
@@ -2806,6 +3019,54 @@ impl App {
         let mut action: Option<(usize, RowAction)> = None;
         let mut sort_click: Option<SortKey> = None;
         let have_items = self.results.as_ref().is_some_and(|r| !r.items.is_empty());
+        // ---------- temporary basket ----------
+        if !self.basket.is_empty() {
+            let strip = Rect::from_min_max(pos2(list_rect.left() + 6.0, list_rect.bottom() - 34.0), pos2(list_rect.right() - 10.0, list_rect.bottom() - 4.0));
+            list_rect.max.y = strip.top() - 2.0;
+            ui.painter().rect_filled(strip, CornerRadius::same(9), p.accent_soft);
+            let mut child = ui.new_child(UiBuilder::new().max_rect(strip.shrink2(vec2(10.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let n = self.basket.len();
+            let label = format!("{n} {}", tr("file nella raccolta temporanea"));
+            if child.add(egui::Label::new(RichText::new(label).size(13.0).color(p.text)).sense(Sense::click())).on_hover_text(tr("Mostra l'elenco")).clicked() {
+                self.basket_list = true;
+            }
+            let mut pick = None;
+            child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("×").frame(false)).on_hover_text(tr("Svuota la raccolta temporanea")).clicked() {
+                    self.basket.clear();
+                }
+                ui.menu_button(tr("Azioni"), |ui| {
+                    ui.set_min_width(190.0);
+                    let acts: [(&str, fn() -> RowAction); 6] = [
+                        ("Copia file", || RowAction::CopyFile),
+                        ("Taglia file", || RowAction::CutFile),
+                        ("Copia in…", || RowAction::CopyTo),
+                        ("Sposta in…", || RowAction::MoveTo),
+                        ("Comprimi in ZIP", || RowAction::Zip),
+                        ("Etichette…", || RowAction::Tags),
+                    ];
+                    for (label, f) in acts {
+                        if ui.button(tr(label)).clicked() {
+                            pick = Some(f());
+                            ui.close();
+                        }
+                    }
+                    if self.basket.len() == 2 && ui.button(tr("Confronta i due file")).clicked() {
+                        pick = Some(RowAction::Compare);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button(tr("Mostra l'elenco")).clicked() {
+                        self.basket_list = true;
+                        ui.close();
+                    }
+                });
+            });
+            if let Some(a) = pick {
+                self.act_on = Some(self.basket.clone());
+                self.act(&ctx, a);
+            }
+        }
         // ---------- the keys that help right now ----------
         if have_items && self.marked.len() <= 1 && cfg.key_bar {
             let bar = Rect::from_min_max(pos2(list_rect.left() + 12.0, list_rect.bottom() - KEYBAR_H), pos2(list_rect.right() - 8.0, list_rect.bottom()));
@@ -2841,6 +3102,7 @@ impl App {
             let marked = self.marked.clone();
             let tags = crate::tags::get();
             let offline = self.engine.offline_roots();
+            let basket = self.basket.clone();
             // New results ease in instead of popping.
             let t = if self.anim_off { 1.0 } else { (self.results_at.elapsed().as_secs_f32() / 0.12).min(1.0) };
             if t < 1.0 {
@@ -2861,7 +3123,7 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             for (k, it) in chunk.iter().enumerate() {
                                 let i = row * cols + k;
-                                let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: false, offline: is_under(&offline, &it.path) };
+                                let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: false, offline: is_under(&offline, &it.path), in_basket: basket.contains(&it.path) };
                                 if let Some(a) = draw_tile(ui, it, tile, i == sel, scroll && i == sel, &look, thumbs, p) {
                                     action = Some((i, a));
                                 }
@@ -2914,7 +3176,7 @@ impl App {
                         draw_group_header(ui, it.group, count, p);
                     }
                     let rename = renaming.as_mut().filter(|(ri, _)| *ri == i).map(|(_, s)| s);
-                    let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: cfg.compact, offline: is_under(&offline, &it.path) };
+                    let look = RowLook { marked: marked.contains(&i), tags: tags.of(&it.path), compact: cfg.compact, offline: is_under(&offline, &it.path), in_basket: basket.contains(&it.path) };
                     let a = match &cols {
                         Some(c) => draw_row_cols(ui, it, i == sel, scroll && i == sel, &terms, p, rename, &look, c),
                         None => draw_row(ui, it, i == sel, scroll && i == sel, &terms, p, rename, &look),
@@ -5332,6 +5594,15 @@ fn row_menu(resp: &egui::Response, it: &Item, look: &RowLook) -> Option<RowActio
         if item(ui, tr("Comprimi in ZIP"), "Ctrl+Shift+Z") {
             action = Some(RowAction::Zip);
         }
+        if !it.is_dir && item(ui, tr("Copia il testo del file"), "Ctrl+Shift+E") {
+            action = Some(RowAction::CopyText);
+        }
+        if !it.is_dir && item(ui, tr("Riassunto del file"), "Ctrl+Shift+U") {
+            action = Some(RowAction::Summary);
+        }
+        if item(ui, tr(if look.in_basket { "Togli dalla raccolta temporanea" } else { "Aggiungi alla raccolta temporanea" }), "Ctrl+B") {
+            action = Some(RowAction::Basket);
+        }
         if cfg!(windows) && item(ui, tr("Condividi…"), "") {
             action = Some(RowAction::Share);
         }
@@ -6018,4 +6289,217 @@ fn paint_lock(painter: &egui::Painter, c: Pos2, color: Color32) {
         pos2(c.x - 3.2 * a.cos(), body.top() - 3.5 * a.sin())
     }).collect();
     painter.add(Shape::line(pts, Stroke::new(1.5, color)));
+}
+
+impl App {
+    /// Ctrl+K: every action in one list, filtered as you type.
+    fn palette_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((mut filter, mut sel)) = self.palette.take() else { return };
+        let has_sel = self.selected().is_some() || !self.marked.is_empty();
+        let entries = palette_entries(self.marked.len(), self.basket.len());
+        let labels: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
+        let shown: Vec<usize> = palette_filter(&labels, &filter).into_iter().filter(|&k| has_sel || !entries[k].3).collect();
+        let (up, down, enter, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::COMMAND, Key::K),
+            )
+        });
+        if down && sel + 1 < shown.len() {
+            sel += 1;
+        }
+        if up && sel > 0 {
+            sel -= 1;
+        }
+        sel = sel.min(shown.len().saturating_sub(1));
+        let mut chosen = enter.then(|| shown.get(sel).copied()).flatten();
+        let mut keep = !esc;
+        egui::Window::new(tr("Azioni"))
+            .frame(egui::Frame::window(&ctx.global_style()).fill(p.menu.to_opaque()))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 70.0))
+            .min_width(360.0)
+            .max_width(360.0)
+            .show(ctx, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut filter).hint_text(tr("Cerca un'azione…")).desired_width(f32::INFINITY).font(FontId::proportional(15.0)));
+                r.request_focus();
+                if r.changed() {
+                    sel = 0;
+                }
+                ui.add_space(6.0);
+                if !has_sel {
+                    ui.label(RichText::new(tr("Seleziona un risultato per le azioni sui file")).size(12.0).color(p.text3));
+                }
+                egui::ScrollArea::vertical().max_height(380.0).min_scrolled_height(380.0_f32.min(shown.len().max(1) as f32 * 28.0)).show(ui, |ui| {
+                    if shown.is_empty() {
+                        ui.label(RichText::new(tr("Nessuna azione")).color(p.text2));
+                    }
+                    for (row, &k) in shown.iter().enumerate() {
+                        let (label, keys, _, _) = &entries[k];
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                        if row == sel {
+                            ui.painter().rect_filled(rect, CornerRadius::same(7), p.accent_soft);
+                            if up || down {
+                                ui.scroll_to_rect(rect, None);
+                            }
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, CornerRadius::same(7), p.chip);
+                        }
+                        ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), p.text);
+                        ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, *keys, FontId::proportional(12.0), p.text3);
+                        if resp.clicked() {
+                            chosen = Some(k);
+                        }
+                    }
+                });
+            });
+        if let Some(k) = chosen {
+            self.palette_pick = Some(entries[k].2);
+            keep = false;
+            ctx.request_repaint();
+        }
+        if keep {
+            self.palette = Some((filter, sel));
+        }
+    }
+
+    /// The summary of one file, with a button to copy it.
+    fn summary_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let state = self.summary.lock().clone();
+        let Some((name, lines)) = state else { return };
+        let mut open = true;
+        let mut copy = None;
+        egui::Window::new(tr("Riassunto"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 90.0))
+            .min_width(380.0)
+            .max_width(380.0)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(&name).strong().size(14.0));
+                ui.add_space(6.0);
+                match &lines {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(tr("Lettura del file…")).color(p.text2));
+                        });
+                    }
+                    Some(l) if l.is_empty() => {
+                        ui.label(RichText::new(tr("Non ho trovato abbastanza testo da riassumere.")).color(p.text2));
+                    }
+                    Some(l) => {
+                        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                            for s in l {
+                                ui.horizontal_top(|ui| {
+                                    ui.label(RichText::new("•").color(p.accent));
+                                    ui.add(egui::Label::new(RichText::new(s).size(13.5)).wrap());
+                                });
+                                ui.add_space(4.0);
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(tr("Frasi scelte dal testo, sul tuo PC")).size(11.5).color(p.text3));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button(tr("Copia")).clicked() {
+                                    copy = Some(l.iter().map(|s| format!("• {s}")).collect::<Vec<_>>().join("\n"));
+                                }
+                            });
+                        });
+                    }
+                }
+            });
+        if let Some(t) = copy {
+            ctx.copy_text(t);
+            self.toast(ctx, tr("Riassunto copiato").to_string());
+        }
+        if !open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            *self.summary.lock() = None;
+        }
+    }
+
+    /// The list of files in the temporary basket; each can be taken out.
+    fn basket_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.basket_list {
+            return;
+        }
+        let mut open = true;
+        let mut remove = None;
+        let mut reveal = None;
+        egui::Window::new(tr("Raccolta temporanea"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 90.0))
+            .min_width(380.0)
+            .max_width(380.0)
+            .show(ctx, |ui| {
+                if self.basket.is_empty() {
+                    ui.label(RichText::new(tr("Vuota. Aggiungi file con Ctrl+B.")).color(p.text2));
+                }
+                egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                    for (k, b) in self.basket.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.add(egui::Button::new("×").frame(false)).on_hover_text(tr("Togli")).clicked() {
+                                remove = Some(k);
+                            }
+                            let r = ui.add(egui::Label::new(RichText::new(file_name(b)).size(13.5)).sense(Sense::click()).truncate()).on_hover_text(b);
+                            if r.double_clicked() {
+                                reveal = Some(b.clone());
+                            }
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr("Resta finché chiudi Scovo · doppio clic mostra il file nella cartella")).size(11.5).color(p.text3));
+            });
+        if let Some(k) = remove {
+            self.basket.remove(k);
+        }
+        if let Some(b) = reveal {
+            platform::reveal(&b);
+        }
+        if !open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.basket_list = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    #[test]
+    fn filter_by_words_in_any_order() {
+        let labels: Vec<String> = ["Copia file", "Copia in…", "Sposta in…", "Copia il testo del file"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(palette_filter(&labels, "file copia"), vec![0, 3]);
+        assert_eq!(palette_filter(&labels, "SPOSTA"), vec![2]);
+        assert_eq!(palette_filter(&labels, ""), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn compare_only_with_two_marked() {
+        let has = |m| palette_entries(m, 0).iter().any(|e| matches!(e.2, PaletteCmd::Row(f) if matches!(f(), RowAction::Compare)));
+        assert!(has(2));
+        assert!(!has(1));
+        assert!(palette_entries(0, 3).iter().any(|e| matches!(e.2, PaletteCmd::BasketClear)));
+    }
+
+    #[test]
+    fn text_of_plain_files_only() {
+        let dir = std::env::temp_dir().join("scovo-text-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("nota.unknownext");
+        std::fs::write(&t, "ciao mondo").unwrap();
+        let b = dir.join("dati.bin");
+        std::fs::write(&b, [0u8, 1, 2, 3]).unwrap();
+        assert_eq!(file_text(t.to_str().unwrap()).as_deref(), Some("ciao mondo"));
+        assert_eq!(file_text(b.to_str().unwrap()), None);
+    }
 }
