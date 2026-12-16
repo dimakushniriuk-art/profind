@@ -29,7 +29,16 @@ pub fn clamp_width(w: f32) -> f32 {
 }
 pub const HEIGHT: f32 = 956.0;
 /// The title bar on top (icon, name, version, window buttons).
-pub const TITLE_H: f32 = 34.0;
+pub const TITLE_H: f32 = 38.0;
+
+/// State of the "Cerca aggiornamenti" button in Aggiornamenti e info.
+#[derive(Clone, PartialEq)]
+enum UpdateCheck {
+    Idle,
+    Checking,
+    Latest,
+    Failed,
+}
 /// Whole window height: the phone screen plus the title bar.
 pub const WIN_H: f32 = HEIGHT + TITLE_H;
 
@@ -432,6 +441,8 @@ pub struct App {
     table_view: (String, usize, Option<(usize, bool)>),
     /// Two files compared side by side.
     diff: Option<(String, String, Vec<crate::rich::DiffLine>)>,
+    /// The app icon (same picture as the taskbar and the exe), for the title bar.
+    app_icon: Option<egui::TextureHandle>,
     /// Browsing inside a selected folder, in the preview pane.
     browse: Option<Browse>,
     /// For the fade-in of the window and of new results.
@@ -523,6 +534,8 @@ pub struct App {
     /// Newer release found on GitHub, and install progress text.
     update: Arc<Mutex<Option<crate::update::Update>>>,
     update_state: Arc<Mutex<Option<String>>>,
+    /// Result of the "Cerca aggiornamenti" button.
+    update_check: Arc<Mutex<UpdateCheck>>,
     #[cfg(windows)]
     os: crate::os_ui::OsUi,
 }
@@ -612,6 +625,7 @@ impl App {
             table_view: (String::new(), 0, None),
             // Development screenshots only: SCOVO_DIFF=fileA|fileB.
             browse: None,
+            app_icon: None,
             diff: std::env::var("SCOVO_DIFF").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| {
                 let (a, b) = v.split_once('|')?;
                 let (ta, tb) = (std::fs::read_to_string(a).ok()?, std::fs::read_to_string(b).ok()?);
@@ -668,6 +682,7 @@ impl App {
             vision_generation: 0,
             update: Arc::new(Mutex::new(None)),
             update_state: Arc::new(Mutex::new(None)),
+            update_check: Arc::new(Mutex::new(UpdateCheck::Idle)),
             coll_edit: None,
             thumbs: crate::thumbs::Thumbs::new(cc.egui_ctx.clone()),
             pin_prompt: None,
@@ -736,6 +751,25 @@ impl App {
                     ctx.request_repaint();
                 }
             }
+        });
+    }
+
+    /// "Cerca aggiornamenti": asks GitHub now, whatever the daily timer says.
+    /// Nothing is installed until "Aggiorna ora" is pressed.
+    fn check_updates_now(&self) {
+        let (check, slot, ctx) = (self.update_check.clone(), self.update.clone(), self.shared.ctx.clone());
+        *check.lock() = UpdateCheck::Checking;
+        std::thread::spawn(move || {
+            let r = crate::update::check_now();
+            *check.lock() = match r {
+                Ok(Some(u)) => {
+                    *slot.lock() = Some(u);
+                    UpdateCheck::Idle
+                }
+                Ok(None) => UpdateCheck::Latest,
+                Err(()) => UpdateCheck::Failed,
+            };
+            ctx.request_repaint();
         });
     }
 
@@ -1894,15 +1928,35 @@ impl App {
         } else if drag.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        // Icon and name.
-        let ic = pos2(r.left() + 20.0, r.center().y);
-        ui.painter().rect_filled(Rect::from_center_size(ic, vec2(18.0, 18.0)), CornerRadius::same(5), p.accent);
-        paint_magnifier(&ui.painter().with_clip_rect(Rect::from_center_size(ic, vec2(18.0, 18.0))), ic, Color32::WHITE);
-        let label = if self.tabs.len() > 1 { "Scovo".to_string() } else { format!("Scovo  {}", env!("CARGO_PKG_VERSION")) };
-        let lg = ui.painter().layout_no_wrap(label, FontId::proportional(13.0), p.text2);
-        let tabs_x = r.left() + 38.0 + lg.size().x + 12.0;
-        ui.painter().galley(pos2(r.left() + 38.0, r.center().y - lg.size().y / 2.0), lg, p.text2);
-        self.tab_strip(ui, Rect::from_min_max(pos2(tabs_x, r.top() + 4.0), pos2(half_b.left() - 6.0, r.bottom() - 4.0)), p);
+        // Icon and name: 12 px from the edge, then 8 px to the name, 14 px to the tabs.
+        let icon_tex = self
+            .app_icon
+            .get_or_insert_with(|| {
+                let (rgba, w, h) = crate::icon_rgba();
+                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                ctx.load_texture("app-icon", img, egui::TextureOptions::LINEAR)
+            })
+            .id();
+        let icon_r = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 9.0), vec2(18.0, 18.0));
+        ui.painter().image(icon_tex, icon_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let name_x = icon_r.right() + 8.0;
+        let name = ui.painter().layout_no_wrap("Scovo".to_string(), FontId::proportional(13.0), p.text);
+        let name_w = name.size().x;
+        ui.painter().galley(pos2(name_x, r.center().y - name.size().y / 2.0), name, p.text);
+        let mut text_right = name_x + name_w;
+        if self.tabs.len() == 1 {
+            let ver = ui.painter().layout_no_wrap(env!("CARGO_PKG_VERSION").to_string(), FontId::proportional(11.5), p.text3);
+            let vx = text_right + 6.0;
+            text_right = vx + ver.size().x;
+            ui.painter().galley(pos2(vx, r.center().y - ver.size().y / 2.0 + 0.5), ver, p.text3);
+        }
+        let tabs_x = text_right + 14.0;
+        let tab_h = 26.0;
+        self.tab_strip(
+            ui,
+            Rect::from_min_max(pos2(tabs_x, r.center().y - tab_h / 2.0), pos2(half_b.left() - 8.0, r.center().y + tab_h / 2.0)),
+            p,
+        );
         // Buttons.
         let button = |ui: &mut egui::Ui, b: Rect, id: &str, tip: &str, danger: bool| -> (bool, Color32) {
             let resp = ui.interact(b, ui.scope_id().with(("winbtn", id)), Sense::click()).on_hover_text(tip);
@@ -3051,22 +3105,34 @@ impl eframe::App for App {
         if self.view == View::Settings {
             let header = Rect::from_min_size(col.min, vec2(col.width(), HEADER_H));
             let sub = self.settings_tab != SETTINGS_HOME;
-            let mut x = header.left() + 24.0;
-            if sub {
-                // Back arrow: returns to the list of pages.
-                let back = Rect::from_center_size(pos2(header.left() + 28.0, header.center().y + 2.0), vec2(32.0, 32.0));
-                let resp = ui.interact(back, ui.scope_id().with("settings_back"), Sense::click()).on_hover_text(tr("Impostazioni"));
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Indietro")));
-                if resp.hovered() {
-                    ui.painter().rect_filled(back, CornerRadius::same(8), p.chip_hover);
-                }
-                let c = back.center() + vec2(-2.0, 0.0);
-                ui.painter().line(vec![c + vec2(5.0, -8.0), c + vec2(-3.0, 0.0), c + vec2(5.0, 8.0)], Stroke::new(2.4, p.accent));
-                if resp.clicked() {
-                    self.settings_tab = SETTINGS_HOME;
-                }
-                x = back.right() + 6.0;
+            // Back arrow, always there: from a page to the list of pages,
+            // from the list back to the search. Esc, Alt+Left and the mouse
+            // back button do the same.
+            let back = Rect::from_center_size(pos2(header.left() + 28.0, header.center().y + 2.0), vec2(32.0, 32.0));
+            let tip = if sub { tr("Torna alle impostazioni") } else { tr("Torna alla ricerca") };
+            let resp = ui.interact(back, ui.scope_id().with("settings_back"), Sense::click()).on_hover_text(tip);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Indietro")));
+            if resp.hovered() {
+                ui.painter().rect_filled(back, CornerRadius::same(8), p.chip_hover);
             }
+            let c = back.center() + vec2(-2.0, 0.0);
+            ui.painter().line(vec![c + vec2(5.0, -8.0), c + vec2(-3.0, 0.0), c + vec2(5.0, 8.0)], Stroke::new(2.4, p.accent));
+            let modal = self.bulk.is_some() || self.coll_edit.is_some() || self.cleanup.is_some() || self.pin_prompt.is_some() || self.shred_confirm.is_some();
+            let key_back = !self.help_open
+                && !modal
+                && ctx.input_mut(|i| {
+                    let esc = i.consume_key(Modifiers::NONE, Key::Escape);
+                    let alt = i.consume_key(Modifiers::ALT, Key::ArrowLeft);
+                    esc || alt || i.pointer.button_pressed(egui::PointerButton::Extra1)
+                });
+            if resp.clicked() || key_back {
+                if sub {
+                    self.settings_tab = SETTINGS_HOME;
+                } else {
+                    self.view = View::Search;
+                }
+            }
+            let x = back.right() + 6.0;
             ui.painter().text(
                 pos2(x, header.center().y + 2.0),
                 Align2::LEFT_CENTER,
@@ -4358,27 +4424,28 @@ impl App {
         self.tabs[self.tab] = self.current_tab();
         let n = self.tabs.len();
         let plus_w = 26.0;
-        let avail = (r.width() - plus_w - 4.0).max(0.0);
+        let gap = 6.0;
+        let avail = (r.width() - plus_w - gap).max(0.0);
         let mut x = r.left();
         let mut switch_to = None;
         let mut close = None;
         if n > 1 {
-            let w = (avail / n as f32).clamp(44.0, 150.0);
+            let w = (avail / n as f32).clamp(60.0, 170.0);
             for k in 0..n {
                 if x + w > r.left() + avail + 0.5 {
                     break;
                 }
-                let tr_ = Rect::from_min_size(pos2(x, r.top()), vec2(w - 4.0, r.height()));
+                let tr_ = Rect::from_min_size(pos2(x, r.top()), vec2(w - gap, r.height()));
                 let resp = ui.interact(tr_, ui.scope_id().with(("tab", k)), Sense::click());
                 let on = k == self.tab;
                 ui.painter().rect_filled(tr_, CornerRadius::same(7), if on { p.accent_soft } else if resp.hovered() { p.chip_hover } else { p.chip });
                 let title = self.tabs[k].title();
                 let resp = resp.on_hover_text(&title);
-                let x_r = Rect::from_center_size(pos2(tr_.right() - 10.0, tr_.center().y), vec2(14.0, 14.0));
-                let mut job = LayoutJob::simple(title, FontId::proportional(12.0), if on { p.text } else { p.text2 }, (x_r.left() - tr_.left() - 10.0).max(10.0));
+                let x_r = Rect::from_center_size(pos2(tr_.right() - 13.0, tr_.center().y), vec2(16.0, 16.0));
+                let mut job = LayoutJob::simple(title, FontId::proportional(12.0), if on { p.text } else { p.text2 }, (x_r.left() - tr_.left() - 14.0).max(10.0));
                 job.wrap.max_rows = 1;
                 let g = ui.painter().layout_job(job);
-                ui.painter().galley(pos2(tr_.left() + 8.0, tr_.center().y - g.size().y / 2.0), g, p.text);
+                ui.painter().galley(pos2(tr_.left() + 10.0, tr_.center().y - g.size().y / 2.0), g, p.text);
                 let xr = ui.interact(x_r, ui.scope_id().with(("tab-x", k)), Sense::click()).on_hover_text(tr("Chiudi la scheda (Ctrl+W)"));
                 let c = x_r.center();
                 let col = if xr.hovered() { p.text } else { p.text3 };
@@ -4393,7 +4460,7 @@ impl App {
                         switch_to = Some(k);
                     }
                 }
-                x = tr_.right() + 4.0;
+                x = tr_.right() + gap;
             }
         }
         let plus = Rect::from_min_size(pos2(x, r.top()), vec2(plus_w, r.height()));
@@ -5440,6 +5507,48 @@ impl App {
                     ui.hyperlink_to("github.com/dimakushniriuk-art/profind", REPO_URL);
                 });
                 group(ui, tr("Aggiornamenti"), p, |ui| {
+                    let pending = self.update.lock().clone();
+                    let busy = self.update_state.lock().clone();
+                    let state = self.update_check.lock().clone();
+                    if let Some(u) = pending {
+                        ui.label(RichText::new(format!("Scovo {} {}", u.version.trim_start_matches(['v', 'V']), tr("è disponibile"))).size(14.0).strong());
+                        if let Some(msg) = &busy {
+                            note(ui, msg, p);
+                        } else {
+                            ui.horizontal(|ui| {
+                                let can = *self.can_update.get_or_insert_with(crate::update::can_write_here);
+                                if ui.add_enabled(can, egui::Button::new(RichText::new(tr("Aggiorna ora")).strong()).fill(p.accent).corner_radius(8)).clicked() {
+                                    self.install_update(u.clone());
+                                }
+                                if ui.button(tr("Novità")).clicked() {
+                                    self.shared.hold_focus();
+                                    platform::open(&u.notes_url);
+                                }
+                            });
+                            note(ui, tr("Scarica la nuova versione, controlla che sia integra e riavvia Scovo. Le impostazioni restano."), p);
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            let checking = state == UpdateCheck::Checking;
+                            if ui.add_enabled(!checking, egui::Button::new(tr("Cerca aggiornamenti")).corner_radius(8)).clicked() {
+                                self.check_updates_now();
+                            }
+                            match state {
+                                UpdateCheck::Checking => {
+                                    ui.spinner();
+                                    ui.label(RichText::new(tr("Controllo…")).color(p.text2));
+                                }
+                                UpdateCheck::Latest => {
+                                    ui.label(RichText::new(tr("Hai già l'ultima versione")).color(p.text2));
+                                }
+                                UpdateCheck::Failed => {
+                                    ui.label(RichText::new(tr("GitHub non risponde: controlla la connessione")).color(p.busy));
+                                }
+                                UpdateCheck::Idle => {}
+                            }
+                        });
+                    }
+                    ui.add_space(4.0);
                     switch(ui, &mut cfg.check_updates, tr("Controlla se ci sono nuove versioni"), p);
                     ui.add_enabled_ui(cfg.check_updates, |ui| {
                         switch(ui, &mut cfg.auto_update, tr("Installale da sola quando Scovo non è in uso (anche sulla chiavetta)"), p);
