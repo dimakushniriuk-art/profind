@@ -47,6 +47,7 @@ impl Tags {
     }
 
     /// Paths (as written) that carry `label`, sorted by name.
+    #[cfg(test)]
     pub fn with(&self, label: &str) -> Vec<String> {
         let mut v: Vec<String> = self.items.values().filter(|(_, t)| t.contains(label)).map(|(p, _)| p.clone()).collect();
         v.sort_by_key(|p| name_of(p).to_lowercase());

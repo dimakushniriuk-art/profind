@@ -52,6 +52,7 @@ impl Recent {
     }
 
     /// The `n` files opened last, as written, most recent first.
+    #[cfg(test)]
     pub fn latest(&self, n: usize) -> Vec<String> {
         let mut v: Vec<_> = self.paths.iter().map(|(p, (_, t))| (*t, p)).collect();
         v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
@@ -59,6 +60,7 @@ impl Recent {
     }
 
     /// Folders that hold the files opened most, with how many opens.
+    #[cfg(test)]
     pub fn top_folders(&self, n: usize) -> Vec<(String, u32)> {
         let mut count: HashMap<String, (u32, String)> = HashMap::new();
         for (p, (c, _)) in &self.paths {

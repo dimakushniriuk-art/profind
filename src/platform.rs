@@ -235,11 +235,31 @@ mod imp {
         shell("open", path, None)
     }
 
+    /// Opens the file's folder in Explorer with the file selected. Through
+    /// the Shell API: passing `/select,"path"` to explorer.exe breaks on
+    /// Rust's argument quoting (Explorer then opens Documents).
     pub fn reveal(path: &str) -> bool {
-        std::process::Command::new("explorer.exe")
-            .arg(format!("/select,\"{path}\""))
-            .spawn()
-            .is_ok()
+        use windows::core::HSTRING;
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
+        let path = path.trim_end_matches(['\\', '/']).to_string();
+        let p2 = path.clone();
+        let shown = std::thread::spawn(move || unsafe {
+            let path = p2;
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            if SHParseDisplayName(&HSTRING::from(path.as_str()), None, &mut pidl, 0, None).is_err() || pidl.is_null() {
+                return false;
+            }
+            let ok = SHOpenFolderAndSelectItems(pidl, None, 0).is_ok();
+            ILFree(Some(pidl));
+            ok
+        })
+        .join()
+        .unwrap_or(false);
+        // Last resort: just the folder.
+        shown || std::path::Path::new(&path).parent().is_some_and(|d| std::process::Command::new("explorer.exe").arg(d).spawn().is_ok())
     }
 
     pub fn is_admin() -> bool {
@@ -340,6 +360,41 @@ mod imp {
             let y = work.top + (wh as i32 - hh) / 2;
             let flags = if show { SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
             SetWindowPos(h, HWND_TOPMOST, x, y, w, hh, flags);
+        }
+        if show {
+            force_foreground(hwnd);
+        }
+    }
+
+    /// Half (1 = left, 2 = right) or all (3) of the work area of the
+    /// monitor the window is on.
+    pub fn place_area(hwnd: isize, mode: u8, show: bool) {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
+        unsafe {
+            let h = hwnd as HWND;
+            let mon = if show {
+                let mut pt = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+            } else {
+                MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)
+            };
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) == 0 {
+                return;
+            }
+            let w: RECT = mi.rcWork;
+            let (ww, wh) = (w.right - w.left, w.bottom - w.top);
+            let (x, cx) = match mode {
+                1 => (w.left, ww / 2),
+                2 => (w.left + ww / 2, ww - ww / 2),
+                _ => (w.left, ww),
+            };
+            let flags = if show { SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
+            SetWindowPos(h, HWND_TOPMOST, x, w.top, cx, wh, flags);
         }
         if show {
             force_foreground(hwnd);
@@ -699,6 +754,7 @@ mod imp {
     }
     pub fn present(_: isize) {}
     pub fn place(_: isize, _: f32, _: f32, _: bool) {}
+    pub fn place_area(_: isize, _: u8, _: bool) {}
     pub fn present_at(_: isize, _: Option<[i32; 4]>) {}
     pub fn recycle(path: &str) -> bool {
         let _ = path;

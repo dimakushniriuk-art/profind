@@ -225,12 +225,21 @@ fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
         out.text = Some(names.into_iter().map(|(file, n)| if file { n } else { format!("{n}\\") }).collect::<Vec<_>>().join("\n"));
         return out;
     }
-    if ext == "pdf" {
-        let (pages, more) = pdf_pages(path, pdf_pages_max);
+    // Office files: the PDF made by Office or LibreOffice, shown like a PDF.
+    // The quick pass uses it only if it is ready; the full pass makes it.
+    let mut pdf_path = (ext == "pdf").then(|| path.to_string());
+    let office = crate::docpdf::enabled() && crate::docpdf::EXTS.contains(&ext.as_str());
+    if office {
+        let src = std::path::Path::new(path);
+        let made = if pdf_pages_max > 1 { crate::docpdf::convert(src) } else { crate::docpdf::ready(src) };
+        pdf_path = made.map(|p| p.to_string_lossy().into_owned());
+    }
+    if let Some(pdf) = pdf_path.as_deref() {
+        let (pages, more) = pdf_pages(pdf, pdf_pages_max);
         if !pages.is_empty() {
             // Page texts only for the full render (not the quick first page).
             if pdf_pages_max > 1 {
-                out.page_text = pdf_page_text(path);
+                out.page_text = pdf_page_text(pdf);
             }
             out.pages = pages;
             out.truncated = more;
@@ -303,11 +312,22 @@ fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
             return out;
         }
     }
+    if crate::cad::EXTS.contains(&e) {
+        if let Some(img) = crate::cad::render(path, px) {
+            out.pages.push(img);
+            return out;
+        }
+    }
     if matches!(ext.as_str(), "docx" | "docm" | "odt" | "pptx" | "pptm" | "odp" | "xlsx" | "xlsm" | "ods" | "rtf" | "eml" | "msg" | "zip" | "7z") {
         if let Some(t) = crate::extract::extract(std::path::Path::new(path), false).filter(|t| !t.trim().is_empty()) {
             out.text = Some(t);
+            // The text now; the pages once Office has made the PDF.
+            out.partial = office && pdf_pages_max == 1;
             return out;
         }
+    }
+    if office && pdf_pages_max == 1 {
+        out.partial = true;
     }
     if let Some(img) = thumbnail(path, px) {
         out.pages.push(img);
