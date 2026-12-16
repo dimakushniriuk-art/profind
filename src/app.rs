@@ -430,6 +430,14 @@ pub struct App {
     sys_look: (bool, Option<[u8; 3]>, bool),
     fade_seen: bool,
     pv_jump: bool,
+    /// Ctrl+F inside the preview: the words looked for (None = bar closed).
+    pv_find: Option<String>,
+    pv_find_focus: bool,
+    /// Preview over the whole screen (F11), and the window mode to go back to.
+    pv_full: Option<WinMode>,
+    /// Search tabs: each keeps its words, filters and selected row.
+    tabs: Vec<SearchTab>,
+    tab: usize,
     /// Results picked with Ctrl+click / Shift+click / Ctrl+A.
     marked: std::collections::BTreeSet<usize>,
     /// Label editor: the items and the text being typed.
@@ -447,6 +455,8 @@ pub struct App {
     shred_confirm: Option<Vec<String>>,
     /// Suspicious activity warning on screen.
     alert: Option<crate::guard::Alert>,
+    /// The error that stopped Scovo last time, offered for a report.
+    crash: Option<String>,
     /// Settings drafts: new private folder, new PIN.
     new_private: String,
     new_pin: String,
@@ -602,6 +612,11 @@ impl App {
             sys_look: (platform::high_contrast(), platform::accent_color(), platform::transparency_off()),
             fade_seen: false,
             pv_jump: false,
+            pv_find: None,
+            pv_find_focus: false,
+            pv_full: None,
+            tabs: vec![SearchTab::default()],
+            tab: 0,
             marked: Default::default(),
             tag_edit: None,
             // Development screenshots only: SCOVO_BULK=fileA|fileB|… with rules find>replace.
@@ -647,6 +662,7 @@ impl App {
             hello: Default::default(),
             shred_confirm: None,
             alert: None,
+            crash: crate::log::take_crash(),
             new_private: String::new(),
             new_pin: String::new(),
             settings_query: String::new(),
@@ -1612,6 +1628,37 @@ impl App {
                 *self.plugin_out.lock() = None;
             }
         }
+        // Scovo stopped because of an error last time: one click to report it.
+        if let Some(text) = self.crash.clone() {
+            let mut keep = true;
+            egui::Window::new(tr("Scovo si è chiuso per un errore"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 120.0))
+                .default_width(360.0)
+                .show(ctx, |ui| {
+                    ui.label(tr("L'ultima volta Scovo si è chiuso da solo. Vuoi segnalarlo? Si apre una segnalazione già compilata su GitHub: controlli il testo e la invii tu."));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(text.trim()).monospace().size(11.5).color(p.text3));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new(tr("Segnala il problema")).strong()).clicked() {
+                            let log = format!("{}\n\n{}", text.trim(), crate::log::tail(30));
+                            platform::open(&crash_report_url(&log));
+                            keep = false;
+                        }
+                        if ui.button(tr("Apri il log")).clicked() {
+                            platform::reveal(&crate::log::path().to_string_lossy());
+                        }
+                        if ui.button(tr("No, grazie")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            keep = false;
+                        }
+                    });
+                });
+            if !keep {
+                self.crash = None;
+            }
+        }
         // Suspicious activity.
         if self.alert.is_none() {
             if let Some(a) = crate::guard::take().into_iter().next() {
@@ -1838,8 +1885,11 @@ impl App {
         let ic = pos2(r.left() + 20.0, r.center().y);
         ui.painter().rect_filled(Rect::from_center_size(ic, vec2(18.0, 18.0)), CornerRadius::same(5), p.accent);
         paint_magnifier(&ui.painter().with_clip_rect(Rect::from_center_size(ic, vec2(18.0, 18.0))), ic, Color32::WHITE);
-        let label = format!("Scovo  {}", env!("CARGO_PKG_VERSION"));
-        ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), p.text2);
+        let label = if self.tabs.len() > 1 { "Scovo".to_string() } else { format!("Scovo  {}", env!("CARGO_PKG_VERSION")) };
+        let lg = ui.painter().layout_no_wrap(label, FontId::proportional(13.0), p.text2);
+        let tabs_x = r.left() + 38.0 + lg.size().x + 12.0;
+        ui.painter().galley(pos2(r.left() + 38.0, r.center().y - lg.size().y / 2.0), lg, p.text2);
+        self.tab_strip(ui, Rect::from_min_max(pos2(tabs_x, r.top() + 4.0), pos2(half_b.left() - 6.0, r.bottom() - 4.0)), p);
         // Buttons.
         let button = |ui: &mut egui::Ui, b: Rect, id: &str, tip: &str, danger: bool| -> (bool, Color32) {
             let resp = ui.interact(b, ui.scope_id().with(("winbtn", id)), Sense::click()).on_hover_text(tip);
@@ -2328,6 +2378,63 @@ impl App {
             if self.view == View::Search && (self.selected().is_some() || !self.marked.is_empty()) {
                 self.act(ctx, a);
             }
+        }
+        // Tabs: Ctrl+N new, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab to move.
+        if self.view == View::Search {
+            let (new, close, next, prev) = ctx.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::COMMAND, Key::N),
+                    i.consume_key(Modifiers::COMMAND, Key::W),
+                    i.consume_key(Modifiers::COMMAND, Key::Tab),
+                    i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab),
+                )
+            });
+            if new {
+                self.new_tab(ctx);
+            } else if close {
+                self.close_tab(ctx, self.tab);
+            } else if next || prev {
+                let n = self.tabs.len();
+                if n > 1 {
+                    let k = if next { (self.tab + 1) % n } else { (self.tab + n - 1) % n };
+                    self.switch_tab(ctx, k);
+                }
+            }
+        }
+        // F11: the preview over the whole screen; arrows go through the files.
+        if self.view == View::Search && self.selected().is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F11)) {
+            self.toggle_full_preview();
+        }
+        if self.pv_full.is_some() && self.pv_find.is_none() {
+            let (esc, step) = ctx.input_mut(|i| {
+                let esc = i.consume_key(Modifiers::NONE, Key::Escape);
+                let mut step = 0isize;
+                for (k, d) in [(Key::ArrowRight, 1), (Key::ArrowDown, 1), (Key::PageDown, 1), (Key::ArrowLeft, -1), (Key::ArrowUp, -1), (Key::PageUp, -1)] {
+                    if i.consume_key(Modifiers::NONE, k) {
+                        step = d;
+                    }
+                }
+                (esc, step)
+            });
+            if esc {
+                self.toggle_full_preview();
+                return;
+            }
+            if step != 0 {
+                self.step_file(step);
+            }
+        }
+        // Ctrl+F: look for words inside the preview; Esc closes the bar.
+        if self.preview_open && self.view == View::Search && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.pv_find.get_or_insert_with(String::new);
+            self.pv_find_focus = true;
+        }
+        if self.pv_find.is_some() {
+            if !self.preview_open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.pv_find = None;
+                self.pv_scrolled = None;
+            }
+            return; // the find bar has the keyboard
         }
         if self.renaming.is_some() {
             let (enter, esc) = ctx.input_mut(|i| {
@@ -2863,6 +2970,10 @@ impl eframe::App for App {
         self.title_bar(ui, title, &p);
         let full = Rect::from_min_max(pos2(whole.left(), title.bottom()), whole.max);
         let mode = self.shared.mode();
+        if self.pv_full.is_some() {
+            self.full_preview(ui, full, &p);
+            return;
+        }
 
         // The phone-sized column on the left; the preview fills the rest.
         // On half or full screen the list takes the window, or 40% of it
@@ -3070,7 +3181,7 @@ impl App {
             }
             select_all(&ctx, edit.id, &self.query);
         }
-        if !edit.has_focus() && self.renaming.is_none() && self.palette.is_none() && self.tag_edit.is_none() {
+        if !edit.has_focus() && self.renaming.is_none() && self.palette.is_none() && self.tag_edit.is_none() && self.pv_find.is_none() {
             edit.request_focus();
         }
         if edit.changed() {
@@ -3792,7 +3903,10 @@ impl App {
 
         // Second row: open / show in folder on the left, page or match counter on the right.
         let tools = Rect::from_min_size(pos2(r.left(), bar.bottom() + 2.0), vec2(r.width(), 28.0));
-        let body = Rect::from_min_max(pos2(r.left(), tools.bottom() + 6.0), r.max);
+        // Drawings: size, measurements and layers to show or hide.
+        let cad_h = if extension(&name).eq_ignore_ascii_case("dxf") { self.cad_bar(ui, &path, pos2(r.left(), tools.bottom() + 6.0), r.width(), p) } else { 0.0 };
+        let find_h = if self.pv_find.is_some() { self.find_bar(ui, Rect::from_min_size(pos2(r.left(), tools.bottom() + 6.0 + cad_h), vec2(r.width(), 32.0)), p) } else { 0.0 };
+        let body = Rect::from_min_max(pos2(r.left(), tools.bottom() + 6.0 + cad_h + find_h), r.max);
         let mut counter: Option<String> = None;
         let mut hits_n = 0usize;
         // Ctrl + mouse wheel (or a pinch) zooms, as in every viewer.
@@ -3838,10 +3952,27 @@ impl App {
             let truncated = pv.as_ref().is_some_and(|v| v.truncated);
             let mut tops = Vec::with_capacity(tex.len());
             // PDF: open on the first page where a searched word is.
-            let page_key = format!("{path}\n{}", self.query);
-            let terms_low: Vec<String> = highlight_terms(&self.query).iter().map(|t| t.to_lowercase()).collect();
+            let page_key = format!("{path}\n{}", self.pv_key());
+            let terms_low: Vec<String> = self.pv_terms().iter().map(|t| t.to_lowercase()).collect();
             let has_text = pv.as_ref().is_some_and(|v| !v.page_text.is_empty());
-            let want_page = if has_text && self.pv_scrolled.as_deref() != Some(page_key.as_str()) { pv.as_ref().and_then(|v| v.page_with(&terms_low)) } else { None };
+            let first_time = self.pv_scrolled.as_deref() != Some(page_key.as_str());
+            // With Ctrl+F: every page with the words, stepped with Enter/F3.
+            let finding = self.pv_find.as_deref().is_some_and(|f| !f.trim().is_empty());
+            let matches: Vec<usize> = if finding { pv.as_ref().map(|v| v.pages_with(&terms_low)).unwrap_or_default() } else { Vec::new() };
+            if first_time {
+                self.pv_hit = 0;
+            }
+            let jump = std::mem::take(&mut self.pv_jump);
+            let want_page = if finding {
+                if first_time || jump { matches.get(self.pv_hit.min(matches.len().saturating_sub(1))).copied() } else { None }
+            } else if has_text && first_time {
+                pv.as_ref().and_then(|v| v.page_with(&terms_low))
+            } else {
+                None
+            };
+            if finding {
+                hits_n = matches.len();
+            }
             if has_text && want_page.is_none_or(|k| k < tex.len()) {
                 self.pv_scrolled = Some(page_key);
             }
@@ -3864,7 +3995,10 @@ impl App {
                     ui.label(RichText::new(tr("Doppio clic per aprire")).color(p.text3).size(13.0));
                 }
             });
-            if tex.len() > 1 {
+            if finding && hits_n > 0 {
+                self.pv_hit = self.pv_hit.min(hits_n - 1);
+                counter = Some(format!("{} {} / {hits_n}", tr("Pagina"), matches[self.pv_hit] + 1));
+            } else if tex.len() > 1 {
                 let y = out.state.clamped_offset().y + out.inner_rect.height() * 0.3;
                 let page = tops.iter().rposition(|&t| t <= y).unwrap_or(0) + 1;
                 let total = if truncated { format!("{}+", tex.len()) } else { tex.len().to_string() };
@@ -3873,8 +4007,8 @@ impl App {
         } else if let Some(pv) = pv.as_ref().filter(|v| v.text.is_some()) {
             let text = pv.text.as_deref().unwrap_or_default();
             let font = if pv.mono { FontId::monospace(12.0 * zoom) } else { FontId::proportional(14.0 * zoom) };
-            let terms = highlight_terms(&self.query);
-            let scroll_key = format!("{path}\n{}", self.query);
+            let terms = self.pv_terms();
+            let scroll_key = format!("{path}\n{}", self.pv_key());
             let first_time = self.pv_scrolled.as_deref() != Some(scroll_key.as_str());
             if first_time {
                 self.pv_hit = 0;
@@ -3925,80 +4059,248 @@ impl App {
         let ctx = ui.ctx().clone();
         let Some(b) = self.browse.as_mut() else { return };
         b.load();
-        let title_h = 40.0;
-        let bar = Rect::from_min_size(r.min, vec2(r.width(), title_h));
-        let mut x = bar.left();
         let mut go: Option<String> = None;
-        let up = std::path::Path::new(&b.cur).parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty());
-        if let Some(up) = &up {
-            let br = Rect::from_min_size(pos2(x, bar.center().y - 13.0), vec2(30.0, 26.0));
-            let resp = ui.interact(br, ui.scope_id().with("browse-up"), Sense::click()).on_hover_text(tr("Cartella superiore"));
-            ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { p.chip_hover } else { p.chip });
-            ui.painter().text(br.center(), Align2::CENTER_CENTER, "‹", FontId::new(18.0, theme::bold()), p.text);
-            if resp.clicked() {
-                go = Some(up.clone());
-            }
-            x = br.right() + 8.0;
+        let mut hist: i32 = 0;
+        // Top row: back, forward, up, then view and sort buttons on the right.
+        let bar = Rect::from_min_size(r.min, vec2(r.width(), 34.0));
+        let btn = |ui: &mut egui::Ui, br: Rect, label: &str, tip: &str, id: &str, on: bool, enabled: bool| -> bool {
+            let resp = ui.interact(br, ui.scope_id().with(("browse-btn", id)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+            let fill = if on { p.accent_soft } else if resp.hovered() && enabled { p.chip_hover } else { p.chip };
+            ui.painter().rect_filled(br, CornerRadius::same(8), fill);
+            ui.painter().text(br.center(), Align2::CENTER_CENTER, label, FontId::new(15.0, theme::bold()), if enabled { p.text } else { p.text3 });
+            resp.clicked()
+        };
+        let mut x = bar.left();
+        let size = vec2(30.0, 26.0);
+        let at = |x: f32| Rect::from_min_size(pos2(x, bar.center().y - 13.0), size);
+        if btn(ui, at(x), "‹", tr("Indietro (Alt+←)"), "back", false, b.pos > 0) {
+            hist = -1;
         }
-        let name = std::path::Path::new(&b.cur).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| b.cur.clone());
-        let mut job = LayoutJob::simple(name, FontId::new(16.0, theme::bold()), p.text, (bar.right() - x - 8.0).max(40.0));
-        job.wrap.max_rows = 1;
-        let g = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(x, bar.center().y - g.size().y / 2.0), g, p.text);
-        // Path and counts under the title.
-        let info = Rect::from_min_size(pos2(r.left(), bar.bottom()), vec2(r.width(), 22.0));
-        let font = FontId::proportional(12.5);
-        let path_txt = elide_middle(ui.painter(), &b.cur, font.clone(), (r.width() - 110.0).max(60.0));
-        let count = format!("{}  ·  {} {}", path_txt, b.entries.len(), tr("elementi"));
-        ui.painter().text(pos2(info.left() + 2.0, info.center().y), Align2::LEFT_CENTER, count, font, p.text3);
-        let body = Rect::from_min_max(pos2(r.left(), info.bottom() + 4.0), r.max);
+        x += 34.0;
+        if btn(ui, at(x), "›", tr("Avanti (Alt+→)"), "fwd", false, b.pos + 1 < b.history.len()) {
+            hist = 1;
+        }
+        x += 34.0;
+        let up = std::path::Path::new(&b.cur).parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty());
+        if btn(ui, at(x), "", tr("Cartella superiore (Alt+↑)"), "up", false, up.is_some()) {
+            go = up.clone();
+        }
+        // Drawn, not a font glyph: an arrow pointing up.
+        {
+            let c = at(x).center();
+            let col = if up.is_some() { p.text } else { p.text3 };
+            let st = Stroke::new(1.6, col);
+            ui.painter().line_segment([c + vec2(0.0, 6.0), c + vec2(0.0, -6.0)], st);
+            ui.painter().line_segment([c + vec2(-5.0, -1.0), c + vec2(0.0, -6.0)], st);
+            ui.painter().line_segment([c + vec2(5.0, -1.0), c + vec2(0.0, -6.0)], st);
+        }
+        // Right side: list or big icons; sort by name, date, size (click again to reverse).
+        let mut rx = bar.right() - 30.0;
+        if btn(ui, at(rx), "", tr("Icone grandi"), "grid", b.grid, true) {
+            b.grid = true;
+        }
+        {
+            let c = at(rx).center();
+            for (dx, dy) in [(-4.0, -4.0), (4.0, -4.0), (-4.0, 4.0), (4.0, 4.0)] {
+                ui.painter().rect_filled(Rect::from_center_size(c + vec2(dx, dy), vec2(6.0, 6.0)), CornerRadius::same(1), p.text);
+            }
+        }
+        rx -= 34.0;
+        if btn(ui, at(rx), "", tr("Elenco"), "list", !b.grid, true) {
+            b.grid = false;
+        }
+        {
+            let c = at(rx).center();
+            for dy in [-5.0, 0.0, 5.0] {
+                ui.painter().line_segment([c + vec2(-6.0, dy), c + vec2(6.0, dy)], Stroke::new(1.6, p.text));
+            }
+        }
+        rx -= 12.0;
+        for (key, label, tip) in [(2u8, tr("Dim."), tr("Ordina per dimensione")), (1, tr("Data"), tr("Ordina per data")), (0, tr("Nome"), tr("Ordina per nome"))] {
+            let on = b.sort == key;
+            let tw = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), p.text).size().x;
+            let w = tw + if on { 30.0 } else { 16.0 };
+            let br = Rect::from_min_size(pos2(rx - w, bar.center().y - 13.0), vec2(w, 26.0));
+            let resp = ui.interact(br, ui.scope_id().with(("browse-sort", key)), Sense::click()).on_hover_text(tip);
+            ui.painter().rect_filled(br, CornerRadius::same(8), if on { p.accent_soft } else if resp.hovered() { p.chip_hover } else { p.chip });
+            ui.painter().text(pos2(br.left() + 8.0, br.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), p.text);
+            if on {
+                // Small triangle: up = ascending, down = descending.
+                let c = pos2(br.right() - 11.0, br.center().y);
+                let pts = if b.desc { vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)] } else { vec![c + vec2(-4.0, 2.5), c + vec2(4.0, 2.5), c + vec2(0.0, -3.0)] };
+                ui.painter().add(egui::Shape::convex_polygon(pts, p.text, Stroke::NONE));
+            }
+            if resp.clicked() {
+                if b.sort == key {
+                    b.desc = !b.desc;
+                } else {
+                    b.sort = key;
+                    b.desc = key != 0; // newest and biggest first
+                }
+                b.resort();
+            }
+            rx = br.left() - 4.0;
+        }
+        // Breadcrumb: every folder of the path is a button; files dropped on one move there.
+        let crumbs_r = Rect::from_min_max(pos2(r.left(), bar.bottom() + 6.0), pos2(r.right(), bar.bottom() + 32.0));
+        let crumbs = ancestors(&b.cur);
+        let font = FontId::proportional(13.0);
+        let widths: Vec<f32> = crumbs
+            .iter()
+            .map(|c| ui.painter().layout_no_wrap(crumb_name(c), font.clone(), p.text).size().x + 14.0)
+            .collect();
+        // Leave out the first folders if the whole path does not fit.
+        let avail = crumbs_r.width();
+        let mut first = 0;
+        while first + 1 < crumbs.len() && widths[first..].iter().sum::<f32>() + (widths.len() - first) as f32 * 12.0 > avail {
+            first += 1;
+        }
+        let mut cx = crumbs_r.left();
+        let mut dropped: Option<(Vec<String>, String)> = None;
+        if first > 0 {
+            ui.painter().text(pos2(cx + 4.0, crumbs_r.center().y), Align2::LEFT_CENTER, "…", font.clone(), p.text3);
+            cx += 18.0;
+        }
+        for (i, c) in crumbs.iter().enumerate().skip(first) {
+            let br = Rect::from_min_size(pos2(cx, crumbs_r.top()), vec2(widths[i], crumbs_r.height()));
+            let resp = ui.interact(br, ui.scope_id().with(("crumb", i)), Sense::click()).on_hover_text(c);
+            let last = i + 1 == crumbs.len();
+            let hover_drop = resp.dnd_hover_payload::<Vec<String>>().is_some();
+            if resp.hovered() || hover_drop {
+                ui.painter().rect_filled(br, CornerRadius::same(6), if hover_drop { p.accent_soft } else { p.chip_hover });
+            }
+            ui.painter().text(br.center(), Align2::CENTER_CENTER, crumb_name(c), font.clone(), if last { p.text } else { p.text2 });
+            if resp.clicked() && !last {
+                go = Some(c.clone());
+            }
+            if let Some(paths) = resp.dnd_release_payload::<Vec<String>>() {
+                dropped = Some(((*paths).clone(), c.clone()));
+            }
+            cx = br.right();
+            if !last {
+                ui.painter().text(pos2(cx + 6.0, crumbs_r.center().y), Align2::CENTER_CENTER, "›", font.clone(), p.text3);
+                cx += 12.0;
+            }
+        }
+        let info_y = crumbs_r.bottom() + 10.0;
+        let count = format!("{} {}", b.entries.len(), tr("elementi"));
+        ui.painter().text(pos2(r.left() + 2.0, info_y), Align2::LEFT_CENTER, count, FontId::proportional(12.0), p.text3);
+        ui.painter().text(pos2(r.right() - 2.0, info_y), Align2::RIGHT_CENTER, tr("Trascina su una cartella per spostare, con Ctrl per copiare"), FontId::proportional(11.5), p.text3);
+        let body = Rect::from_min_max(pos2(r.left(), info_y + 10.0), r.max);
         ui.painter().rect_filled(body, CornerRadius::same(12), p.chip);
         let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink(6.0)));
         let mut open: Option<String> = None;
         let mut show_file: Option<String> = None;
         let now = chrono::Local::now();
         let en = crate::i18n::is_english();
-        egui::ScrollArea::vertical().id_salt(("browse", &b.cur)).auto_shrink(false).show(&mut child, |ui| {
+        let grid = b.grid;
+        egui::ScrollArea::vertical().id_salt(("browse", &b.cur, grid)).auto_shrink(false).show(&mut child, |ui| {
             if b.entries.is_empty() {
                 ui.add_space(20.0);
                 ui.label(RichText::new(if b.error { tr("Impossibile aprire questa cartella") } else { tr("Cartella vuota") }).color(p.text3));
             }
-            for e in &b.entries {
-                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(row, CornerRadius::same(7), p.chip_hover);
-                }
-                let icon = Rect::from_min_size(pos2(row.left() + 6.0, row.center().y - 12.0), vec2(24.0, 24.0));
-                let cat = if e.is_dir { crate::category::FOLDER } else { crate::category::of_name(&e.name) };
-                draw_icon(ui.painter(), icon, cat, if e.is_dir { "" } else { extension(&e.name) }, &e.path, e.is_dir);
-                let right = if e.is_dir {
-                    String::new()
-                } else {
-                    let d = e.modified.map(|m| relative_date(m, now, en)).unwrap_or_default();
-                    format!("{}   {d}", human_size(e.size))
-                };
-                let rg = ui.painter().layout_no_wrap(right, FontId::proportional(12.0), p.text3);
-                let rx = row.right() - rg.size().x - 8.0;
-                ui.painter().galley(pos2(rx, row.center().y - rg.size().y / 2.0), rg, p.text3);
-                let mut job = LayoutJob::simple(e.name.clone(), FontId::proportional(14.0), p.text, (rx - icon.right() - 18.0).max(40.0));
-                job.wrap.max_rows = 1;
-                let ng = ui.painter().layout_job(job);
-                ui.painter().galley(pos2(icon.right() + 10.0, row.center().y - ng.size().y / 2.0), ng, p.text);
-                let resp = resp.on_hover_text(&e.path);
-                if resp.double_clicked() {
-                    open = Some(e.path.clone());
-                } else if resp.clicked() {
-                    if e.is_dir {
-                        go = Some(e.path.clone());
-                    } else {
-                        show_file = Some(e.path.clone());
+            let cell = vec2(104.0, 100.0);
+            let cols = if grid { ((ui.available_width() / cell.x).floor() as usize).max(1) } else { 1 };
+            let rows = b.entries.len().div_ceil(cols);
+            for row_i in 0..rows {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    for e in b.entries.iter().skip(row_i * cols).take(cols) {
+                        let sz = if grid { cell } else { vec2(ui.available_width(), 34.0) };
+                        let (row, resp) = ui.allocate_exact_size(sz, Sense::click_and_drag());
+                        let drop_here = e.is_dir && resp.dnd_hover_payload::<Vec<String>>().is_some_and(|v| !v.contains(&e.path));
+                        if drop_here {
+                            ui.painter().rect_filled(row.shrink(1.0), CornerRadius::same(8), p.accent_soft);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(row.shrink(1.0), CornerRadius::same(8), p.chip_hover);
+                        }
+                        let cat = if e.is_dir { crate::category::FOLDER } else { crate::category::of_name(&e.name) };
+                        let ext = if e.is_dir { "" } else { extension(&e.name) };
+                        if grid {
+                            let icon = Rect::from_center_size(pos2(row.center().x, row.top() + 34.0), vec2(48.0, 48.0));
+                            draw_icon(ui.painter(), icon, cat, ext, &e.path, e.is_dir);
+                            let mut job = LayoutJob::simple(e.name.clone(), FontId::proportional(12.0), p.text, row.width() - 8.0);
+                            job.wrap.max_rows = 2;
+                            job.halign = egui::Align::Center;
+                            let g = ui.painter().layout_job(job);
+                            ui.painter().galley(pos2(row.center().x, row.top() + 62.0), g, p.text);
+                        } else {
+                            let icon = Rect::from_min_size(pos2(row.left() + 6.0, row.center().y - 12.0), vec2(24.0, 24.0));
+                            draw_icon(ui.painter(), icon, cat, ext, &e.path, e.is_dir);
+                            let right = if e.is_dir {
+                                e.modified.map(|m| relative_date(m, now, en)).unwrap_or_default()
+                            } else {
+                                let d = e.modified.map(|m| relative_date(m, now, en)).unwrap_or_default();
+                                format!("{}   {d}", human_size(e.size))
+                            };
+                            let rg = ui.painter().layout_no_wrap(right, FontId::proportional(12.0), p.text3);
+                            let rx = row.right() - rg.size().x - 8.0;
+                            ui.painter().galley(pos2(rx, row.center().y - rg.size().y / 2.0), rg, p.text3);
+                            let mut job = LayoutJob::simple(e.name.clone(), FontId::proportional(14.0), p.text, (rx - icon.right() - 18.0).max(40.0));
+                            job.wrap.max_rows = 1;
+                            let ng = ui.painter().layout_job(job);
+                            ui.painter().galley(pos2(icon.right() + 10.0, row.center().y - ng.size().y / 2.0), ng, p.text);
+                        }
+                        resp.dnd_set_drag_payload(vec![e.path.clone()]);
+                        if e.is_dir {
+                            if let Some(paths) = resp.dnd_release_payload::<Vec<String>>() {
+                                if !paths.contains(&e.path) {
+                                    dropped = Some(((*paths).clone(), e.path.clone()));
+                                }
+                            }
+                        }
+                        let resp = resp.on_hover_text(&e.path);
+                        if resp.double_clicked() {
+                            open = Some(e.path.clone());
+                        } else if resp.clicked() {
+                            if e.is_dir {
+                                go = Some(e.path.clone());
+                            } else {
+                                show_file = Some(e.path.clone());
+                            }
+                        }
                     }
-                }
+                });
             }
         });
-        if let Some(d) = go {
-            b.cur = d;
+        // Dragged item follows the mouse.
+        if let (Some(paths), Some(pos)) = (egui::DragAndDrop::payload::<Vec<String>>(&ctx), ctx.pointer_interact_pos()) {
+            let name = paths.first().and_then(|f| std::path::Path::new(f).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.make_persistent_id("browse-drag")));
+            let g = painter.layout_no_wrap(name, FontId::proportional(13.0), p.text);
+            let tag = Rect::from_min_size(pos + vec2(14.0, 10.0), g.size() + vec2(16.0, 10.0));
+            painter.rect_filled(tag, CornerRadius::same(8), p.menu);
+            painter.galley(tag.min + vec2(8.0, 5.0), g, p.text);
+        }
+        // Keys: Alt+Left/Right for history, Alt+Up for the parent folder.
+        let (alt_l, alt_r, bksp) = ctx.input(|i| (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft), i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight), i.modifiers.alt && i.key_pressed(egui::Key::ArrowUp)));
+        if alt_l {
+            hist = -1;
+        } else if alt_r {
+            hist = 1;
+        } else if bksp && up.is_some() {
+            go = up;
+        }
+        if let Some((paths, dir)) = dropped {
+            let copy = ctx.input(|i| i.modifiers.ctrl);
+            let ok = platform::transfer(&paths, &dir, !copy);
+            let what = crumb_name(&dir);
+            let msg = match (ok, copy) {
+                (true, true) => format!("{} {what}", tr("Copiato in")),
+                (true, false) => format!("{} {what}", tr("Spostato in")),
+                (false, _) => tr("Impossibile spostare il file").to_string(),
+            };
             b.loaded = None;
+            self.toast(&ctx, msg);
+            let Some(b) = self.browse.as_mut() else { return };
+            b.load();
+        }
+        let Some(b) = self.browse.as_mut() else { return };
+        if hist != 0 {
+            b.step(hist);
+        } else if let Some(d) = go {
+            b.visit(d);
         }
         if let Some(f) = show_file {
             b.file = Some(f);
@@ -4009,6 +4311,288 @@ impl App {
             self.close();
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    /// Tabs in the title bar: one pill per search, × to close, + for a new one.
+    fn tab_strip(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        self.tabs[self.tab] = self.current_tab();
+        let n = self.tabs.len();
+        let plus_w = 26.0;
+        let avail = (r.width() - plus_w - 4.0).max(0.0);
+        let mut x = r.left();
+        let mut switch_to = None;
+        let mut close = None;
+        if n > 1 {
+            let w = (avail / n as f32).clamp(44.0, 150.0);
+            for k in 0..n {
+                if x + w > r.left() + avail + 0.5 {
+                    break;
+                }
+                let tr_ = Rect::from_min_size(pos2(x, r.top()), vec2(w - 4.0, r.height()));
+                let resp = ui.interact(tr_, ui.scope_id().with(("tab", k)), Sense::click());
+                let on = k == self.tab;
+                ui.painter().rect_filled(tr_, CornerRadius::same(7), if on { p.accent_soft } else if resp.hovered() { p.chip_hover } else { p.chip });
+                let title = self.tabs[k].title();
+                let resp = resp.on_hover_text(&title);
+                let x_r = Rect::from_center_size(pos2(tr_.right() - 10.0, tr_.center().y), vec2(14.0, 14.0));
+                let mut job = LayoutJob::simple(title, FontId::proportional(12.0), if on { p.text } else { p.text2 }, (x_r.left() - tr_.left() - 10.0).max(10.0));
+                job.wrap.max_rows = 1;
+                let g = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(tr_.left() + 8.0, tr_.center().y - g.size().y / 2.0), g, p.text);
+                let xr = ui.interact(x_r, ui.scope_id().with(("tab-x", k)), Sense::click()).on_hover_text(tr("Chiudi la scheda (Ctrl+W)"));
+                let c = x_r.center();
+                let col = if xr.hovered() { p.text } else { p.text3 };
+                ui.painter().line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], Stroke::new(1.3, col));
+                ui.painter().line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], Stroke::new(1.3, col));
+                if xr.clicked() {
+                    close = Some(k);
+                } else if resp.clicked() || resp.middle_clicked() {
+                    if resp.middle_clicked() {
+                        close = Some(k);
+                    } else {
+                        switch_to = Some(k);
+                    }
+                }
+                x = tr_.right() + 4.0;
+            }
+        }
+        let plus = Rect::from_min_size(pos2(x, r.top()), vec2(plus_w, r.height()));
+        let pr = ui.interact(plus, ui.scope_id().with("tab-new"), Sense::click()).on_hover_text(tr("Nuova scheda (Ctrl+N)"));
+        if pr.hovered() {
+            ui.painter().rect_filled(plus, CornerRadius::same(7), p.chip_hover);
+        }
+        ui.painter().text(plus.center(), Align2::CENTER_CENTER, "+", FontId::proportional(17.0), p.text2);
+        if pr.clicked() {
+            self.new_tab(&ctx);
+        } else if let Some(k) = close {
+            self.close_tab(&ctx, k);
+        } else if let Some(k) = switch_to {
+            self.switch_tab(&ctx, k);
+        }
+    }
+
+    fn current_tab(&self) -> SearchTab {
+        SearchTab { query: self.query.clone(), cats: self.cats.clone(), sel: self.sel, preview: self.preview_open }
+    }
+
+    fn load_tab(&mut self, ctx: &egui::Context) {
+        let t = self.tabs[self.tab].clone();
+        self.cats = t.cats;
+        self.set_query(ctx, &t.query);
+        self.start_search();
+        self.sel = t.sel;
+        self.scroll_to_sel = true;
+        self.preview_open = t.preview;
+        self.browse = None;
+        self.pv_find = None;
+        self.pv_scrolled = None;
+    }
+
+    fn switch_tab(&mut self, ctx: &egui::Context, k: usize) {
+        if k == self.tab || k >= self.tabs.len() {
+            return;
+        }
+        self.tabs[self.tab] = self.current_tab();
+        self.tab = k;
+        self.load_tab(ctx);
+    }
+
+    fn new_tab(&mut self, ctx: &egui::Context) {
+        if self.tabs.len() >= 12 {
+            return;
+        }
+        self.tabs[self.tab] = self.current_tab();
+        self.tabs.insert(self.tab + 1, SearchTab::default());
+        self.tab += 1;
+        self.load_tab(ctx);
+    }
+
+    fn close_tab(&mut self, ctx: &egui::Context, k: usize) {
+        if self.tabs.len() <= 1 {
+            // The last one is emptied instead.
+            self.tabs[0] = SearchTab::default();
+            self.tab = 0;
+            self.load_tab(ctx);
+            return;
+        }
+        self.tabs[self.tab] = self.current_tab();
+        self.tabs.remove(k);
+        if self.tab > k || self.tab >= self.tabs.len() {
+            self.tab = self.tab.saturating_sub(1);
+        }
+        self.load_tab(ctx);
+    }
+
+    /// Opens or closes the full-screen preview (the window too goes full screen).
+    fn toggle_full_preview(&mut self) {
+        match self.pv_full.take() {
+            Some(before) => {
+                self.shared.set_mode(before);
+                self.shared.apply_mode(false);
+            }
+            None => {
+                self.pv_full = Some(self.shared.mode());
+                self.preview_open = true;
+                self.shared.set_mode(WinMode::Full);
+                self.shared.apply_mode(false);
+            }
+        }
+        self.layout = None;
+    }
+
+    /// Next or previous file of the results, skipping folders.
+    fn step_file(&mut self, d: isize) {
+        let Some(res) = self.results.as_ref() else { return };
+        let n = res.items.len() as isize;
+        let mut i = self.sel as isize;
+        loop {
+            i += d;
+            if i < 0 || i >= n {
+                return;
+            }
+            if !res.items[i as usize].is_dir {
+                break;
+            }
+        }
+        self.sel = i as usize;
+        self.scroll_to_sel = true;
+        self.browse = None;
+        self.pv_scrolled = None;
+    }
+
+    /// The preview filling the window, with arrows to the other files.
+    fn full_preview(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        if self.selected().is_none() {
+            self.toggle_full_preview();
+            return;
+        }
+        let n = self.results.as_ref().map_or(0, |r| r.items.len());
+        let side = 56.0;
+        let inner = Rect::from_min_max(pos2(r.left() + side, r.top() + 12.0), pos2(r.right() - side, r.bottom() - 36.0));
+        self.preview_pane(ui, inner, p);
+        let mut step = 0isize;
+        for (d, x, label, tip) in [(-1isize, r.left() + side / 2.0, "‹", tr("File precedente (←)")), (1, r.right() - side / 2.0, "›", tr("File successivo (→)"))] {
+            let br = Rect::from_center_size(pos2(x, r.center().y), vec2(40.0, 64.0));
+            let resp = ui.interact(br, ui.scope_id().with(("full-step", d)), Sense::click()).on_hover_text(tip);
+            ui.painter().rect_filled(br, CornerRadius::same(12), if resp.hovered() { p.chip_hover } else { p.chip });
+            ui.painter().text(br.center(), Align2::CENTER_CENTER, label, FontId::new(30.0, theme::bold()), p.text);
+            if resp.clicked() {
+                step = d;
+            }
+        }
+        let info = format!("{} / {n}   ·   {}   ·   Esc {}", self.sel + 1, tr("frecce: altri file"), tr("esci"));
+        ui.painter().text(pos2(r.center().x, r.bottom() - 18.0), Align2::CENTER_CENTER, info, FontId::proportional(12.5), p.text3);
+        if step != 0 {
+            self.step_file(step);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Ctrl+F bar: a box for the words, Enter for the next one, × to close.
+    fn find_bar(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) -> f32 {
+        let ctx = ui.ctx().clone();
+        ui.painter().rect_filled(r, CornerRadius::same(9), p.chip);
+        paint_magnifier(ui.painter(), pos2(r.left() + 16.0, r.center().y), p.text2);
+        let close_r = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(24.0, 24.0));
+        let input = Rect::from_min_max(pos2(r.left() + 32.0, r.top() + 4.0), pos2(close_r.left() - 8.0, r.bottom() - 4.0));
+        let mut text = self.pv_find.clone().unwrap_or_default();
+        let edit = ui.put(
+            input,
+            egui::TextEdit::singleline(&mut text)
+                .id(egui::Id::unique("preview-find"))
+                .frame(egui::Frame::NONE)
+                .font(FontId::proportional(14.0))
+                .text_color(p.text)
+                .hint_text(RichText::new(tr("Cerca nell'anteprima (Invio: successivo, Esc: chiudi)")).color(p.text3).size(13.0))
+                .desired_width(input.width()),
+        );
+        if std::mem::take(&mut self.pv_find_focus) || !edit.has_focus() && !ctx.input(|i| i.pointer.any_down()) {
+            edit.request_focus();
+        }
+        if edit.changed() {
+            self.pv_find = Some(text);
+            self.pv_scrolled = None;
+            self.pv_hit = 0;
+        }
+        if edit.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+            let back = ctx.input(|i| i.modifiers.shift);
+            self.pv_hit = if back { self.pv_hit.saturating_sub(1) } else { self.pv_hit + 1 };
+            self.pv_jump = true;
+            edit.request_focus();
+        }
+        let x = ui.interact(close_r, ui.scope_id().with("find-close"), Sense::click()).on_hover_text(tr("Chiudi (Esc)"));
+        if x.hovered() {
+            ui.painter().circle_filled(close_r.center(), 11.0, p.chip_hover);
+        }
+        let c = close_r.center();
+        let st = Stroke::new(1.6, p.text2);
+        ui.painter().line_segment([c + vec2(-4.5, -4.5), c + vec2(4.5, 4.5)], st);
+        ui.painter().line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], st);
+        if x.clicked() {
+            self.pv_find = None;
+            self.pv_scrolled = None;
+        }
+        38.0
+    }
+
+    /// Under a DXF preview: its size and measurements, then one chip per
+    /// layer (click to hide or show it). Returns the height used.
+    fn cad_bar(&mut self, ui: &mut egui::Ui, path: &str, at: egui::Pos2, w: f32, p: &Palette) -> f32 {
+        let Some(info) = crate::cad::info(path) else { return 0.0 };
+        let u = if info.units.is_empty() { String::new() } else { format!(" {}", info.units) };
+        let num = |v: f64| if v.fract().abs() < 1e-6 { format!("{v:.0}") } else { format!("{v:.2}") };
+        let mut line = match info.size {
+            Some((dw, dh)) => format!("{} {} × {}{u}", tr("Ingombro"), num(dw), num(dh)),
+            None => String::new(),
+        };
+        if !info.dims.is_empty() {
+            let mut d = info.dims.clone();
+            d.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+            d.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+            let shown: Vec<String> = d.iter().take(6).map(|v| format!("{}{u}", num(*v))).collect();
+            line.push_str(&format!("   ·   {} {}: {}{}", info.dims.len(), tr("quote"), shown.join(", "), if d.len() > 6 { " …" } else { "" }));
+        }
+        ui.painter().text(pos2(at.x + 2.0, at.y + 9.0), Align2::LEFT_CENTER, line, FontId::proportional(12.5), p.text2);
+        if info.layers.len() < 2 {
+            return 24.0;
+        }
+        // Layer chips, wrapping onto more rows if needed.
+        let font = FontId::proportional(12.0);
+        let (mut x, mut y) = (at.x, at.y + 22.0);
+        let mut changed = false;
+        for (name, rgb) in &info.layers {
+            let hidden = crate::cad::is_hidden(path, name);
+            let g = ui.painter().layout_no_wrap(name.clone(), font.clone(), if hidden { p.text3 } else { p.text });
+            let cw = g.size().x + 30.0;
+            if x + cw > at.x + w && x > at.x {
+                x = at.x;
+                y += 28.0;
+            }
+            let br = Rect::from_min_size(pos2(x, y), vec2(cw, 24.0));
+            let resp = ui.interact(br, ui.scope_id().with(("cad-layer", name)), Sense::click()).on_hover_text(if hidden { tr("Mostra il livello") } else { tr("Nascondi il livello") });
+            ui.painter().rect_filled(br, CornerRadius::same(7), if resp.hovered() { p.chip_hover } else { p.chip });
+            let dot = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+            let c = pos2(br.left() + 11.0, br.center().y);
+            if hidden {
+                ui.painter().circle_stroke(c, 4.5, Stroke::new(1.2, p.text3));
+            } else {
+                ui.painter().circle_filled(c, 5.0, dot);
+                ui.painter().circle_stroke(c, 5.0, Stroke::new(1.0, p.text3)); // dark colours on dark glass
+            }
+            ui.painter().galley(pos2(br.left() + 21.0, br.center().y - g.size().y / 2.0), g, p.text);
+            if resp.clicked() {
+                crate::cad::toggle_layer(path, name);
+                changed = true;
+            }
+            x = br.right() + 6.0;
+        }
+        if changed {
+            self.previewer.forget(path);
+            self.preview_tex = None;
+        }
+        y + 30.0 - at.y
     }
 
     /// Buttons under the preview title: open, show in folder, page or match counter.
@@ -4027,7 +4611,12 @@ impl App {
             (resp.clicked(), if right { left - 6.0 } else { br.right() + 6.0 })
         };
         let (open, x) = pill(ui, r.left(), tr("Apri"), "open", false, true);
-        let (reveal, _) = pill(ui, x, tr("Mostra nella cartella"), "reveal", false, true);
+        let (reveal, x) = pill(ui, x, tr("Mostra nella cartella"), "reveal", false, true);
+        let full_label = if self.pv_full.is_some() { tr("Esci da schermo intero") } else { tr("Schermo intero") };
+        if pill(ui, x, full_label, "fullscreen", false, true).0 {
+            self.toggle_full_preview();
+            return;
+        }
         if let Some(f) = self.browse.as_ref().and_then(|b| b.file.clone()) {
             if open {
                 crate::recent::record(&f);
@@ -4107,8 +4696,8 @@ impl App {
         ui.label(RichText::new(info).size(12.5).color(p.text2));
         let mut click = None;
         // Cells with a searched word are marked; the first one is scrolled to once.
-        let terms: Vec<String> = highlight_terms(&self.query).iter().map(|t| t.to_lowercase()).filter(|t| !t.is_empty()).collect();
-        let key = format!("table\n{path}\n{sheet}\n{}", self.query);
+        let terms: Vec<String> = self.pv_terms().iter().map(|t| t.to_lowercase()).filter(|t| !t.is_empty()).collect();
+        let key = format!("table\n{path}\n{sheet}\n{}", self.pv_key());
         let mut want = !terms.is_empty() && self.pv_scrolled.as_deref() != Some(key.as_str());
         if want {
             self.pv_scrolled = Some(key);
@@ -4993,6 +5582,26 @@ fn report_url() -> String {
     )
 }
 
+/// Like `report_url`, with the crash and the end of the log already in it.
+fn crash_report_url(log: &str) -> String {
+    let enc = |s: &str| -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    // Browsers and GitHub cut very long addresses: keep the end of the log.
+    let mut log = log.to_string();
+    if log.len() > 4000 {
+        let cut = log.len() - 4000;
+        let cut = (cut..log.len()).find(|&i| log.is_char_boundary(i)).unwrap_or(cut);
+        log = log[cut..].to_string();
+    }
+    format!("{}&title={}&what={}&log={}", report_url(), enc("Scovo si è chiuso da solo"), enc("Scovo si è chiuso per un errore (segnalazione automatica al riavvio)."), enc(&log))
+}
+
 const SYNTAX: &[(&str, &str, &str)] = &[
     ("fattura 2026", "tutte le parole nel nome, in qualsiasi ordine", "all words in the name, any order"),
     ("\"rapporto finale\"", "frase esatta", "exact phrase"),
@@ -5201,6 +5810,7 @@ fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove
             Some(r) if r.mode == "mft" => (p.ok, format!("{} · {} {}", tr("istantaneo"), thousands(r.count as u64), tr("elementi"))),
             Some(r) if r.mode == "watch" => (p.ok, format!("{} · {} {}", tr("segue le modifiche"), thousands(r.count as u64), tr("elementi"))),
             Some(r) if r.mode == "scan" => (p.busy, format!("{} · {} {}", tr("scansione"), thousands(r.count as u64), tr("elementi"))),
+            Some(r) if r.mode == "saved" => (p.ok, format!("{} · {} {}", tr("rete, elenco salvato e aggiornato ogni 10 min"), thousands(r.count as u64), tr("elementi"))),
             Some(r) if r.count > 0 => (Color32::from_rgb(255, 159, 10), format!("{} · {} {}", tr("scollegato"), thousands(r.count as u64), tr("elementi"))),
             Some(_) => (Color32::from_rgb(255, 69, 58), tr("non raggiungibile").to_string()),
             None => (p.text3, if status.indexing { tr("Indicizzazione…").to_string() } else { String::new() }),
@@ -6084,6 +6694,21 @@ fn draw_footer(ui: &mut egui::Ui, r: Rect, right: f32, st: &Status, p: &Palette,
 // ---------------------------------------------------------------- text helpers
 
 /// Plain words of the query, for highlighting matches in names.
+impl App {
+    /// Words marked in the preview: those typed after Ctrl+F, else the search's.
+    fn pv_terms(&self) -> Vec<String> {
+        match self.pv_find.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+            Some(f) => f.split_whitespace().map(str::to_string).collect(),
+            None => highlight_terms(&self.query),
+        }
+    }
+
+    /// Changes when what is looked for in the preview changes.
+    fn pv_key(&self) -> String {
+        format!("{}\n{}", self.query, self.pv_find.as_deref().unwrap_or(""))
+    }
+}
+
 fn highlight_terms(query: &str) -> Vec<String> {
     query
         .split(|c: char| c.is_whitespace() || c == '|' || c == '"')
@@ -6235,6 +6860,16 @@ fn middle_candidates(s: &str) -> Vec<String> {
 }
 
 /// Every folder from the drive down to `dir`: `C:\`, `C:\Users`, … `dir`.
+/// Last part of a path for the breadcrumb ("C:" for a drive).
+fn crumb_name(path: &str) -> String {
+    let t = path.trim_end_matches(['\\', '/']);
+    match std::path::Path::new(t).file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None if t.is_empty() => path.to_string(),
+        None => t.to_string(),
+    }
+}
+
 fn ancestors(dir: &str) -> Vec<String> {
     let sep = if dir.contains('\\') { '\\' } else { '/' };
     let unc = dir.starts_with("\\\\");
@@ -7048,6 +7683,7 @@ fn folder_rows(ui: &mut egui::Ui, list: &mut Vec<Location>, status: &Status, p: 
                         Some(r) if r.mode == "mft" => format!("{} · {} {}", tr("istantaneo"), thousands(r.count as u64), tr("elementi")),
                         Some(r) if r.mode == "watch" => format!("{} · {} {}", tr("segue le modifiche"), thousands(r.count as u64), tr("elementi")),
                         Some(r) if r.mode == "scan" => format!("{} · {} {}", tr("scansione"), thousands(r.count as u64), tr("elementi")),
+                        Some(r) if r.mode == "saved" => format!("{} · {} {}", tr("rete, elenco salvato"), thousands(r.count as u64), tr("elementi")),
                         Some(r) if r.count > 0 => format!("{} · {} {}", tr("scollegato"), thousands(r.count as u64), tr("elementi")),
                         Some(_) => tr("non raggiungibile").to_string(),
                         None => {
@@ -7107,6 +7743,26 @@ struct BrowseEntry {
 }
 
 /// Browsing a folder in the preview pane.
+/// One search tab.
+#[derive(Clone, Default)]
+struct SearchTab {
+    query: String,
+    cats: Vec<u8>,
+    sel: usize,
+    preview: bool,
+}
+
+impl SearchTab {
+    fn title(&self) -> String {
+        let q = self.query.trim();
+        if q.is_empty() {
+            if self.cats.is_empty() { tr("Recenti").to_string() } else { tr("Filtro").to_string() }
+        } else {
+            q.to_string()
+        }
+    }
+}
+
 struct Browse {
     /// The selected result the browsing started from.
     root: String,
@@ -7118,11 +7774,53 @@ struct Browse {
     /// Which folder `entries` belongs to, and when it was read.
     loaded: Option<(String, std::time::Instant)>,
     error: bool,
+    /// Folders visited, for back and forward, and where we are in it.
+    history: Vec<String>,
+    pos: usize,
+    /// Big icons instead of the list.
+    grid: bool,
+    /// 0 name, 1 date, 2 size; and reversed.
+    sort: u8,
+    desc: bool,
 }
 
 impl Browse {
     fn new(root: &str) -> Self {
-        Browse { root: root.to_string(), cur: root.to_string(), file: None, entries: Vec::new(), loaded: None, error: false }
+        Browse { root: root.to_string(), cur: root.to_string(), file: None, entries: Vec::new(), loaded: None, error: false, history: vec![root.to_string()], pos: 0, grid: false, sort: 0, desc: false }
+    }
+
+    /// Opens a folder, dropping any "forward" history.
+    fn visit(&mut self, dir: String) {
+        self.history.truncate(self.pos + 1);
+        self.history.push(dir.clone());
+        self.pos = self.history.len() - 1;
+        self.cur = dir;
+        self.file = None;
+        self.loaded = None;
+    }
+
+    /// Back (-1) or forward (+1) in the visited folders.
+    fn step(&mut self, by: i32) {
+        let to = self.pos as i32 + by;
+        if to >= 0 && (to as usize) < self.history.len() {
+            self.pos = to as usize;
+            self.cur = self.history[self.pos].clone();
+            self.file = None;
+            self.loaded = None;
+        }
+    }
+
+    /// Folders first, then files, in the chosen order.
+    fn resort(&mut self) {
+        let (key, desc) = (self.sort, self.desc);
+        self.entries.sort_by(|a, b| {
+            let o = match key {
+                1 => a.modified.cmp(&b.modified),
+                2 => a.size.cmp(&b.size),
+                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            };
+            b.is_dir.cmp(&a.is_dir).then(if desc { o.reverse() } else { o })
+        });
     }
 
     /// Reads the folder (again every few seconds, so new files appear).
@@ -7133,7 +7831,7 @@ impl Browse {
         self.loaded = Some((self.cur.clone(), std::time::Instant::now()));
         let rd = std::fs::read_dir(&self.cur);
         self.error = rd.is_err();
-        let mut v: Vec<BrowseEntry> = rd
+        let v: Vec<BrowseEntry> = rd
             .map(|rd| {
                 rd.flatten()
                     .take(5000)
@@ -7148,8 +7846,7 @@ impl Browse {
                     .collect()
             })
             .unwrap_or_default();
-        // Folders first, then files, by name, as in Explorer.
-        v.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         self.entries = v;
+        self.resort();
     }
 }

@@ -701,6 +701,7 @@ impl Engine {
             *me.status.lock() = st.clone();
             notify(st);
             start_monitors(&me, gen, monitors);
+            refresh_saved_roots(&me, gen);
             watch_walked_roots(&me, gen);
             if !me.status.lock().meta_ready {
                 load_metadata(&me, gen);
@@ -796,6 +797,71 @@ fn load_metadata(engine: &Arc<Engine>, gen: u64) {
     if engine.generation() == gen {
         engine.status.lock().meta_ready = true;
     }
+}
+
+/// `\\server\share` or a drive letter mapped to one.
+pub fn is_network(path: &str) -> bool {
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let b = path.as_bytes();
+        if b.len() >= 2 && b[1] == b':' {
+            use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+            let root: Vec<u16> = format!("{}:\\", b[0] as char).encode_utf16().chain([0]).collect();
+            // DRIVE_REMOTE
+            return unsafe { GetDriveTypeW(root.as_ptr()) } == 4;
+        }
+    }
+    false
+}
+
+/// Network shares shown from their saved list: read them again now, then
+/// every 10 minutes (change notifications over the network are not
+/// reliable), keeping the saved list up to date for next time.
+fn refresh_saved_roots(engine: &Arc<Engine>, gen: u64) {
+    let roots: Vec<RootInfo> = engine.status.lock().roots.iter().filter(|r| r.mode == "saved").cloned().collect();
+    if roots.is_empty() {
+        return;
+    }
+    let engine = engine.clone();
+    std::thread::spawn(move || {
+        while engine.generation() == gen {
+            for r in &roots {
+                if !std::path::Path::new(&r.path).is_dir() {
+                    continue; // not reachable now: keep the saved list
+                }
+                let cfg = engine.config();
+                let recs = walk_records(&r.path, r.tag, &cfg);
+                if engine.generation() != gen {
+                    return;
+                }
+                if recs.is_empty() {
+                    continue;
+                }
+                crate::offline::save(&r.path, r.tag, recs.clone());
+                let mut ix = engine.index.write();
+                ix.replace_root(r.slot, r.tag, recs);
+                ix.apply_excludes(|ix, i| cfg.is_excluded(ix.name(&ix.entries[i as usize]), || ix.full_path(i)));
+                let count = ix.len();
+                drop(ix);
+                let mut st = engine.status.lock();
+                st.count = count;
+                if let Some(x) = st.roots.iter_mut().find(|x| x.slot == r.slot) {
+                    x.mode = "saved";
+                }
+                drop(st);
+                engine.changes.fetch_add(1, Ordering::Relaxed);
+            }
+            for _ in 0..600 {
+                if engine.generation() != gen {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
 }
 
 /// Roots read by a folder walk (exFAT/FAT sticks, network shares, plain
@@ -1018,6 +1084,8 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
         Mft(Volume, Vec<Record>),
         Walk(Vec<Record>),
         Offline,
+        /// A network share's list from last time, read again in the background.
+        Saved(u64, Vec<Record>),
     }
 
     crate::elevate::configure(cfg.fast_index, cfg.fast_index_task);
@@ -1043,6 +1111,11 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
                         Err(OpenError::Other) => {}
                     }
                 }
+                if is_network(&path) {
+                    if let Some((rid, recs)) = crate::offline::load(&path) {
+                        return (path, Source::Saved(rid, recs), rid, denied);
+                    }
+                }
                 if !std::path::Path::new(&path).exists() {
                     return (path, Source::Offline, 0, denied);
                 }
@@ -1050,6 +1123,13 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
                 (path.clone(), Source::Walk(walk_records(&path, tag, cfg)), tag, denied)
             }
             Root::Folder(path) => {
+                // Network shares: the list saved last time right away, so
+                // typing finds files at once; the share is read again after.
+                if is_network(path) {
+                    if let Some((rid, recs)) = crate::offline::load(path) {
+                        return (path.clone(), Source::Saved(rid, recs), rid, false);
+                    }
+                }
                 if !std::path::Path::new(path).is_dir() {
                     return (path.clone(), Source::Offline, 0, false);
                 }
@@ -1083,6 +1163,11 @@ fn build_index(cfg: &Config) -> (Index, Status, Monitors) {
                 }
                 ix.add_records(slot, root_id, recs);
                 "scan"
+            }
+            Source::Saved(rid, recs) => {
+                all_live = false;
+                ix.add_records(slot, rid, recs);
+                "saved"
             }
             Source::Offline => {
                 // Not connected: the list from last time, marked offline.
