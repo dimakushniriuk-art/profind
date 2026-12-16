@@ -65,6 +65,13 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 
   ![Impostazioni](docs/impostazioni.png)
 
+- **Filtri come etichette**: quello che Scovo ha capito della ricerca compare sotto le icone (`PDF ×`, `Data: 14/12/2026 ×`, `senza bozza ×`), anche quando scrivi come parli ("pdf di ieri"). Un clic sulla × toglie quel filtro.
+- **Pagina iniziale**: prima di scrivere vedi esempi da provare (finché non hai fatto qualche ricerca), i file aperti di recente, quelli scaricati oggi, le cartelle che usi di più, preferiti, etichette e ricerche salvate.
+- **Quando non trova niente** propone come allargare la ricerca: togliere un filtro alla volta, cercare in una cartella esclusa, dentro i file o in tutti i dischi.
+- I percorsi lunghi si accorciano al centro (`C:\…\Fatture\2026`); dal tasto destro "Apri una cartella del percorso" apre una qualsiasi delle cartelle che lo compongono. Sotto i risultati una riga mostra i tasti utili in quel momento (si spegne in Impostazioni › Aspetto).
+
+  ![Pagina iniziale, filtri come etichette, nessun risultato](docs/semplicita.png)
+
 - **Tieni premuto Ctrl** per vedere cosa fa ogni tasto con Ctrl; **Ctrl+,** apre le impostazioni. Il messaggio "Ctrl+Z per annullare" in basso si può anche cliccare.
 - Apertura e chiusura con una breve dissolvenza e un leggero ingrandimento (spente se in Windows sono disattivati gli effetti di animazione).
 - **Regole automatiche** (Impostazioni › Organizza): "i PDF in Download con *fattura* nel nome vanno in `Documenti\Fatture\{anno}`". Si provano con Anteprima, si lanciano con Applica ora o da sole ogni minuto; ogni esecuzione si annulla con Ctrl+Z. Guardano solo i file direttamente nella cartella indicata e lasciano stare i download non finiti.

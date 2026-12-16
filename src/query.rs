@@ -340,6 +340,108 @@ impl Query {
     }
 }
 
+/// A filter read from the query, shown under the search box as a small
+/// removable label ("PDF ×", "ieri ×").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    /// What the label says, already translated.
+    pub label: String,
+    /// The query text without this filter (written as syntax).
+    pub without: String,
+}
+
+/// The filters in `text`, also when it is written in plain language
+/// ("pdf di ieri" gives a type chip and a date chip).
+pub fn chips(text: &str) -> Vec<Chip> {
+    let rewritten = crate::natural::rewrite(text, Local::now().date_naive());
+    let base = rewritten.as_deref().unwrap_or(text);
+    let toks = tokenize(base);
+    let render = |t: &Tok| -> String {
+        if t.quoted {
+            format!("\"{}\"", t.text)
+        } else if t.text.contains(char::is_whitespace) {
+            match t.text.split_once(':') {
+                Some((k, v)) => format!("{k}:\"{v}\""),
+                None => format!("\"{}\"", t.text),
+            }
+        } else {
+            t.text.clone()
+        }
+    };
+    let mut out = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        let Some(label) = chip_label(t) else { continue };
+        let without = toks.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, t)| render(t)).collect::<Vec<_>>().join(" ");
+        out.push(Chip { label, without });
+    }
+    out
+}
+
+/// `2026-12-14..2026-12-20` → `14/12–20/12/2026`; other values unchanged.
+fn pretty_dates(v: &str) -> String {
+    let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+    let (a, b) = match v.split_once("..") {
+        Some((a, b)) => (day(a), day(b)),
+        None => (day(v), day(v)),
+    };
+    match (a, b) {
+        (Some(a), Some(b)) if a == b => a.format("%d/%m/%Y").to_string(),
+        (Some(a), Some(b)) if a.year() == b.year() => format!("{}–{}", a.format("%d/%m"), b.format("%d/%m/%Y")),
+        (Some(a), Some(b)) => format!("{}–{}", a.format("%d/%m/%Y"), b.format("%d/%m/%Y")),
+        _ => v.to_string(),
+    }
+}
+
+fn chip_label(t: &Tok) -> Option<String> {
+    use crate::i18n::tr;
+    if t.quoted {
+        return None;
+    }
+    let s = t.text.as_str();
+    if s.len() > 1 && (s.starts_with('-') || s.starts_with('!')) && !s[1..].contains(':') {
+        return Some(format!("{} {}", tr("senza"), &s[1..]));
+    }
+    let (k, v) = s.split_once(':')?;
+    let k = k.trim_start_matches(['-', '!']).to_lowercase();
+    if k.len() < 2 {
+        return None;
+    }
+    let v = v.trim_matches('"');
+    let name = match k.as_str() {
+        "ext" | "estensione" => return Some(v.split([',', ';', '|']).filter(|e| !e.is_empty()).map(|e| format!(".{}", e.trim_start_matches('.'))).collect::<Vec<_>>().join(" ")),
+        "type" | "tipo" => return Some(v.split([',', '|']).map(|c| category_named(c).map(|c| tr(cat::label(c)).to_string()).unwrap_or_else(|| c.to_string())).collect::<Vec<_>>().join(", ")),
+        "folder" | "cartella" | "cartelle" => return Some(tr("Solo cartelle").to_string()),
+        "file" => return Some(tr("Solo file").to_string()),
+        "fav" | "preferiti" | "preferito" => return Some(tr("Preferiti").to_string()),
+        "big" | "pesanti" | "grandi" => return Some(tr("I più grandi").to_string()),
+        "dupe" | "dupes" | "duplicati" | "doppioni" => return Some(tr("Duplicati").to_string()),
+        "recenti" | "recent" | "aperti" | "cronologia" | "history" => return Some(tr("Aperti di recente").to_string()),
+        "gps" | "luogo" | "posizione" | "geo" => return Some(tr("Con posizione").to_string()),
+        "size" | "dim" | "dimensione" => "Dimensione",
+        "date" | "data" | "dm" | "modified" | "modificato" => "Data",
+        "path" | "percorso" => "Percorso",
+        "tag" | "etichetta" => "Etichetta",
+        "foto" | "photo" | "vede" | "mostra" => "Foto",
+        "simili" | "simile" | "similar" | "like" => "Simili a",
+        "raccolta" | "raccolte" | "collection" | "collezione" => "Raccolta",
+        "autore" | "author" | "artista" | "artist" | "by" => "Autore",
+        "titolo" | "title" => "Titolo",
+        "fotocamera" | "camera" | "macchina" => "Fotocamera",
+        "durata" | "duration" | "lungo" => "Durata",
+        "regex" | "re" => "Regex",
+        _ => return None,
+    };
+    let v = if name == "Simili a" { v.rsplit(['\\', '/']).next().unwrap_or(v) } else { v };
+    let pretty;
+    let v = if name == "Data" {
+        pretty = pretty_dates(v);
+        pretty.as_str()
+    } else {
+        v
+    };
+    Some(if v.is_empty() { tr(name).to_string() } else { format!("{}: {v}", tr(name)) })
+}
+
 struct Tok {
     text: String,
     quoted: bool,
@@ -624,6 +726,22 @@ mod tests {
     }
 
     #[test]
+    fn chips_from_syntax_and_plain_language() {
+        let c = chips("fattura ext:pdf date:ieri -bozza");
+        let labels: Vec<&str> = c.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, vec![".pdf", "Data: ieri", "senza bozza"]);
+        assert_eq!(c[0].without, "fattura date:ieri -bozza");
+        assert!(chips("fattura 2026").is_empty());
+        assert_eq!(pretty_dates("2026-12-14..2026-12-14"), "14/12/2026");
+        assert_eq!(pretty_dates("2026-12-14..2026-12-20"), "14/12–20/12/2026");
+        assert_eq!(pretty_dates("ieri"), "ieri");
+        // "C:\\..." is a path, not a filter.
+        assert!(chips("C:\\Users").is_empty());
+        let plain = chips("pdf di ieri");
+        assert!(plain.len() >= 2, "{plain:?}");
+    }
+
+    #[test]
     fn alternatives_and_paths() {
         let q = Query::parse("foto|video OR audio clienti\\2026 C:\\Users", &[]);
         assert_eq!(q.terms.len(), 3);
@@ -676,5 +794,15 @@ mod tests {
         assert_eq!(q.terms.len(), 1);
         assert!(q.terms[0].path);
         assert!(q.terms[0].alts[0].is_match(b"c:\\program files\\x"));
+    }
+}
+
+#[cfg(test)]
+mod example_tests {
+    #[test]
+    fn start_page_examples_are_understood() {
+        for ex in ["pdf di ieri", "foto della settimana", "pdf from yesterday", "photos from this week"] {
+            assert!(!super::chips(ex).is_empty(), "{ex}");
+        }
     }
 }

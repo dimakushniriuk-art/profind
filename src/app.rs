@@ -37,6 +37,10 @@ const TILES_H: f32 = 52.0;
 const TILES_LABELS_H: f32 = 66.0;
 const SORT_H: f32 = 30.0;
 const FOOTER_H: f32 = 34.0;
+/// Row of filter labels under the type icons.
+const CHIPS_H: f32 = 30.0;
+/// Line with the useful keys, above the footer.
+const KEYBAR_H: f32 = 22.0;
 const ROW_H: f32 = 48.0;
 const GROUP_H: f32 = 28.0;
 const LIMIT: usize = 500;
@@ -152,6 +156,8 @@ enum RowAction {
     Similar,
     /// A command from a plugin, by its place in `plugins::commands()`.
     Plugin(usize),
+    /// Opens one of the folders along the path (0 = the top one).
+    OpenAncestor(usize),
 }
 
 /// "Copia percorso come": label and how to write the path.
@@ -277,6 +283,10 @@ pub struct App {
     new_private: String,
     new_pin: String,
     settings_query: String,
+    /// Filters read from the query, shown as labels: (query, chips).
+    chip_cache: (String, Vec<crate::query::Chip>),
+    /// Start page lists, refreshed every few seconds: (when, recent files, top folders, downloaded today).
+    start_cache: Option<(std::time::Instant, StartLists)>,
     /// Downloads clean-up: None = closed; the list arrives from a thread.
     cleanup: Option<Arc<Mutex<Option<Vec<crate::cleanup::Item>>>>>,
     /// Rule whose preview is shown in settings, and its moves.
@@ -434,6 +444,8 @@ impl App {
             new_private: String::new(),
             new_pin: String::new(),
             settings_query: String::new(),
+            chip_cache: (String::new(), Vec::new()),
+            start_cache: None,
             cleanup: None,
             rule_preview: None,
         };
@@ -576,6 +588,7 @@ impl App {
         let Some(it) = self.selected() else { return };
         let path = it.path.clone();
         let name = it.name.clone();
+        let it_dir = it.dir.clone();
         let targets = self.targets();
         let many = targets.len() > 1;
         let what = if many { format!("{} {}", targets.len(), tr("elementi")) } else { name.clone() };
@@ -617,6 +630,12 @@ impl App {
             RowAction::Reveal => {
                 self.close();
                 platform::reveal(&path);
+            }
+            RowAction::OpenAncestor(k) => {
+                if let Some(a) = ancestors(&it_dir).get(k) {
+                    self.close();
+                    platform::open(a);
+                }
             }
             RowAction::Copy => {
                 ctx.copy_text(path.clone());
@@ -2509,8 +2528,36 @@ impl App {
             TileClick::None(r) => Some(r),
         };
 
+        // ---------- filters read from the query, as removable labels ----------
+        if self.chip_cache.0 != self.query {
+            self.chip_cache = (self.query.clone(), crate::query::chips(&self.query));
+        }
+        let mut below_tiles = tiles_rect.bottom();
+        if !self.chip_cache.1.is_empty() {
+            let row = Rect::from_min_size(pos2(full.left() + 14.0, tiles_rect.bottom()), vec2(full.width() - 28.0, CHIPS_H));
+            below_tiles = row.bottom();
+            let mut child = ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let mut remove = None;
+            egui::ScrollArea::horizontal().id_salt("query-chips").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for c in &self.chip_cache.1 {
+                        let b = ui
+                            .add(egui::Button::new(RichText::new(format!("{}   ×", c.label)).size(12.5).color(p.text)).fill(p.accent_soft).corner_radius(CornerRadius::same(11)).min_size(vec2(0.0, 22.0)))
+                            .on_hover_text(tr("Togli questo filtro"));
+                        if b.clicked() {
+                            remove = Some(c.without.clone());
+                        }
+                    }
+                });
+            });
+            if let Some(q) = remove {
+                self.set_query(&ctx, &q);
+            }
+        }
+
         // ---------- count and sort ----------
-        let sort_rect = Rect::from_min_size(pos2(full.left(), tiles_rect.bottom()), vec2(full.width(), SORT_H));
+        let sort_rect = Rect::from_min_size(pos2(full.left(), below_tiles), vec2(full.width(), SORT_H));
         ui.painter().hline(full.x_range().shrink(14.0), sort_rect.top(), Stroke::new(1.0, p.line));
         let cfg = self.engine.config();
         let meta = if self.marked.len() > 1 {
@@ -2640,6 +2687,29 @@ impl App {
         let terms = highlight_terms(&self.query);
         let mut action: Option<(usize, RowAction)> = None;
         let have_items = self.results.as_ref().is_some_and(|r| !r.items.is_empty());
+        // ---------- the keys that help right now ----------
+        if have_items && self.marked.len() <= 1 && cfg.key_bar {
+            let bar = Rect::from_min_max(pos2(list_rect.left() + 12.0, list_rect.bottom() - KEYBAR_H), pos2(list_rect.right() - 8.0, list_rect.bottom()));
+            list_rect.max.y = bar.top();
+            let keys: &[(&str, &str)] = if self.preview_open {
+                &[("Esc", "chiudi anteprima"), ("Frecce", "file"), ("F3", "parola successiva"), ("Invio", "apri")]
+            } else if self.list_mode {
+                &[("Invio", "apri"), ("Ctrl+Invio", "cartella"), ("Spazio", "anteprima"), ("F2", "rinomina"), ("Tasto destro", "altro")]
+            } else {
+                &[("Frecce", "scegli"), ("Invio", "apri il primo"), ("Tab", "filtro"), ("F1", "guida")]
+            };
+            let mut job = LayoutJob::default();
+            for (k, (key, what)) in keys.iter().enumerate() {
+                if k > 0 {
+                    job.append("   ", 0.0, TextFormat::simple(FontId::proportional(11.5), p.text3));
+                }
+                job.append(key, 0.0, TextFormat::simple(FontId::new(11.5, theme::bold()), p.text2));
+                job.append(&format!(" {}", tr(what)), 0.0, TextFormat::simple(FontId::proportional(11.5), p.text3));
+            }
+            job.wrap = egui::text::TextWrapping::truncate_at_width(bar.width());
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(bar.left(), bar.center().y - g.size().y / 2.0), g, p.text3);
+        }
         if have_items {
             let res = self.results.as_ref().unwrap();
             let mut child = ui.new_child(UiBuilder::new().max_rect(list_rect));
@@ -2704,10 +2774,14 @@ impl App {
             }
             self.renaming = renaming;
             self.grid_cols = grid_cols;
-        } else if self.query.trim().is_empty()
-            && (!crate::assist::saved().is_empty() || !crate::assist::history().is_empty() || !crate::tags::get().all().is_empty())
-        {
-            // Empty box: saved searches (Alt+1..9) and recent ones.
+        } else if self.query.trim().is_empty() {
+            // Empty box: a start page. Examples for new users, files opened
+            // lately, folders used most, today's downloads, favourites,
+            // labels, saved searches (Alt+1..9) and recent ones.
+            if self.start_cache.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 10) {
+                self.start_cache = Some((std::time::Instant::now(), StartLists::load()));
+            }
+            let start = self.start_cache.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
             let saved = crate::assist::saved();
             let history = crate::assist::history();
             let mut pick: Option<String> = None;
@@ -2719,6 +2793,64 @@ impl App {
             let labels: Vec<(String, usize)> = tags.all().into_iter().filter(|(t, _)| t != crate::tags::FAVORITE).collect();
             let mut open: Option<String> = None;
             egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+                let heading = |ui: &mut egui::Ui, t: &'static str| {
+                    ui.label(RichText::new(tr(t)).size(13.0).color(p.text3).strong());
+                };
+                if history.len() < 5 {
+                    heading(ui, "Prova a cercare");
+                    ui.horizontal_wrapped(|ui| {
+                        for ex in EXAMPLES {
+                            let ex = tr(ex);
+                            if ui.add(egui::Button::new(RichText::new(ex).size(13.0).color(p.text)).fill(p.accent_soft).corner_radius(CornerRadius::same(11))).clicked() {
+                                pick = Some(ex.to_string());
+                            }
+                        }
+                    });
+                    ui.add(egui::Label::new(RichText::new(tr("Puoi scrivere come parli (\"pdf di ieri\") o usare i filtri: i filtri capiti compaiono come etichette sotto le icone. F1 per la guida.")).size(12.0).color(p.text3)).wrap());
+                    ui.add_space(10.0);
+                }
+                let file_row = |ui: &mut egui::Ui, path: &str, folder: bool| -> bool {
+                    let name = path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or(path).to_string();
+                    let b = ui.add(egui::Button::new(RichText::new(format!("        {name}")).size(14.0).color(p.text)).frame(false).min_size(vec2(ui.available_width(), 28.0)));
+                    let c = pos2(b.rect.left() + 12.0, b.rect.center().y);
+                    if folder {
+                        ui.painter().rect_filled(Rect::from_center_size(c + vec2(0.0, 1.0), vec2(12.0, 9.0)), CornerRadius::same(2), p.accent);
+                        ui.painter().rect_filled(Rect::from_min_size(c + vec2(-6.0, -6.0), vec2(5.0, 3.0)), CornerRadius::same(1), p.accent);
+                    } else {
+                        ui.painter().rect_stroke(Rect::from_center_size(c, vec2(9.0, 12.0)), CornerRadius::same(2), Stroke::new(1.3, p.text2), StrokeKind::Middle);
+                    }
+                    b.on_hover_text(path).clicked()
+                };
+                if !start.recent.is_empty() {
+                    heading(ui, "Aperti di recente");
+                    for f in &start.recent {
+                        if file_row(ui, f, false) {
+                            open = Some(f.clone());
+                        }
+                    }
+                    if ui.add(egui::Button::new(RichText::new(tr("Mostra tutti")).size(13.0).color(p.accent)).frame(false)).clicked() {
+                        pick = Some("recenti: ".into());
+                    }
+                    ui.add_space(10.0);
+                }
+                if !start.downloads.is_empty() {
+                    heading(ui, "Scaricati oggi");
+                    for f in &start.downloads {
+                        if file_row(ui, f, false) {
+                            open = Some(f.clone());
+                        }
+                    }
+                    ui.add_space(10.0);
+                }
+                if !start.folders.is_empty() {
+                    heading(ui, "Cartelle che usi di più");
+                    for f in &start.folders {
+                        if file_row(ui, f, true) {
+                            open = Some(f.clone());
+                        }
+                    }
+                    ui.add_space(10.0);
+                }
                 if !favs.is_empty() {
                     ui.label(RichText::new(tr("Preferiti")).size(13.0).color(p.text3).strong());
                     for f in favs.iter().take(12) {
@@ -2812,26 +2944,42 @@ impl App {
             // Nothing found: offer the ways to widen the search.
             if self.results.as_ref().is_some_and(|r| r.items.is_empty()) && !self.query.trim().is_empty() {
                 let cfg = self.engine.config();
-                let mut offers: Vec<(&str, u8)> = Vec::new();
+                let mut offers: Vec<(String, u8)> = Vec::new();
+                // Each filter that was read from the query can go on its own.
+                for (k, c) in self.chip_cache.1.iter().enumerate().take(3) {
+                    offers.push((format!("{} «{}»", tr("Togli"), c.label), 10 + k as u8));
+                }
                 if !self.cats.is_empty() {
-                    offers.push((tr("Togli il filtro per tipo"), 0));
+                    offers.push((tr("Togli il filtro per tipo").to_string(), 0));
+                }
+                // A word of the query names an excluded folder.
+                let low = self.query.to_lowercase();
+                for (k, x) in cfg.exclude.iter().enumerate().take(20) {
+                    let name = x.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(x).to_lowercase();
+                    if name.len() > 2 && low.split_whitespace().any(|w| w.trim_matches('"') == name || low.contains(&x.to_lowercase())) {
+                        offers.push((format!("{} «{}» ({})", tr("Cerca anche in"), x, tr("ora esclusa")), 20 + k as u8));
+                        break;
+                    }
                 }
                 if !cfg.content {
-                    offers.push((tr("Cerca anche dentro i file"), 1));
+                    offers.push((tr("Cerca anche dentro i file").to_string(), 1));
                 }
                 if !cfg.all_drives {
-                    offers.push((tr("Cerca in tutti i dischi"), 2));
+                    offers.push((tr("Cerca in tutti i dischi").to_string(), 2));
                 }
-                if self.query.contains(':') {
-                    offers.push((tr("Cerca solo le parole, senza filtri"), 3));
+                if self.query.contains(':') && self.chip_cache.1.len() > 1 {
+                    offers.push((tr("Cerca solo le parole, senza filtri").to_string(), 3));
                 }
                 let mut pick = None;
                 for (k, (label, what)) in offers.iter().enumerate() {
-                    let r = Rect::from_center_size(pos2(c.x, y + 12.0 + 40.0 * k as f32), vec2(260.0, 32.0));
+                    let r = Rect::from_center_size(pos2(c.x, y + 12.0 + 40.0 * k as f32), vec2((list_rect.width() - 40.0).min(320.0), 32.0));
                     let resp = ui.interact(r, ui.scope_id().with(("offer", k)), Sense::click());
                     ui.painter().rect_filled(r, CornerRadius::same(10), if resp.hovered() { p.accent_soft } else { p.chip });
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, FontId::proportional(13.5), p.text);
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *label));
+                    let mut job = LayoutJob::simple_singleline(label.clone(), FontId::proportional(13.5), p.text);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 16.0);
+                    let g = ui.painter().layout_job(job);
+                    ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                     if resp.clicked() {
                         pick = Some(*what);
                     }
@@ -2853,6 +3001,22 @@ impl App {
                         let plain: Vec<&str> = self.query.split_whitespace().filter(|w| !w.contains(':')).collect();
                         let q = plain.join(" ");
                         self.set_query(&ctx, &q);
+                    }
+                    Some(k @ 10..=19) => {
+                        if let Some(c) = self.chip_cache.1.get((k - 10) as usize) {
+                            let q = c.without.clone();
+                            self.set_query(&ctx, &q);
+                        }
+                    }
+                    Some(k @ 20..) => {
+                        let i = (k - 20) as usize;
+                        let _ = self.engine.update_config(|c| {
+                            if i < c.exclude.len() {
+                                c.exclude.remove(i);
+                            }
+                        });
+                        let c2 = ctx.clone();
+                        self.engine.rebuild(move |_| c2.request_repaint());
                     }
                     _ => {}
                 }
@@ -3477,6 +3641,7 @@ impl App {
                     pick(ui, tr("Dimensione testo"), &mut cfg.text_size, &sizes);
                     pick(ui, tr("Righe"), &mut cfg.compact, &[(false, tr("Comode")), (true, tr("Compatte"))]);
                     switch(ui, &mut cfg.tile_labels, tr("Nomi sotto le icone dei tipi di file"), p);
+                    switch(ui, &mut cfg.key_bar, tr("Riga con i tasti utili sotto i risultati"), p);
                 });
                 group(ui, tr("Finestra"), p, |ui| {
                     ui.label(tr("Larghezza della finestra"));
@@ -4790,7 +4955,7 @@ fn draw_row(
             x += g.size().x + 2.0;
             painter.galley(pos2(x - g.size().x - 2.0, r.top() + line_y), g, p.busy);
         }
-        let path = elide_start(&painter, &it.dir, FontId::proportional(12.5), (text_w - (x - text_left)).max(30.0));
+        let path = elide_middle(&painter, &it.dir, FontId::proportional(12.5), (text_w - (x - text_left)).max(30.0));
         painter.text(pos2(x, r.top() + line_y), Align2::LEFT_TOP, path, FontId::proportional(small), p.text3);
     }
     // Full name and folder on hover when the line had to be cut.
@@ -4826,6 +4991,17 @@ fn row_menu(resp: &egui::Response, it: &Item, look: &RowLook) -> Option<RowActio
         }
         if item(ui, tr("Apri con…"), "Shift+Invio") {
             action = Some(RowAction::OpenWith);
+        }
+        let chain = ancestors(&it.dir);
+        if chain.len() > 1 {
+            ui.menu_button(tr("Apri una cartella del percorso"), |ui| {
+                for (k, a) in chain.iter().enumerate().rev() {
+                    let name = a.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or(a);
+                    if ui.add(egui::Button::new(format!("{}{name}", "  ".repeat(k)))).on_hover_text(a).clicked() {
+                        action = Some(RowAction::OpenAncestor(k));
+                    }
+                }
+            });
         }
         ui.separator();
         if item(ui, tr("Copia file"), "Ctrl+Shift+C") {
@@ -5088,6 +5264,105 @@ fn highlight(name: &str, terms: &[String], p: &Palette) -> LayoutJob {
 }
 
 /// Shortens a path from the left ("…\Progetti\2026") so the end stays visible.
+/// Example searches on the start page, until the user has made a few.
+const EXAMPLES: &[&str] = &["pdf di ieri", "fattura 2026", "foto della settimana", "size:>100mb", "ext:docx"];
+
+/// What the start page lists before anything is typed.
+#[derive(Clone, Default)]
+struct StartLists {
+    recent: Vec<String>,
+    folders: Vec<String>,
+    downloads: Vec<String>,
+}
+
+impl StartLists {
+    fn load() -> StartLists {
+        let r = crate::recent::get();
+        // Skip files that are gone; network paths are not checked (they can be slow).
+        let here = |p: &String| p.starts_with("\\\\") || std::path::Path::new(p).exists();
+        StartLists {
+            recent: r.latest(24).into_iter().filter(here).take(6).collect(),
+            folders: r.top_folders(8).into_iter().map(|(f, _)| f).filter(here).take(4).collect(),
+            downloads: downloads_today(6),
+        }
+    }
+}
+
+/// Files that arrived in Downloads today, newest first (not half-finished ones).
+fn downloads_today(n: usize) -> Vec<String> {
+    use chrono::{Local, TimeZone};
+    let Some(dir) = crate::cleanup::downloads_dir() else { return Vec::new() };
+    let Some(midnight) = Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|d| Local.from_local_datetime(&d).single()) else { return Vec::new() };
+    let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs(midnight.timestamp().max(0) as u64);
+    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut v: Vec<(std::time::SystemTime, String)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if [".crdownload", ".part", ".partial", ".tmp", ".download"].iter().any(|x| name.ends_with(x)) || name == "desktop.ini" {
+                return None;
+            }
+            let md = e.metadata().ok()?;
+            if md.is_dir() {
+                return None;
+            }
+            let m = md.modified().ok()?;
+            (m >= since).then(|| (m, e.path().to_string_lossy().into_owned()))
+        })
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.into_iter().take(n).map(|(_, p)| p).collect()
+}
+
+/// `C:\…\Fatture\2026`: keeps the drive and as many of the last folders
+/// as fit, so both ends of the path stay readable.
+fn elide_middle(painter: &egui::Painter, s: &str, font: FontId, max_w: f32) -> String {
+    let fits = |t: &str| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= max_w;
+    if fits(s) {
+        return s.to_string();
+    }
+    match middle_candidates(s).into_iter().find(|c| fits(c)) {
+        Some(c) => c,
+        None => elide_start(painter, s, font, max_w),
+    }
+}
+
+/// Shorter and shorter forms of a path: root, "…", then the last folders.
+fn middle_candidates(s: &str) -> Vec<String> {
+    let sep = if s.contains('\\') { '\\' } else { '/' };
+    let parts: Vec<&str> = s.split(sep).filter(|p| !p.is_empty()).collect();
+    let unc = s.starts_with("\\\\");
+    let root = if unc && parts.len() >= 2 { format!("\\\\{}\\{}", parts[0], parts[1]) } else { parts.first().map(|p| p.to_string()).unwrap_or_default() };
+    let skip = if unc { 2 } else { 1 };
+    let rest = &parts[skip.min(parts.len())..];
+    (1..rest.len()).map(|keep| format!("{root}{sep}…{sep}{}", rest[rest.len() - keep..].join(&sep.to_string()))).rev().collect()
+}
+
+/// Every folder from the drive down to `dir`: `C:\`, `C:\Users`, … `dir`.
+fn ancestors(dir: &str) -> Vec<String> {
+    let sep = if dir.contains('\\') { '\\' } else { '/' };
+    let unc = dir.starts_with("\\\\");
+    let parts: Vec<&str> = dir.split(sep).filter(|p| !p.is_empty()).collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for (k, part) in parts.iter().enumerate() {
+        if k == 0 {
+            cur = if unc { format!("\\\\{part}") } else if sep == '/' && dir.starts_with('/') { format!("/{part}") } else { part.to_string() };
+            if !unc {
+                out.push(if part.ends_with(':') { format!("{cur}{sep}") } else { cur.clone() });
+            }
+            continue;
+        }
+        cur = format!("{cur}{sep}{part}");
+        if unc && k == 1 {
+            out.push(cur.clone());
+            continue;
+        }
+        out.push(cur.clone());
+    }
+    out
+}
+
 fn elide_start(painter: &egui::Painter, s: &str, font: FontId, max_w: f32) -> String {
     let fits = |t: &str| painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= max_w;
     if fits(s) {
@@ -5378,6 +5653,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_ancestors() {
+        assert_eq!(ancestors("C:\\Users\\Dima"), vec!["C:\\", "C:\\Users", "C:\\Users\\Dima"]);
+        assert_eq!(ancestors("\\\\nas\\foto\\2024"), vec!["\\\\nas\\foto", "\\\\nas\\foto\\2024"]);
+    }
+
+    #[test]
+    fn middle_paths() {
+        let c = middle_candidates("C:\\Users\\Dima\\Documenti\\Fatture\\2026");
+        assert_eq!(c.first().unwrap(), "C:\\…\\Dima\\Documenti\\Fatture\\2026");
+        assert_eq!(c.last().unwrap(), "C:\\…\\2026");
+        let u = middle_candidates("\\\\nas\\foto\\2024\\mare");
+        assert_eq!(u.last().unwrap(), "\\\\nas\\foto\\…\\mare");
+    }
     #[test]
     fn relative_dates() {
         use chrono::TimeZone;
