@@ -221,13 +221,32 @@ fn score(name: &[u8], q: &Query) -> u32 {
 /// substring matching (Sellers) with adjacent transpositions.
 fn fuzzy_contains(hay: &[u8], needle: &[u8]) -> bool {
     let n = needle.len();
-    if n < 4 {
-        return false; // too short to guess typos reliably
+    if n < 4 || n > 64 {
+        return false; // too short to guess typos reliably (or a pasted sentence)
     }
     let k = if n >= 8 { 2 } else { 1 };
-    let mut pp: Vec<usize> = (0..=n).collect(); // column i-2
-    let mut prev: Vec<usize> = (0..=n).collect(); // column i-1
-    let mut cur = vec![0usize; n + 1];
+    if hay.len() + k < n {
+        return false;
+    }
+    // Cheap first check: each typo spoils at most one letter of the word,
+    // so at most `k` of its letters may be missing from the name. Most
+    // names fail here, without the full comparison.
+    let mut seen = [0u64; 4];
+    for &b in hay {
+        seen[(b >> 6) as usize] |= 1 << (b & 63);
+    }
+    let missing = needle.iter().filter(|&&b| seen[(b >> 6) as usize] & (1 << (b & 63)) == 0).count();
+    if missing > k {
+        return false;
+    }
+    // Columns on the stack: no allocation per name.
+    let mut pp = [0usize; 65]; // column i-2
+    let mut prev = [0usize; 65]; // column i-1
+    let mut cur = [0usize; 65];
+    for j in 0..=n {
+        pp[j] = j;
+        prev[j] = j;
+    }
     for (i, &h) in hay.iter().enumerate() {
         cur[0] = 0;
         for j in 1..=n {
