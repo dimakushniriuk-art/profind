@@ -35,12 +35,22 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// Reads the latest release; Some(update) only if it is newer than this build.
 pub fn check() -> Option<Update> {
-    let body = http_get(API)?;
-    let json: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    let version = json["tag_name"].as_str()?.to_string();
+    check_now().ok().flatten()
+}
+
+/// Like `check`, but tells "already up to date" (Ok(None)) apart from
+/// "could not reach GitHub" (Err), for the "Check now" button.
+pub fn check_now() -> Result<Option<Update>, ()> {
+    let body = http_get(API).ok_or(())?;
+    let json: serde_json::Value = serde_json::from_slice(&body).map_err(|_| ())?;
+    let version = json["tag_name"].as_str().ok_or(())?.to_string();
     if !is_newer(&version, env!("CARGO_PKG_VERSION")) {
-        return None;
+        return Ok(None);
     }
+    Ok(release_update(&json, version))
+}
+
+fn release_update(json: &serde_json::Value, version: String) -> Option<Update> {
     let assets = json["assets"].as_array()?;
     let url_of = |name: &str| {
         assets.iter().find(|a| a["name"].as_str() == Some(name)).and_then(|a| a["browser_download_url"].as_str()).map(String::from)
