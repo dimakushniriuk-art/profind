@@ -1,0 +1,55 @@
+# Ricerche di prova: "ricerca => nome atteso" (deve essere il primo file)
+# oppure "ricerca ~> nome atteso" (deve stare tra i primi 3).
+# Regole del gioco, come le userebbe una persona:
+# - il nome esatto vince sulle parti di nome;
+# - un documento dell'utente vince su file di sistema con lo stesso nome;
+# - le parole possono essere in qualsiasi ordine e con errori di battitura.
+fattura enel => Fattura Enel marzo 2026.pdf
+enel fattura => Fattura Enel marzo 2026.pdf
+contratto affitto ~> Contratto affitto 2026.docx
+contratto affitto 2026 ~> Contratto affitto 2026 firmato.pdf
+affitto 2019 => contratto affitto 2019.doc
+budget 2026 ~> budget 2026.xlsx
+budget famiglia => budget-famiglia.ods
+curriculum ~> Curriculum Kushniriuk.pdf
+kushniriuk ~> Curriculum Kushniriuk.docx
+carta identità ~> Carta identità fronte.jpg
+carta identita ~> Carta identità retro.jpg
+passaporto => Passaporto.pdf
+codice fiscale => Codice fiscale.pdf
+note riunione => note riunione 14-12.txt
+preventivo cucina => Preventivo cucina.pdf
+preventivo bagno => preventivo bagno v2.pdf
+relazione milano => Relazione progetto Milano.docx
+verbale condominio => Verbale assemblea condominio.pdf
+estratto conto dicembre => estratto conto dicembre.pdf
+biglietto treno => biglietto treno Milano Roma.pdf
+manuale lavatrice => manuale lavatrice.pdf
+report vendite q4 => report vendite q4.xlsx
+report-vendite-q3 => report-vendite-q3.xlsx
+spiaggia ~> Spiaggia.jpg
+tramonto => tramonto.jpg
+cena natale => cena di natale.jpg
+albachiara => Vasco Rossi - Albachiara.mp3
+vasco => Vasco Rossi - Albachiara.mp3
+matrimonio anna => matrimonio Anna.mp4
+tutorial rust => tutorial rust.mkv
+lista spesa => lista spesa.txt
+password wifi => password wifi.txt
+winword ~> WINWORD.EXE
+chrome.exe => chrome.exe
+vlc ~> vlc.exe
+hosts => hosts
+notepad => notepad.exe
+padrino => Il Padrino.mkv
+vita bella => La vita è bella.mp4
+main.rs => main.rs
+cargo.toml => Cargo.toml
+# Errori di battitura (corretti quando non c'è nulla di esatto)
+pasaporto => Passaporto.pdf
+lavatirce => manuale lavatrice.pdf
+albachaira => Vasco Rossi - Albachiara.mp3
+# Cartelle
+fatture ~> Fatture
+vacanze 2026 ~> Vacanze 2026
+screenshots ~> Screenshots
