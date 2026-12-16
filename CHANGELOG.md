@@ -1,0 +1,76 @@
+# Novità di Scovo
+
+Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
+
+## 1.2.2 (16/12/2026)
+
+- Barra del titolo: l'icona vera di Scovo (prima era tagliata) e spaziature regolari tra icona, nome, versione, schede e pulsanti.
+- Impostazioni: la freccia indietro c'è anche nella pagina principale e riporta alla ricerca. Esc, Alt+← e il tasto Indietro del mouse fanno lo stesso.
+- Aggiornamenti e info: pulsante **Cerca aggiornamenti**; se c'è una versione nuova compare **Aggiorna ora**. Niente si installa senza il clic. (#48)
+
+## 1.2.1 (16/12/2026, compresa nella 1.2.2)
+
+- Ridimensionare o spostare la finestra non blocca più l'interfaccia: Windows lo fa in un thread a parte.
+- Anteprima dei documenti Office: niente più testo semplice prima delle pagine, al suo posto "Preparo l'anteprima…".
+- Navigazione nelle cartelle: pulsante "‹ Indietro" con il nome della cartella, Esc, Alt+← e tasto Indietro del mouse. (#47)
+
+## 1.2.0 (16/12/2026)
+
+- Esplora file nel pannello di destra: percorso cliccabile, Indietro/Avanti, griglia di icone, ordinamento, trascinamento per spostare.
+- Disegni DXF: livelli con i loro colori, attivabili uno per uno, misure e quote.
+- Ctrl+F dentro l'anteprima, F11 per l'anteprima a schermo intero.
+- Cartelle di rete: prima l'elenco salvato, poi l'aggiornamento ogni 10 minuti.
+- Schede di ricerca nella barra del titolo (Ctrl+N, Ctrl+W, Ctrl+Tab).
+- Dopo un crash: messaggio al riavvio e segnalazione su GitHub con un clic. (#45)
+- Nessun avviso di clippy e 4 correzioni. (#46)
+
+## 1.1.0 (16/12/2026, compresa nella 1.2.0)
+
+- Pagina iniziale con i file aperti di recente.
+- Barra del titolo come Windows: icona, nome, versione, metà schermo, schermo intero, chiudi.
+- X per svuotare la ricerca.
+- Anteprima impaginata per Word, Excel, PowerPoint e OpenDocument (tramite Office o LibreOffice, se presenti).
+- Anteprima di disegni DXF e DWG.
+- "Mostra nella cartella" apre la cartella giusta con il file selezionato.
+- Vetro trasparente come sfondo predefinito. (#44)
+
+## 1.0.0 (16/12/2026)
+
+- Installer guidato (Scovo-Setup), disinstallazione da Impostazioni di Windows e versione portatile in zip. (#41)
+- Ricerche senza risultati più veloci, confronto con Everything nel README. (#39)
+- Manuale utente PDF e documentazione tecnica. (#40)
+- Pubblicazione con un clic, senza scrivere la versione. (#42, #43)
+
+## 0.2.9 (16/12/2026)
+
+- Filtri: "Tutti" in prima posizione, icone piccole, nomi facoltativi; larghezza della finestra ricordata. (#30)
+- Impostazioni stile iPhone, 9 pagine a blocchi. (#31)
+- Filtri come etichette, pagina iniziale, aiuto quando non trova niente. (#32)
+- Frase trovata nei risultati, impara dalle scelte, vista a colonne. (#33)
+- Integrazione con Windows: finestre Apri/Salva, "Cerca con Scovo qui", Mica. (#34)
+- Ctrl+K, raccolta temporanea, copia testo, riassunto. (#35)
+- Ricerche sorvegliate, cronologia, tempo reale su exFAT/FAT, EPUB/RTF/HTML/MD. (#36)
+- Ricerche di prova e confronto con Everything. (#37)
+- Pagina "Cartelle di ricerca", scelta al primo avvio, esporta/importa elenco. (#38)
+
+## 0.2.0 (15/12/2026)
+
+Prima versione pubblica.
+
+- Ricerca istantanea per nome (MFT di NTFS e journal USN), interfaccia in vetro, doppio Ctrl. (#1, #6)
+- Ricerca nel contenuto, OCR facoltativo, ricerca per significato con IA locale facoltativa. (#9, #10)
+- Uso da chiavetta USB, indice per ogni PC. (#11, #18)
+- Layout stile iPhone, icone di sistema, anteprima a destra con zoom. (#13, #14)
+- Indice salvato, file frequenti in cima, copia/sposta. (#15)
+- Suggerimenti, ricerche salvate, calcolatrice, comandi. (#16)
+- Selezione multipla, ZIP, preferiti ed etichette, duplicati. (#17)
+- Niente UAC a ogni avvio, trascinamento, accessibilità. (#19)
+- Linguaggio naturale, date in parole, operatori. (#20)
+- Anteprime ricche: codice, Markdown, tabelle, SVG, font, 3D, audio e video. (#21)
+- Ctrl+Z, rinomina in blocco, terminale. (#22)
+- Regole automatiche, pulizia dei Download, raccolte. (#23)
+- Accento, contrasto, griglia, animazioni. (#24)
+- Cartelle private, cancellazione sicura. (#25)
+- Salute dell'indice e test di prestazioni. (#26)
+- Ricerca nelle foto per contenuto, Trova simili. (#27)
+- Plugin in Rust, cloud e NAS, aggiornamento sulla chiavetta, ARM64. (#28, #29)
