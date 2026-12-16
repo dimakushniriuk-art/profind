@@ -167,6 +167,20 @@ Plugin scritti in Rust e compilati in WebAssembly aggiungono nuovi tipi di file 
 - **Qualità dei risultati**: `quality/files.txt` è un PC finto ma realistico, `quality/ranking.txt` elenca 47 ricerche con il file che una persona si aspetta in cima. A ogni modifica il test le prova tutte e fallisce se anche una sola peggiora. Per aggiungere un caso basta una riga.
 - **Confronto con Everything**: `scovo.exe --bench --everything <cartella con Everything.exe ed es.exe>` misura lettura del disco C: e ricerche di Scovo ed Everything sullo stesso PC. La build su GitHub lo esegue a ogni modifica e mette la tabella nel riepilogo della run (job `confronto-everything`).
 
+  Risultato del 16/12/2026 (Scovo 0.2.8, PC Windows di GitHub, disco C: con 1,39 milioni di elementi, Everything 1.4.1.1026). Everything risponde tramite es.exe, che da solo impiega circa 36 ms:
+
+  | | Scovo | Everything (via es.exe) |
+  |---|---|---|
+  | Lettura completa del disco C: | 2,8 s | 11,8 s |
+  | Avvio con l'indice salvato | 0,15 s | - |
+  | `notepad` | 8,6 ms | 96 ms |
+  | `*.dll` | 37 ms | 45 ms |
+  | `ext:exe` | 3,3 ms | 46 ms |
+  | `system32 drivers` | 8,4 ms | 78 ms |
+  | parola che non c'è (`zzqqxx`) | 194 ms | 96 ms |
+
+  Con zero risultati Scovo prova anche le parole con un errore di battitura, ed era lì che perdeva. Dalla versione 0.2.10 quel controllo scarta subito i nomi che non possono corrispondere: nel test con 3 milioni di file una parola che non c'è passa da 257 a 54 ms. I conteggi non sono uguali perché i due programmi contano in modo diverso (per esempio i collegamenti fisici e le cartelle).
+
 ## Privacy
 
 Scovo non invia nulla: nessuna telemetria, nessun account, nessun dato fuori dal PC. L'indice resta sul tuo computer. Le uniche connessioni sono:
