@@ -1857,7 +1857,8 @@ impl App {
     fn set_window_width(&mut self, ctx: &egui::Context, w: f32, save: bool) {
         self.shared.set_width(w);
         let w = self.shared.width();
-        if cfg!(windows) && save {
+        if cfg!(windows) {
+            // Queued to the window's own message loop (see platform::place).
             let z = zoom();
             platform::place(self.shared.hwnd, w * z, WIN_H * z, false);
         } else {
@@ -2531,6 +2532,18 @@ impl App {
         if !self.marked.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.marked.clear();
             return;
+        }
+        // In the folder pane, Esc, Alt+Left and the mouse "back" button go back
+        // one step (file -> folder -> previous folder) before closing anything.
+        if self.preview_open && self.browse.is_some() {
+            let (esc, alt_left, mouse_back) = ctx.input(|i| (i.key_pressed(Key::Escape) && i.modifiers.is_none(), i.key_pressed(Key::ArrowLeft) && i.modifiers.alt, i.pointer.button_pressed(egui::PointerButton::Extra1)));
+            if (esc || alt_left || mouse_back) && self.browse_back() {
+                ctx.input_mut(|i| {
+                    i.consume_key(Modifiers::NONE, Key::Escape);
+                    i.consume_key(Modifiers::ALT, Key::ArrowLeft);
+                });
+                return;
+            }
         }
         if (self.preview_open || self.more_open) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.more_open {
@@ -3895,18 +3908,13 @@ impl App {
             zoom /= 1.25;
         }
         let mut title_x = bar.left();
-        if self.browse.as_ref().is_some_and(|b| b.file.is_some()) {
-            // "‹": back to the folder list.
-            let br = Rect::from_min_size(pos2(bar.left(), bar.center().y - 13.0), vec2(30.0, 26.0));
-            let resp = ui.interact(br, ui.scope_id().with("browse-back-file"), Sense::click()).on_hover_text(tr("Torna alla cartella"));
-            ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() { p.chip_hover } else { p.chip });
-            ui.painter().text(br.center(), Align2::CENTER_CENTER, "‹", FontId::new(18.0, theme::bold()), p.text);
-            if resp.clicked() {
-                if let Some(b) = self.browse.as_mut() {
-                    b.file = None;
-                }
+        if let Some(folder) = self.browse.as_ref().filter(|b| b.file.is_some()).map(|b| crumb_name(&b.cur)) {
+            // "‹ Folder": back to the folder list, named like on a phone.
+            let (clicked, right) = back_pill(ui, pos2(bar.left(), bar.center().y), &folder, tr("Torna alla cartella (Esc, Alt+sinistra o tasto Indietro del mouse)"), "browse-back-file", true, p);
+            if clicked {
+                self.browse_back();
             }
-            title_x = br.right() + 8.0;
+            title_x = right + 10.0;
         }
         let mut job = LayoutJob::simple(name.clone(), FontId::new(16.0, theme::bold()), p.text, (x - title_x - 8.0).max(40.0));
         job.wrap.max_rows = 2;
@@ -4056,7 +4064,13 @@ impl App {
         } else {
             let icon = Rect::from_center_size(body.center() - vec2(0.0, 20.0), vec2(128.0, 128.0));
             draw_icon(&ui.painter_at(body), icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
-            if pv.is_some() {
+            if pv.as_ref().is_some_and(|v| v.loading) || pv.is_none() {
+                // Being prepared (Office pages take a moment the first time).
+                let at = icon.center_bottom() + vec2(0.0, 34.0);
+                ui.put(Rect::from_center_size(at, vec2(22.0, 22.0)), egui::Spinner::new().size(20.0).color(p.text2));
+                ui.painter().text(at + vec2(0.0, 26.0), Align2::CENTER_CENTER, tr("Preparo l'anteprima…"), FontId::proportional(13.0), p.text3);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            } else if pv.is_some() {
                 ui.painter().text(icon.center_bottom() + vec2(0.0, 30.0), Align2::CENTER_CENTER, tr("Nessuna anteprima per questo file"), FontId::proportional(13.0), p.text3);
                 ui.painter().text(icon.center_bottom() + vec2(0.0, 50.0), Align2::CENTER_CENTER, tr("Doppio clic per aprire"), FontId::proportional(13.0), p.text3);
             }
@@ -4086,16 +4100,17 @@ impl App {
         let mut x = bar.left();
         let size = vec2(30.0, 26.0);
         let at = |x: f32| Rect::from_min_size(pos2(x, bar.center().y - 13.0), size);
-        if btn(ui, at(x), "‹", tr("Indietro (Alt+←)"), "back", false, b.pos > 0) {
+        let (clicked, right) = back_pill(ui, pos2(x, bar.center().y), tr("Indietro"), tr("Cartella precedente (Alt+sinistra o tasto Indietro del mouse)"), "back", b.pos > 0, p);
+        if clicked {
             hist = -1;
         }
-        x += 34.0;
-        if btn(ui, at(x), "›", tr("Avanti (Alt+→)"), "fwd", false, b.pos + 1 < b.history.len()) {
+        x = right + 4.0;
+        if btn(ui, at(x), "›", tr("Avanti (Alt+destra)"), "fwd", false, b.pos + 1 < b.history.len()) {
             hist = 1;
         }
         x += 34.0;
         let up = std::path::Path::new(&b.cur).parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty());
-        if btn(ui, at(x), "", tr("Cartella superiore (Alt+↑)"), "up", false, up.is_some()) {
+        if btn(ui, at(x), "", tr("Cartella superiore (Alt+su)"), "up", false, up.is_some()) {
             go = up.clone();
         }
         // Drawn, not a font glyph: an arrow pointing up.
@@ -4285,11 +4300,10 @@ impl App {
             painter.rect_filled(tag, CornerRadius::same(8), p.menu);
             painter.galley(tag.min + vec2(8.0, 5.0), g, p.text);
         }
-        // Keys: Alt+Left/Right for history, Alt+Up for the parent folder.
-        let (alt_l, alt_r, bksp) = ctx.input(|i| (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft), i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight), i.modifiers.alt && i.key_pressed(egui::Key::ArrowUp)));
-        if alt_l {
-            hist = -1;
-        } else if alt_r {
+        // Keys: Alt+Right (or the mouse "forward" button) and Alt+Up for the parent folder.
+        // (Back is handled with the other keys, so it also leaves a file view.)
+        let (alt_r, bksp) = ctx.input(|i| (i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight) || i.pointer.button_pressed(egui::PointerButton::Extra2), i.modifiers.alt && i.key_pressed(egui::Key::ArrowUp)));
+        if alt_r {
             hist = 1;
         } else if bksp && up.is_some() {
             go = up;
@@ -4447,6 +4461,21 @@ impl App {
             self.tab = self.tab.saturating_sub(1);
         }
         self.load_tab(ctx);
+    }
+
+    /// One step back in the folder pane: from a file to its folder, else to
+    /// the folder seen before. False when there is nowhere to go back to.
+    fn browse_back(&mut self) -> bool {
+        let Some(b) = self.browse.as_mut() else { return false };
+        if b.file.is_some() {
+            b.file = None;
+            true
+        } else if b.pos > 0 {
+            b.step(-1);
+            true
+        } else {
+            false
+        }
     }
 
     /// Opens or closes the full-screen preview (the window too goes full screen).
@@ -6899,6 +6928,26 @@ fn middle_candidates(s: &str) -> Vec<String> {
 }
 
 /// Every folder from the drive down to `dir`: `C:\`, `C:\Users`, … `dir`.
+/// "‹ Label" button, like the back button of a phone app. Returns whether
+/// it was clicked and its right edge.
+fn back_pill(ui: &mut egui::Ui, left_center: egui::Pos2, label: &str, tip: &str, id: &str, enabled: bool, p: &Palette) -> (bool, f32) {
+    let font = FontId::new(13.5, theme::bold());
+    let mut job = LayoutJob::simple(label.to_string(), font, if enabled { p.accent } else { p.text3 }, 150.0);
+    job.wrap.max_rows = 1;
+    let g = ui.painter().layout_job(job);
+    let br = Rect::from_min_size(pos2(left_center.x, left_center.y - 13.0), vec2(g.size().x + 30.0, 26.0));
+    let resp = ui.interact(br, ui.scope_id().with(("back-pill", id)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    ui.painter().rect_filled(br, CornerRadius::same(8), if resp.hovered() && enabled { p.chip_hover } else { p.chip });
+    // Chevron drawn, so it looks the same with every font.
+    let c = pos2(br.left() + 12.0, br.center().y);
+    let st = Stroke::new(2.0, if enabled { p.accent } else { p.text3 });
+    ui.painter().line_segment([c + vec2(3.0, -5.5), c + vec2(-2.5, 0.0)], st);
+    ui.painter().line_segment([c + vec2(-2.5, 0.0), c + vec2(3.0, 5.5)], st);
+    ui.painter().galley(pos2(br.left() + 22.0, br.center().y - g.size().y / 2.0), g, p.accent);
+    (resp.clicked() && enabled, br.right())
+}
+
 /// Last part of a path for the breadcrumb ("C:" for a drive).
 fn crumb_name(path: &str) -> String {
     let t = path.trim_end_matches(['\\', '/']);

@@ -21,6 +21,9 @@ pub struct Preview {
     partial: bool,
     /// Code colours, Markdown, tables, audio/video (see `rich`).
     pub rich: crate::rich::Rich,
+    /// An Office file whose pages are being made: show "preparing", not
+    /// its bare text (the pages follow in a moment).
+    pub loading: bool,
     /// Lowercase text of each rendered PDF page, to open on the page where
     /// the searched word is.
     pub page_text: Vec<String>,
@@ -235,7 +238,7 @@ impl Previewer {
 fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
     let meta = std::fs::metadata(path).ok();
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false, rich: Default::default(), page_text: Vec::new() };
+    let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false, rich: Default::default(), page_text: Vec::new(), loading: false };
     let Some(meta) = meta else { return out };
     if meta.is_dir() {
         // A folder: its contents, folders first.
@@ -254,6 +257,12 @@ fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
         let src = std::path::Path::new(path);
         let made = if pdf_pages_max > 1 { crate::docpdf::convert(src) } else { crate::docpdf::ready(src) };
         pdf_path = made.map(|p| p.to_string_lossy().into_owned());
+        if pdf_path.is_none() && pdf_pages_max == 1 {
+            // Not made yet: wait for the pages instead of flashing the text first.
+            out.loading = true;
+            out.partial = true;
+            return out;
+        }
     }
     if let Some(pdf) = pdf_path.as_deref() {
         let (pages, more) = pdf_pages(pdf, pdf_pages_max);

@@ -330,7 +330,7 @@ mod imp {
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
         use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW};
         unsafe {
             let h = hwnd as HWND;
             let mon = if show {
@@ -358,11 +358,46 @@ mod imp {
             let (w, hh) = ((w_pt * scale).round() as i32, (h_pt * scale).round() as i32);
             let x = work.left + (ww as i32 - w) / 2;
             let y = work.top + (wh as i32 - hh) / 2;
-            let flags = if show { SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
-            SetWindowPos(h, HWND_TOPMOST, x, y, w, hh, flags);
+            if show {
+                SetWindowPos(h, HWND_TOPMOST, x, y, w, hh, SWP_SHOWWINDOW);
+            } else {
+                move_later(hwnd, x, y, w, hh);
+            }
         }
         if show {
             force_foreground(hwnd);
+        }
+    }
+
+    /// Moves/resizes the window from a helper thread, so Windows queues the
+    /// change for the window's own message loop. Done directly from inside
+    /// a frame, the resize is handled re-entrantly while the frame is still
+    /// running, which can bring the window down while it is being resized.
+    fn move_later(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+        use std::sync::mpsc::{channel, Sender};
+        use std::sync::{Mutex, OnceLock};
+        /// Window handle, then x, y, width, height in pixels.
+        type Move = (isize, i32, i32, i32, i32);
+        static TX: OnceLock<Mutex<Sender<Move>>> = OnceLock::new();
+        let tx = TX.get_or_init(|| {
+            let (tx, rx) = channel::<Move>();
+            std::thread::spawn(move || {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE};
+                while let Ok(mut m) = rx.recv() {
+                    // Only the latest size matters while the mouse is still moving.
+                    while let Ok(newer) = rx.try_recv() {
+                        m = newer;
+                    }
+                    let (hwnd, x, y, w, h) = m;
+                    if w > 0 && h > 0 {
+                        unsafe { SetWindowPos(hwnd as HWND, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+                    }
+                }
+            });
+            Mutex::new(tx)
+        });
+        if let Ok(tx) = tx.lock() {
+            let _ = tx.send((hwnd, x, y, w, h));
         }
     }
 
@@ -371,7 +406,7 @@ mod imp {
     pub fn place_area(hwnd: isize, mode: u8, show: bool) {
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW};
         unsafe {
             let h = hwnd as HWND;
             let mon = if show {
@@ -393,8 +428,11 @@ mod imp {
                 2 => (w.left + ww / 2, ww - ww / 2),
                 _ => (w.left, ww),
             };
-            let flags = if show { SWP_SHOWWINDOW } else { SWP_NOACTIVATE };
-            SetWindowPos(h, HWND_TOPMOST, x, w.top, cx, wh, flags);
+            if show {
+                SetWindowPos(h, HWND_TOPMOST, x, w.top, cx, wh, SWP_SHOWWINDOW);
+            } else {
+                move_later(hwnd, x, w.top, cx, wh);
+            }
         }
         if show {
             force_foreground(hwnd);
