@@ -134,6 +134,19 @@ mod imp {
         }
     }
 
+    /// Lets the Windows 11 backdrop (Mica, Acrylic) fill the whole window
+    /// and not only the frame, which this borderless window does not have.
+    /// Off: the backdrop is limited to the (absent) frame again.
+    pub fn extend_frame(hwnd: isize, on: bool) {
+        use windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+        use windows_sys::Win32::UI::Controls::MARGINS;
+        let m = if on { -1 } else { 0 };
+        let margins = MARGINS { cxLeftWidth: m, cxRightWidth: m, cyTopHeight: m, cyBottomHeight: m };
+        unsafe {
+            DwmExtendFrameIntoClientArea(hwnd as HWND, &margins);
+        }
+    }
+
     /// A standard Open or Save window in front (not Scovo's own): its
     /// handle and title. Seen when Scovo is called, so that a result can
     /// be sent to it.
@@ -785,6 +798,7 @@ mod imp {
     pub fn start_double_ctrl() {}
     pub fn force_foreground(_: isize) {}
     pub fn round_corners(_: isize) {}
+    pub fn extend_frame(_: isize, _: bool) {}
     pub fn open(path: &str) -> bool {
         std::process::Command::new("xdg-open").arg(path).spawn().is_ok()
     }
@@ -867,27 +881,44 @@ pub fn os_version() -> String {
     let arch = if cfg!(target_arch = "aarch64") { "ARM64" } else { "x64" };
     #[cfg(windows)]
     {
-        // RtlGetVersion is not affected by compatibility shims, unlike GetVersionEx.
-        #[repr(C)]
-        struct OsVersionInfoW {
-            size: u32,
-            major: u32,
-            minor: u32,
-            build: u32,
-            platform: u32,
-            csd: [u16; 128],
-        }
-        #[link(name = "ntdll")]
-        extern "system" {
-            fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
-        }
-        let mut v = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, csd: [0; 128] };
-        unsafe { RtlGetVersion(&mut v) };
-        let name = if v.build >= 22000 { "Windows 11" } else { "Windows 10" };
-        format!("{name} ({}.{}.{}) {arch}", v.major, v.minor, v.build)
+        let (major, minor, build) = rtl_version();
+        let name = if build >= 22000 { "Windows 11" } else { "Windows 10" };
+        format!("{name} ({major}.{minor}.{build}) {arch}")
     }
     #[cfg(not(windows))]
     format!("{} {arch}", std::env::consts::OS)
+}
+
+/// Windows build number (22000 and up is Windows 11); 0 elsewhere.
+pub fn windows_build() -> u32 {
+    #[cfg(windows)]
+    {
+        rtl_version().2
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// Major, minor and build of Windows. RtlGetVersion is not affected by
+/// compatibility shims, unlike GetVersionEx.
+#[cfg(windows)]
+fn rtl_version() -> (u32, u32, u32) {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+    }
+    let mut v = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, csd: [0; 128] };
+    unsafe { RtlGetVersion(&mut v) };
+    (v.major, v.minor, v.build)
 }
 
 pub fn on_double_ctrl(cb: impl Fn() + Send + Sync + 'static) {

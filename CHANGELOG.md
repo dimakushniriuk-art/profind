@@ -12,6 +12,10 @@ Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le
 - Lettere accentate e € corrette nei messaggi con testo a 8 bit; mittente con l'indirizzo e-mail vero invece del codice interno di Exchange; niente più righe vuote doppie; le immagini nascoste nella firma non sono più elencate come allegati.
 - **Ricerche recenti**: freccia ▾ a destra nella barra di ricerca (o Alt+↓). Mostra le ultime 10 e, con **Mostra tutte**, fino a 100. Un clic rimette la ricerca nella casella; × toglie una voce, **Cancella cronologia** le toglie tutte.
 - La cronologia ora ricorda anche le ricerche lasciate nella casella per 2 secondi, non solo quelle da cui si è aperto un file. Se si continua a scrivere la stessa parola ("rel" → "relazione") resta solo quella completa. (#51)
+- Vetro: Mica e Acrylic ora coprono tutta la finestra su Windows 11 (prima l'effetto restava nella cornice, che Scovo non ha).
+- Impostazioni > Aspetto > Vetro: spostare il cursore riaccende il vetro anche se «Riduci trasparenza» era acceso; una nota spiega perché il vetro è spento.
+- Se gli effetti di trasparenza di Windows sono disattivati, Scovo lo dice e offre il pulsante per aprire le impostazioni di Windows.
+- Con lo sfondo pieno Scovo non chiede più a Windows di sfocare lo sfondo. (#56)
 
 ## 1.3.0 (17/12/2026, non ancora pubblicata, comprende la 1.2.4)
 
