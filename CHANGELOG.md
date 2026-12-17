@@ -2,6 +2,10 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
+## 1.2.3 (in preparazione)
+
+- Aggiornamenti e info: il pulsante **Aggiorna ora** è sempre visibile. Resta grigio finché non esce una versione nuova, poi si attiva; niente si installa senza il clic.
+
 ## 1.2.2 (16/12/2026)
 
 - Barra del titolo: l'icona vera di Scovo (prima era tagliata) e spaziature regolari tra icona, nome, versione, schede e pulsanti.

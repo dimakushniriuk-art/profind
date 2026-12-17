@@ -4,7 +4,7 @@ exclude = ["plugins"]
 
 [package]
 name = "scovo"
-version = "1.2.2"
+version = "1.2.3"
 description = "Ricerca istantanea di file per Windows, con interfaccia in vetro"
 authors = ["Kushniriuk D."]
 license = "MIT"
