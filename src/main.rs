@@ -33,6 +33,7 @@ mod elevate;
 #[cfg(windows)]
 mod mft;
 mod ocr;
+mod outlook;
 #[cfg(windows)]
 mod os_ui;
 mod platform;
