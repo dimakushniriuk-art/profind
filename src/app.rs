@@ -456,6 +456,15 @@ pub struct App {
     /// Ctrl+F inside the preview: the words looked for (None = bar closed).
     pv_find: Option<String>,
     pv_find_focus: bool,
+    /// Copying from the preview: right-click hook and selected text.
+    copy_hook: crate::copy::Handle,
+    /// Ctrl+A in the preview: all its text is selected (the file's path).
+    pv_all: Option<String>,
+    /// The text the preview shows, for Ctrl+A / "Copia tutto il testo".
+    pv_src: Option<(String, PvText)>,
+    pv_body_now: Option<Rect>,
+    /// The right-click menu over the preview: where, and the text selected then.
+    pv_menu: Option<(Pos2, Option<String>)>,
     /// Preview over the whole screen (F11), and the window mode to go back to.
     pv_full: Option<WinMode>,
     /// Search tabs: each keeps its words, filters and selected row.
@@ -640,6 +649,11 @@ impl App {
             pv_jump: false,
             pv_find: None,
             pv_find_focus: false,
+            copy_hook: crate::copy::install(&cc.egui_ctx),
+            pv_all: None,
+            pv_src: None,
+            pv_body_now: None,
+            pv_menu: None,
             pv_full: None,
             tabs: vec![SearchTab::default()],
             tab: 0,
@@ -1093,20 +1107,7 @@ impl App {
                 if it_is_dir {
                     return self.toast(ctx, tr("Le cartelle non hanno testo da copiare").to_string());
                 }
-                self.toast(ctx, format!("{} {name}…", tr("Lettura del testo di")));
-                let (out, toast, c) = (self.copy_out.clone(), self.bg_toast.clone(), ctx.clone());
-                std::thread::spawn(move || {
-                    let msg = match file_text(&path) {
-                        Some(t) => {
-                            let n = t.split_whitespace().count();
-                            *out.lock() = Some(t);
-                            format!("{name} · {} {} {}", tr("testo copiato"), thousands(n as u64), tr("parole"))
-                        }
-                        None => format!("{name}: {}", tr("nessun testo da copiare")),
-                    };
-                    *toast.lock() = Some(msg);
-                    c.request_repaint();
-                });
+                self.copy_file_text(ctx, &path);
             }
             RowAction::Summary => {
                 if it_is_dir {
@@ -2261,7 +2262,7 @@ impl App {
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
             ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("→ · ←", "Entra nella cartella / torna su"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
-            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta"), ("Ctrl+Shift+Canc", "Elimina in modo sicuro"), ("Ctrl+L", "Sblocca / blocca le cartelle private"), ("Ctrl+B", "Aggiungi alla raccolta temporanea"), ("Ctrl+Shift+E", "Copia il testo del file"), ("Ctrl+Shift+U", "Riassunto del file")]),
+            ("File", &[("Ctrl+C", "Copia il percorso (o il testo selezionato)"), ("Ctrl+A · Ctrl+C nell'anteprima", "Seleziona e copia il testo"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta"), ("Ctrl+Shift+Canc", "Elimina in modo sicuro"), ("Ctrl+L", "Sblocca / blocca le cartelle private"), ("Ctrl+B", "Aggiungi alla raccolta temporanea"), ("Ctrl+Shift+E", "Copia il testo del file"), ("Ctrl+Shift+U", "Riassunto del file")]),
             ("Vista", &[("Ctrl (tenuto premuto)", "Mostra le scorciatoie con Ctrl"), ("Ctrl+G", "Griglia di miniature / elenco"), ("← → ↑ ↓", "Nella griglia: muove tra le miniature"), ("Ctrl+,", "Impostazioni")]),
         ];
         let mut open = true;
@@ -2419,6 +2420,7 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        self.preview_copy_keys(ctx);
         let mut picked_row = None;
         match self.palette_pick.take() {
             Some(PaletteCmd::Keys(m, key)) => ctx.input_mut(|i| {
@@ -2721,6 +2723,10 @@ impl App {
             }
             copy = i.events.iter().any(|e| matches!(e, Event::Copy));
         });
+        // Ctrl+C with text selected (preview or search box) copies that text, not the path.
+        if copy && crate::copy::copy_is_for_text(ctx, egui::Id::unique("search-box")) {
+            copy = false;
+        }
         // Delete moves the selected result to the Recycle Bin only when the
         // search box is empty of a selection-to-delete, i.e. via Shift+Del or
         // Del when the caret is at the end of the text.
@@ -3010,6 +3016,9 @@ impl eframe::App for App {
             self.import_folders(&ctx, &f);
         }
         self.handle_keys(&ctx);
+        // Set again below by the preview, if it shows text.
+        self.pv_src = None;
+        self.pv_body_now = None;
         // A short fade-in each time the window appears, unless Windows has animations off.
         let shown = self.shared.just_shown.load(Ordering::Relaxed);
         if shown && !self.fade_seen {
@@ -3182,10 +3191,165 @@ impl eframe::App for App {
             }
         }
         self.ctrl_hints(ui, col, footer, &p);
+        self.preview_menu(&ctx);
+        self.copy_hook.lock().body = self.pv_body_now;
     }
 }
 
+/// The text a preview shows, to select or copy all of it.
+#[derive(Clone)]
+enum PvText {
+    /// Text, code or Markdown.
+    Text(Arc<crate::preview::Preview>),
+    /// The sheet shown of a table.
+    Table(Arc<crate::preview::Preview>, usize),
+    /// Pages drawn as pictures (PDF, Office): the text is read from the file.
+    File,
+}
+
 impl App {
+    /// Puts the text inside a file (OCR for pictures) on the clipboard, read
+    /// in the background.
+    fn copy_file_text(&mut self, ctx: &egui::Context, path: &str) {
+        let name = file_name(path).to_string();
+        self.toast(ctx, format!("{} {name}…", tr("Lettura del testo di")));
+        let (out, toast, c, path) = (self.copy_out.clone(), self.bg_toast.clone(), ctx.clone(), path.to_string());
+        std::thread::spawn(move || {
+            let msg = match file_text(&path) {
+                Some(t) => {
+                    let n = t.split_whitespace().count();
+                    *out.lock() = Some(t);
+                    format!("{name} · {} {} {}", tr("testo copiato"), thousands(n as u64), tr("parole"))
+                }
+                None => format!("{name}: {}", tr("nessun testo da copiare")),
+            };
+            *toast.lock() = Some(msg);
+            c.request_repaint();
+        });
+    }
+
+    /// All the text of the preview on the clipboard.
+    fn copy_all_preview(&mut self, ctx: &egui::Context) {
+        let Some((path, src)) = self.pv_src.clone() else { return };
+        let text = match &src {
+            PvText::Text(pv) => pv.text.clone(),
+            PvText::Table(pv, sheet) => match &pv.rich {
+                crate::rich::Rich::Tables(t) => t.get(*sheet).map(crate::copy::table_text),
+                _ => None,
+            },
+            PvText::File => return self.copy_file_text(ctx, &path),
+        };
+        match text.filter(|t| !t.trim().is_empty()) {
+            Some(t) => self.copy_preview_text(ctx, t),
+            None => self.toast(ctx, tr("Nessun testo da copiare").to_string()),
+        }
+    }
+
+    fn copy_preview_text(&mut self, ctx: &egui::Context, t: String) {
+        let n = t.split_whitespace().count();
+        ctx.copy_text(t);
+        self.toast(ctx, format!("{} · {} {}", tr("Testo copiato"), thousands(n as u64), tr("parole")));
+    }
+
+    fn select_all_preview(&mut self, ctx: &egui::Context, path: String) {
+        crate::copy::clear_selection(ctx);
+        self.pv_all = Some(path);
+        ctx.request_repaint();
+    }
+
+    /// Copying from the preview, before the other keys: Ctrl+A selects all
+    /// its text (when the pointer or a selection is there), Ctrl+C copies the
+    /// selection, Esc lets go of it; a right click opens the "Copia" menu.
+    fn preview_copy_keys(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.pv_src.as_ref().map(|(p, _)| p.clone()).filter(|_| self.view == View::Search && self.preview_open) else {
+            self.pv_all = None;
+            self.pv_menu = None;
+            self.copy_hook.lock().menu_at = None;
+            return;
+        };
+        if self.pv_all.as_ref().is_some_and(|p| *p != path) {
+            self.pv_all = None;
+        }
+        let at = self.copy_hook.lock().menu_at.take();
+        if let Some(at) = at {
+            let sel = if crate::copy::has_selection(ctx) { Some(self.copy_hook.lock().selected.clone()).filter(|t| !t.is_empty()) } else { None };
+            self.pv_menu = Some((at, sel));
+        }
+        if self.pv_menu.is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.pv_menu = None;
+            }
+        } else if ctx.input(|i| i.pointer.primary_pressed()) {
+            self.pv_all = None;
+        }
+        let has_sel = crate::copy::has_selection(ctx);
+        let over = ctx.pointer_hover_pos().zip(self.pv_body_now).is_some_and(|(p, r)| r.contains(p));
+        if (over || has_sel || self.pv_all.is_some()) && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+            self.select_all_preview(ctx, path);
+        }
+        if self.pv_all.is_some() {
+            let copy = ctx.input_mut(|i| {
+                let hit = i.events.iter().any(|e| matches!(e, Event::Copy));
+                i.events.retain(|e| !matches!(e, Event::Copy));
+                hit
+            });
+            if copy {
+                self.copy_all_preview(ctx);
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.pv_all = None;
+            }
+        } else if has_sel && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            crate::copy::clear_selection(ctx);
+        }
+    }
+
+    /// The right-click menu over the preview text.
+    fn preview_menu(&mut self, ctx: &egui::Context) {
+        let Some((at, sel)) = self.pv_menu.clone() else { return };
+        if self.pv_src.is_none() {
+            self.pv_menu = None;
+            return;
+        }
+        let all = self.pv_all.is_some();
+        let mut pick = None;
+        let shown = egui::Area::new(egui::Id::unique("pv-copy-menu")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(200.0);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, on: bool, what: crate::copy::MenuPick| {
+                        let b = egui::Button::new(label).shortcut_text(keys).frame(false);
+                        if ui.add_enabled(on, b).clicked() {
+                            pick = Some(what);
+                        }
+                    };
+                    item(ui, tr("Copia"), "Ctrl+C", sel.is_some() || all, crate::copy::MenuPick::Copy);
+                    item(ui, tr("Seleziona tutto"), "Ctrl+A", true, crate::copy::MenuPick::SelectAll);
+                    ui.separator();
+                    item(ui, tr("Copia tutto il testo"), "", true, crate::copy::MenuPick::CopyAll);
+                });
+            });
+        });
+        let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_interact_pos().is_some_and(|p| !shown.response.rect.contains(p));
+        if pick.is_some() || outside {
+            self.pv_menu = None;
+        }
+        match pick {
+            Some(crate::copy::MenuPick::Copy) if !all => {
+                if let Some(t) = sel {
+                    self.copy_preview_text(ctx, t);
+                }
+            }
+            Some(crate::copy::MenuPick::Copy | crate::copy::MenuPick::CopyAll) => self.copy_all_preview(ctx),
+            Some(crate::copy::MenuPick::SelectAll) => {
+                if let Some((path, _)) = self.pv_src.clone() {
+                    self.select_all_preview(ctx, path);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn search_ui(&mut self, ui: &mut egui::Ui, col: Rect, full: Rect, status: &Status, p: &Palette) {
         let ctx = ui.ctx().clone();
         let bg = self.bg_toast.lock().take();
@@ -4029,6 +4193,8 @@ impl App {
         if rich == Some(1) {
             if let Some(v) = &pv {
                 self.table_view(&mut child, v, &path, p);
+                self.pv_src = Some((path.clone(), PvText::Table(v.clone(), self.table_view.1)));
+                self.pv_body_now = Some(body);
             }
         } else if rich == Some(2) {
             if let Some(v) = pv.clone() {
@@ -4037,6 +4203,11 @@ impl App {
         } else if !tex.is_empty() {
             let truncated = pv.as_ref().is_some_and(|v| v.truncated);
             let mut tops = Vec::with_capacity(tex.len());
+            // Pages are pictures: Ctrl+A tints them, Ctrl+C reads the file's text.
+            self.pv_src = Some((path.clone(), PvText::File));
+            self.pv_body_now = Some(body);
+            let all_selected = self.pv_all.as_deref() == Some(path.as_str());
+            let sel_fill = ui.visuals().selection.bg_fill;
             // PDF: open on the first page where a searched word is.
             let page_key = format!("{path}\n{}", self.pv_key());
             let terms_low: Vec<String> = self.pv_terms().iter().map(|t| t.to_lowercase()).collect();
@@ -4072,6 +4243,9 @@ impl App {
                     // A single picture smaller than the pane is not blown up at 100%.
                     let (w, h) = if tex.len() == 1 && zoom == 1.0 && size.x < w { (size.x, size.y) } else { (w, h) };
                     let img = ui.add(egui::Image::new((t.id(), vec2(w, h))).corner_radius(4));
+                    if all_selected {
+                        ui.painter().rect_filled(img.rect, CornerRadius::same(4), sel_fill.gamma_multiply(0.35));
+                    }
                     if want_page == Some(tops.len() - 1) {
                         img.scroll_to_me(Some(egui::Align::TOP));
                     }
@@ -4092,6 +4266,9 @@ impl App {
             }
         } else if let Some(pv) = pv.as_ref().filter(|v| v.text.is_some()) {
             let text = pv.text.as_deref().unwrap_or_default();
+            self.pv_src = Some((path.clone(), PvText::Text(pv.clone())));
+            self.pv_body_now = Some(body);
+            let all_selected = self.pv_all.as_deref() == Some(path.as_str());
             let font = if pv.mono { FontId::monospace(12.0 * zoom) } else { FontId::proportional(14.0 * zoom) };
             let terms = self.pv_terms();
             let scroll_key = format!("{path}\n{}", self.pv_key());
@@ -4112,6 +4289,14 @@ impl App {
                     _ => marked_text(text, &terms, font, wrap, p),
                 };
                 hits_n = hits.len();
+                let mut job = job;
+                if all_selected {
+                    // Ctrl+A: the whole text shows as selected.
+                    let fill = ui.visuals().selection.bg_fill;
+                    for sec in &mut job.sections {
+                        sec.format.background = fill;
+                    }
+                }
                 let galley = ui.painter().layout_job(job);
                 let resp = ui.add(egui::Label::new(galley.clone()));
                 if let (true, Some(&ch)) = (first_time || jump, hits.get(wrap_hit(want, hits.len()))) {
@@ -4807,6 +4992,8 @@ impl App {
             ui.add_space(4.0);
         }
         let Some(t) = tables.get(sheet) else { return };
+        let all_selected = self.pv_all.as_deref() == Some(path);
+        let sel_fill = ui.visuals().selection.bg_fill;
         let mut order: Vec<usize> = (0..t.rows.len()).collect();
         if let Some((col, asc)) = self.table_view.2 {
             order.sort_by(|&a, &b| {
@@ -4843,6 +5030,7 @@ impl App {
                         let short: String = cell.chars().take(80).collect();
                         let hit = !terms.is_empty() && { let low = cell.to_lowercase(); terms.iter().any(|w| low.contains(w.as_str())) };
                         let text = if hit { RichText::new(short).size(13.0).strong().color(p.text).background_color(p.accent_soft) } else { RichText::new(short).size(13.0) };
+                        let text = if all_selected { text.background_color(sel_fill) } else { text };
                         let resp = ui.label(text);
                         if hit && want {
                             resp.scroll_to_me(Some(egui::Align::Center));

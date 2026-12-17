@@ -4,7 +4,7 @@ exclude = ["plugins"]
 
 [package]
 name = "scovo"
-version = "1.2.2"
+version = "1.2.3"
 description = "Ricerca istantanea di file per Windows, con interfaccia in vetro"
 authors = ["Kushniriuk D."]
 license = "MIT"
@@ -14,7 +14,7 @@ rust-version = "1.85"
 build = "build.rs"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 egui = "0.38"
 rayon = "1"
 memchr = "2"

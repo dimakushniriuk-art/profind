@@ -110,6 +110,7 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Esplora file a destra**: un clic su una cartella la apre nel pannello di destra, con percorso cliccabile, **‹ Indietro** / Avanti, elenco o griglia di icone e ordinamento; un clic su un file mostra l'anteprima, il doppio clic lo apre. Trascinando un file su una cartella lo sposti (Ctrl+Z annulla). Esc, Alt+← e il tasto Indietro del mouse tornano indietro.
 - **Anteprime impaginate**: Word, Excel, PowerPoint e OpenDocument si vedono come pagine, come i PDF, se sul PC c'è Microsoft Office o LibreOffice (mentre le prepara compare "Preparo l'anteprima…"). Disegni **DXF** con i colori dei livelli, livelli attivabili uno per uno, misure e quote; **DWG** con la miniatura salvata nel file.
 - **Ctrl+F** cerca dentro l'anteprima, **F11** la mostra a schermo intero.
+- Il testo dell'anteprima si copia come in ogni programma: selezione con il mouse e **Ctrl+C**, **Ctrl+A** per selezionare tutto, tasto destro per **Copia**, **Seleziona tutto** e **Copia tutto il testo** (anche tabelle, PDF e documenti Office).
 
   ![Navigare nelle cartelle](docs/cartelle.png)
 

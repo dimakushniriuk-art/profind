@@ -2,6 +2,12 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
+## 1.2.3 (17/12/2026)
+
+- Copiare il testo dall'anteprima: selezione con il mouse e **Ctrl+C**, **Ctrl+A** per selezionare tutto (con il puntatore sull'anteprima), tasto destro con **Copia**, **Seleziona tutto** e **Copia tutto il testo**. Vale per testo, codice, file di configurazione, Markdown e tabelle (CSV, Excel, Access); per PDF e documenti Office "Copia tutto il testo" legge il testo del file.
+- Corretto: Scovo non scriveva negli appunti di Windows (mancava il collegamento agli appunti), quindi anche "Copia percorso" e "Copia il testo del file" non funzionavano fuori da Scovo. Ora funziona anche incollare nella casella di ricerca testo copiato da altri programmi.
+- Ctrl+C con del testo selezionato copia quel testo e non più il percorso del file.
+
 ## 1.2.2 (16/12/2026)
 
 - Barra del titolo: l'icona vera di Scovo (prima era tagliata) e spaziature regolari tra icona, nome, versione, schede e pulsanti.
