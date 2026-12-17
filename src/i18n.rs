@@ -40,6 +40,12 @@ fn system_is_italian() -> bool {
 }
 
 const EN: &[(&str, &str)] = &[
+    ("Da:", "From:"),
+    ("A:", "To:"),
+    ("Data:", "Date:"),
+    ("Oggetto:", "Subject:"),
+    ("Allegato:", "Attachment:"),
+    ("Messaggio allegato:", "Attached message:"),
     ("Cartella superiore (Alt+su)", "Parent folder (Alt+Up)"),
     ("Avanti (Alt+destra)", "Forward (Alt+Right)"),
     ("Cartella precedente (Alt+sinistra o tasto Indietro del mouse)", "Previous folder (Alt+Left or the mouse Back button)"),

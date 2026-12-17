@@ -7,6 +7,9 @@ Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le
 - Copiare il testo dall'anteprima: selezione con il mouse e **Ctrl+C**, **Ctrl+A** per selezionare tutto (con il puntatore sull'anteprima), tasto destro con **Copia**, **Seleziona tutto** e **Copia tutto il testo**. Vale per testo, codice, file di configurazione, Markdown e tabelle (CSV, Excel, Access); per PDF e documenti Office "Copia tutto il testo" legge il testo del file.
 - Corretto: Scovo non scriveva negli appunti di Windows (mancava il collegamento agli appunti), quindi anche "Copia percorso" e "Copia il testo del file" non funzionavano fuori da Scovo. Ora funziona anche incollare nella casella di ricerca testo copiato da altri programmi.
 - Ctrl+C con del testo selezionato copia quel testo e non più il percorso del file. (#55)
+- Anteprima delle e-mail Outlook (.msg): intestazione con **Da**, **A**, **Cc**, **Data** e **Oggetto**, poi il testo del messaggio e gli allegati.
+- Il testo compare anche nei messaggi salvati solo in HTML o in RTF (prima l'anteprima restava vuota) e nei messaggi allegati a un altro messaggio.
+- Lettere accentate e € corrette nei messaggi con testo a 8 bit; mittente con l'indirizzo e-mail vero invece del codice interno di Exchange; niente più righe vuote doppie; le immagini nascoste nella firma non sono più elencate come allegati.
 
 ## 1.3.0 (17/12/2026, non ancora pubblicata, comprende la 1.2.4)
 
