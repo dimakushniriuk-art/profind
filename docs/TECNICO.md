@@ -2,7 +2,7 @@
 
 Questo documento spiega come è fatto Scovo dentro: architettura, moduli, indice, ricerca, sicurezza, build e rilasci. Per l'uso dell'app c'è il [manuale utente (PDF)](Manuale-Scovo.pdf).
 
-Riferito alla versione **1.2.3** (dicembre 2026). Le novità di ogni versione sono in [CHANGELOG.md](../CHANGELOG.md).
+Riferito alla versione **1.2.5** (dicembre 2026). Le novità di ogni versione sono in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. In breve
 

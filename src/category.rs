@@ -19,8 +19,8 @@ pub const CSV: u8 = 14;
 /// Access databases (.mdb, .accdb).
 pub const MDB: u8 = 15;
 
-/// Every filterable category, in the default order: the first seven are the
-/// big tiles under the search box, the rest are under "Altro".
+/// Every filterable category, in the default order of the tiles under the
+/// search box (all shown; order and visibility are set in the settings).
 pub const ALL: [u8; 15] = [FOLDER, PDF, WORD, SHEET, DAT, CSV, MDB, IMAGE, VIDEO, AUDIO, SLIDES, DOCUMENT, ARCHIVE, CODE, APP];
 
 /// Chip label (Italian source text; translated through `i18n::tr`).

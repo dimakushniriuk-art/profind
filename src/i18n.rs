@@ -305,6 +305,8 @@ const EN: &[(&str, &str)] = &[
     ("Torna alla ricerca", "Back to search"),
     ("Aggiorna ora", "Update now"),
     ("Cerca aggiornamenti", "Check for updates"),
+    ("Nessun aggiornamento disponibile", "No update available"),
+    ("Aggiorna ora si attiva quando c'è una versione nuova. Niente si installa senza il clic.", "Update now turns on when a new version is out. Nothing is installed without your click."),
     ("Controllo…", "Checking…"),
     ("Hai già l'ultima versione", "You have the latest version"),
     ("GitHub non risponde: controlla la connessione", "GitHub is not responding: check your connection"),

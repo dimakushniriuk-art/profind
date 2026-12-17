@@ -2,10 +2,19 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
-## 1.2.3 (17/12/2026)
+## 1.2.5 (17/12/2026)
 
 - Barra di ricerca: freccia ▾ a destra (o Alt+↓) con le ricerche recenti. Mostra le ultime 10 e, con **Mostra tutte**, fino a 100. Un clic rimette la ricerca nella casella; × toglie una voce, **Cancella cronologia** le toglie tutte.
-- La cronologia ora ricorda anche le ricerche lasciate nella casella per 2 secondi, non solo quelle da cui si è aperto un file. Se si continua a scrivere la stessa parola ("rel" → "relazione") resta solo quella completa.
+- La cronologia ora ricorda anche le ricerche lasciate nella casella per 2 secondi, non solo quelle da cui si è aperto un file. Se si continua a scrivere la stessa parola ("rel" → "relazione") resta solo quella completa. (#51)
+
+## 1.2.4 (17/12/2026, compresa nella 1.2.5)
+
+- Larghezza della finestra: Scovo non si blocca più ("Non risponde") cambiando la larghezza, né trascinando i bordi né con il cursore in Impostazioni > Aspetto. Trascinando i bordi la posizione del mouse ora viene letta da Windows; il cursore delle impostazioni applica la larghezza quando lo si rilascia.
+
+## 1.2.3 (17/12/2026, compresa nella 1.2.4)
+
+- Filtri: tutti i tipi sono visibili come icone sotto la ricerca, senza il pulsante "…" che nascondeva gli altri. Se la finestra è stretta le icone vanno a capo su più righe. Con i nomi attivi, quelli lunghi usano un carattere più piccolo per stare nell'icona.
+- Aggiornamenti e info: il pulsante **Aggiorna ora** è sempre visibile. Resta grigio finché non esce una versione nuova, poi si attiva; niente si installa senza il clic. (#54)
 
 ## 1.2.2 (16/12/2026)
 
