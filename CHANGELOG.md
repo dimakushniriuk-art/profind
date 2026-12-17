@@ -2,9 +2,10 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
-## 1.2.3 (in preparazione)
+## 1.2.3 (17/12/2026)
 
-- Aggiornamenti e info: il pulsante **Aggiorna ora** è sempre visibile. Resta grigio finché non esce una versione nuova, poi si attiva; niente si installa senza il clic.
+- Filtri: tutti i tipi sono visibili come icone sotto la ricerca, senza il pulsante "…" che nascondeva gli altri. Se la finestra è stretta le icone vanno a capo su più righe. Con i nomi attivi, quelli lunghi usano un carattere più piccolo per stare nell'icona.
+- Aggiornamenti e info: il pulsante **Aggiorna ora** è sempre visibile. Resta grigio finché non esce una versione nuova, poi si attiva; niente si installa senza il clic. (#54)
 
 ## 1.2.2 (16/12/2026)
 
