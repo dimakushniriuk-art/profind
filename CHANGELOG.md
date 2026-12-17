@@ -2,11 +2,20 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
-## 1.2.3 (17/12/2026)
+## 1.2.5 (17/12/2026)
 
 - Copiare il testo dall'anteprima: selezione con il mouse e **Ctrl+C**, **Ctrl+A** per selezionare tutto (con il puntatore sull'anteprima), tasto destro con **Copia**, **Seleziona tutto** e **Copia tutto il testo**. Vale per testo, codice, file di configurazione, Markdown e tabelle (CSV, Excel, Access); per PDF e documenti Office "Copia tutto il testo" legge il testo del file.
 - Corretto: Scovo non scriveva negli appunti di Windows (mancava il collegamento agli appunti), quindi anche "Copia percorso" e "Copia il testo del file" non funzionavano fuori da Scovo. Ora funziona anche incollare nella casella di ricerca testo copiato da altri programmi.
-- Ctrl+C con del testo selezionato copia quel testo e non più il percorso del file.
+- Ctrl+C con del testo selezionato copia quel testo e non più il percorso del file. (#55)
+
+## 1.2.4 (17/12/2026)
+
+- Larghezza della finestra: Scovo non si blocca più ("Non risponde") cambiando la larghezza, né trascinando i bordi né con il cursore in Impostazioni > Aspetto. Trascinando i bordi la posizione del mouse ora viene letta da Windows; il cursore delle impostazioni applica la larghezza quando lo si rilascia.
+
+## 1.2.3 (17/12/2026, compresa nella 1.2.4)
+
+- Filtri: tutti i tipi sono visibili come icone sotto la ricerca, senza il pulsante "…" che nascondeva gli altri. Se la finestra è stretta le icone vanno a capo su più righe. Con i nomi attivi, quelli lunghi usano un carattere più piccolo per stare nell'icona.
+- Aggiornamenti e info: il pulsante **Aggiorna ora** è sempre visibile. Resta grigio finché non esce una versione nuova, poi si attiva; niente si installa senza il clic. (#54)
 
 ## 1.2.2 (16/12/2026)
 
