@@ -21,7 +21,7 @@ pub const MAIL_EXTS: &[&str] = &["eml", "msg", "pst"];
 /// A mailbox holds years of mail: it may keep more text than one document.
 const MAX_MAILBOX_CHARS: usize = 16 * MAX_CHARS;
 /// Files inside an archive larger than this are listed by name only.
-const MAX_INNER_BYTES: u64 = 32 << 20;
+pub(crate) const MAX_INNER_BYTES: u64 = 32 << 20;
 
 pub fn supported(ext: &str, ocr: bool) -> bool {
     crate::plugins::for_extension(ext).is_some()
@@ -55,7 +55,7 @@ pub fn extract(path: &std::path::Path, ocr: bool) -> Option<String> {
         "zip" => archive_zip(std::io::BufReader::new(std::fs::File::open(path).ok()?), 0)?,
         "7z" => archive_7z(path)?,
         "eml" => eml(&std::fs::read(path).ok()?)?,
-        "msg" => msg(std::fs::File::open(path).ok()?)?,
+        "msg" => crate::outlook::text(std::io::BufReader::new(std::fs::File::open(path).ok()?))?,
         "pst" => pst(path)?,
         "epub" => epub(std::io::BufReader::new(std::fs::File::open(path).ok()?))?,
         "html" | "htm" | "xhtml" => crate::markup::html_text(&plain(path)?),
@@ -305,7 +305,7 @@ mod tests {
 
 /// Text of a file found inside an archive or attached to an e-mail.
 /// `depth` stops archives nested in archives from going on forever.
-fn inner(name: &str, bytes: Vec<u8>, depth: u8) -> Option<String> {
+pub(crate) fn inner(name: &str, bytes: Vec<u8>, depth: u8) -> Option<String> {
     let ext = std::path::Path::new(name).extension()?.to_string_lossy().to_lowercase();
     let cursor = || std::io::Cursor::new(bytes.clone());
     match ext.as_str() {
@@ -320,7 +320,7 @@ fn inner(name: &str, bytes: Vec<u8>, depth: u8) -> Option<String> {
         "md" | "markdown" => Some(crate::markup::md_text(&String::from_utf8_lossy(&bytes))),
         "zip" if depth < 2 => archive_zip(cursor(), depth + 1),
         "eml" => eml(&bytes),
-        "msg" => msg(cursor()),
+        "msg" => crate::outlook::text(cursor()),
         e if TEXT_EXTS.contains(&e) => {
             if bytes.iter().take(4096).filter(|b| **b == 0).count() > 4 {
                 None
@@ -421,60 +421,6 @@ fn eml(bytes: &[u8]) -> Option<String> {
             if let Some(t) = inner(&name, a.contents().to_vec(), 1) {
                 out.push_str(&t);
                 out.push('\n');
-            }
-        }
-    }
-    Some(out)
-}
-
-/// Outlook .msg (a compound file): sender, recipients, subject, body and
-/// attachment names, read from their Unicode or 8-bit property streams.
-fn msg<R: Read + std::io::Seek>(reader: R) -> Option<String> {
-    let mut cf = cfb::CompoundFile::open(reader).ok()?;
-    let prop = |cf: &mut cfb::CompoundFile<R>, path: &str, id: &str| -> Option<String> {
-        for (ty, unicode) in [("001F", true), ("001E", false)] {
-            let name = format!("{path}__substg1.0_{id}{ty}");
-            if let Ok(mut s) = cf.open_stream(&name) {
-                let mut buf = Vec::new();
-                s.read_to_end(&mut buf).ok()?;
-                return Some(if unicode {
-                    let u: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-                    String::from_utf16_lossy(&u).trim_end_matches('\0').to_string()
-                } else {
-                    buf.iter().map(|&b| b as char).collect::<String>().trim_end_matches('\0').to_string()
-                });
-            }
-        }
-        None
-    };
-    let mut out = String::new();
-    // Sender name and address, display To and Cc, subject, body.
-    for id in ["0C1A", "0C1F", "0E04", "0E03", "0037", "1000"] {
-        if let Some(v) = prop(&mut cf, "/", id) {
-            out.push_str(&v);
-            out.push('\n');
-        }
-    }
-    // Attachments live in storages named __attach_version1.0_#XXXXXXXX.
-    let attach: Vec<String> = cf
-        .read_root_storage()
-        .filter(|e| e.is_storage() && e.name().starts_with("__attach_version1.0_"))
-        .map(|e| format!("/{}/", e.name()))
-        .collect();
-    for a in attach {
-        let name = prop(&mut cf, &a, "3707").or_else(|| prop(&mut cf, &a, "3704")).unwrap_or_default();
-        out.push_str(&name);
-        out.push('\n');
-        if out.len() > MAX_CHARS {
-            break;
-        }
-        if let Ok(mut s) = cf.open_stream(format!("{a}__substg1.0_37010102")) {
-            let mut buf = Vec::new();
-            if s.read_to_end(&mut buf).is_ok() && (buf.len() as u64) < MAX_INNER_BYTES {
-                if let Some(t) = inner(&name, buf, 1) {
-                    out.push_str(&t);
-                    out.push('\n');
-                }
             }
         }
     }
@@ -595,7 +541,7 @@ mod archive_mail_tests {
             cf.flush().unwrap();
         }
         buf.set_position(0);
-        let t = msg(buf).unwrap();
+        let t = crate::outlook::text(buf).unwrap();
         assert!(t.contains("Preventivo cucina"));
         assert!(t.contains("Totale 4.500"));
         assert!(t.contains("dettaglio.txt"));

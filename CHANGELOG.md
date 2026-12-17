@@ -2,6 +2,12 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
+## 1.2.3 (17/12/2026)
+
+- Anteprima delle e-mail Outlook (.msg): intestazione con **Da**, **A**, **Cc**, **Data** e **Oggetto**, poi il testo del messaggio e gli allegati.
+- Il testo compare anche nei messaggi salvati solo in HTML o in RTF (prima l'anteprima restava vuota) e nei messaggi allegati a un altro messaggio.
+- Lettere accentate e € corrette nei messaggi con testo a 8 bit; mittente con l'indirizzo e-mail vero invece del codice interno di Exchange; niente più righe vuote doppie; le immagini nascoste nella firma non sono più elencate come allegati.
+
 ## 1.2.2 (16/12/2026)
 
 - Barra del titolo: l'icona vera di Scovo (prima era tagliata) e spaziature regolari tra icona, nome, versione, schede e pulsanti.

@@ -2,7 +2,7 @@
 
 Questo documento spiega come è fatto Scovo dentro: architettura, moduli, indice, ricerca, sicurezza, build e rilasci. Per l'uso dell'app c'è il [manuale utente (PDF)](Manuale-Scovo.pdf).
 
-Riferito alla versione **1.2.2** (dicembre 2026). Le novità di ogni versione sono in [CHANGELOG.md](../CHANGELOG.md).
+Riferito alla versione **1.2.3** (dicembre 2026). Le novità di ogni versione sono in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. In breve
 
@@ -144,7 +144,7 @@ Aprire un volume (`\\.\C:`) richiede i permessi di amministratore. Per non far g
 
 - Motore **Tantivy** 0.27 (BM25, stemming), salvato in `Scovo-data/pc/<PC>/content`. Campi: `path`, `body`, `mtime`, `people`, `title`, `camera`, `duration`, `gps`.
 - Aggiornamento incrementale: si rilegge solo ciò che è nuovo o cambiato.
-- Estrazione del testo (`extract.rs`, `markup.rs`), tutta in Rust: testo e codice, PDF (`pdf-extract`, `lopdf`), Office Open XML e OpenDocument (`zip` + `quick-xml`), EPUB, HTML, RTF, Markdown, ZIP e 7z (`sevenz-rust2`), e-mail `.eml` (`mail-parser`), Outlook `.msg` (`cfb`) e `.pst` (`outlook-pst`). RAR non è supportato per non usare librerie non Rust.
+- Estrazione del testo (`extract.rs`, `markup.rs`), tutta in Rust: testo e codice, PDF (`pdf-extract`, `lopdf`), Office Open XML e OpenDocument (`zip` + `quick-xml`), EPUB, HTML, RTF, Markdown, ZIP e 7z (`sevenz-rust2`), e-mail `.eml` (`mail-parser`), Outlook `.msg` (`outlook.rs` con `cfb` ed `encoding_rs`: intestazione, testo semplice, HTML o RTF compresso, messaggi allegati) e `.pst` (`outlook-pst`). RAR non è supportato per non usare librerie non Rust.
 - Proprietà (`metadata.rs`): autore e titolo (Office, PDF, musica), EXIF (`kamadak-exif`), durata (`symphonia`).
 - OCR facoltativo (`ocr.rs`): `Windows.Media.Ocr`, nelle lingue installate in Windows, a 300 dpi per i PDF scansionati.
 - Limiti: dimensione massima per file (25 MB) e dell'indice (4 GB), configurabili.
@@ -260,7 +260,7 @@ Tutte in Rust (le API di Windows sono chiamate con i crate ufficiali `windows`/`
 |---|---|
 | Interfaccia | `eframe`, `egui`, `window-vibrancy`, `accesskit` (via eframe), `rfd` (finestre Apri/Salva), `tray-icon`, `global-hotkey` |
 | Indice e ricerca | `rayon`, `memchr`, `parking_lot`, `regex`, `lz4_flex`, `notify`, `chrono` |
-| Contenuto | `tantivy`, `pdf-extract`, `lopdf`, `zip`, `quick-xml`, `sevenz-rust2`, `mail-parser`, `cfb`, `outlook-pst`, `kamadak-exif` |
+| Contenuto | `tantivy`, `pdf-extract`, `lopdf`, `zip`, `quick-xml`, `sevenz-rust2`, `mail-parser`, `cfb`, `encoding_rs`, `outlook-pst`, `kamadak-exif` |
 | Anteprime e media | `image`, `syntect`, `pulldown-cmark`, `resvg`, `ab_glyph`, `csv`, `jetdb`, `similar`, `symphonia`, `rodio` |
 | IA | `candle-core`, `candle-nn`, `candle-transformers`, `tokenizers` |
 | Plugin | `wasmi` |
