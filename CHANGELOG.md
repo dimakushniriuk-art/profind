@@ -2,6 +2,11 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
+## 1.2.3 (17/12/2026)
+
+- Barra di ricerca: freccia ▾ a destra (o Alt+↓) con le ricerche recenti. Mostra le ultime 10 e, con **Mostra tutte**, fino a 100. Un clic rimette la ricerca nella casella; × toglie una voce, **Cancella cronologia** le toglie tutte.
+- La cronologia ora ricorda anche le ricerche lasciate nella casella per 2 secondi, non solo quelle da cui si è aperto un file. Se si continua a scrivere la stessa parola ("rel" → "relazione") resta solo quella completa.
+
 ## 1.2.2 (16/12/2026)
 
 - Barra del titolo: l'icona vera di Scovo (prima era tagliata) e spaziature regolari tra icona, nome, versione, schede e pulsanti.

@@ -422,6 +422,10 @@ pub struct App {
     layout: Option<bool>,
     /// The "Altro" tile's list of other file types is open.
     more_open: bool,
+    /// The ▾ menu of recent searches: None closed, Some(false) the last 10, Some(true) up to 100.
+    hist_open: Option<bool>,
+    /// When the search text last changed: after a pause it goes into the history.
+    typed_at: Option<f64>,
     /// True after arrow-key navigation: Space then opens Quick Look
     /// instead of typing a space.
     list_mode: bool,
@@ -614,6 +618,8 @@ impl App {
             zoom: 1.0,
             layout: None,
             more_open: false,
+            hist_open: None,
+            typed_at: None,
             list_mode: false,
             grid_cols: 0,
             sugg_off: None,
@@ -2516,6 +2522,16 @@ impl App {
             return;
         }
         if self.view == View::Search {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowDown)) {
+                self.hist_open = if self.hist_open.is_some() { None } else { Some(false) };
+                return;
+            }
+            if self.hist_open.is_some() {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.hist_open = None;
+                }
+                return; // the menu has the keyboard
+            }
             let sugg = if !self.list_mode && !self.preview_open { self.suggestions() } else { Vec::new() };
             if !sugg.is_empty() {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
@@ -3210,9 +3226,28 @@ impl App {
         ui.painter().rect_filled(capsule, CornerRadius::same(14), p.chip);
         paint_magnifier(ui.painter(), pos2(capsule.left() + 20.0, capsule.center().y), p.text2);
         let has_text = !self.query.is_empty();
-        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - if has_text { 72.0 } else { 40.0 }, capsule.bottom() - 5.0));
+        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - if has_text { 104.0 } else { 40.0 }, capsule.bottom() - 5.0));
+        // ▾ on the right: the searches made lately (Alt+Down).
+        let arrow_r = Rect::from_center_size(pos2(capsule.right() - 22.0, capsule.center().y), vec2(28.0, 28.0));
+        let arrow = ui.interact(arrow_r, ui.scope_id().with("search-history"), Sense::click()).on_hover_text(tr("Ricerche recenti (Alt+giù)"));
+        arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Ricerche recenti")));
+        if arrow.hovered() || self.hist_open.is_some() {
+            ui.painter().rect_filled(arrow_r, CornerRadius::same(8), if self.hist_open.is_some() { p.accent_soft } else { p.chip_hover });
+        }
+        {
+            let c = arrow_r.center();
+            let up = if self.hist_open.is_some() { -1.0 } else { 1.0 };
+            let st = Stroke::new(1.8, if arrow.hovered() || self.hist_open.is_some() { p.text } else { p.text2 });
+            ui.painter().line_segment([c + vec2(-5.0, -2.5 * up), c + vec2(0.0, 2.5 * up)], st);
+            ui.painter().line_segment([c + vec2(0.0, 2.5 * up), c + vec2(5.0, -2.5 * up)], st);
+        }
+        let arrow_clicked = arrow.clicked();
+        if arrow_clicked {
+            self.hist_open = if self.hist_open.is_some() { None } else { Some(false) };
+            self.more_open = false;
+        }
         // Star: save or forget this search (Ctrl+S).
-        let star_r = Rect::from_center_size(pos2(capsule.right() - 22.0, capsule.center().y), vec2(28.0, 28.0));
+        let star_r = arrow_r.translate(vec2(-32.0, 0.0));
         // ×: empty the box (like Esc), back to the files opened lately.
         let mut cleared = false;
         if has_text {
@@ -3278,7 +3313,19 @@ impl App {
         if edit.changed() {
             self.list_mode = false;
             self.preview_open = false;
+            self.hist_open = None;
+            self.typed_at = Some(ctx.input(|i| i.time));
             self.start_search();
+        }
+        // A search left in the box for two seconds goes into the history.
+        if let Some(t) = self.typed_at {
+            let idle = ctx.input(|i| i.time) - t;
+            if idle >= 2.0 {
+                self.typed_at = None;
+                crate::assist::remember_typed(&self.query);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(2.0 - idle));
+            }
         }
         let outer = full;
         let full = col;
@@ -3819,7 +3866,10 @@ impl App {
         }
         // ---------- suggestions under the search box ----------
         // Hidden once the user moves into the results or opens a preview.
-        let sugg = if !self.list_mode && !self.preview_open { self.suggestions() } else { Vec::new() };
+        if self.hist_open.is_some() {
+            self.history_menu(&ctx, capsule, arrow_clicked, p);
+        }
+        let sugg = if !self.list_mode && !self.preview_open && self.hist_open.is_none() { self.suggestions() } else { Vec::new() };
         if !sugg.is_empty() {
             let mut picked = None;
             egui::Area::new(egui::Id::unique("suggestions"))
@@ -3891,6 +3941,92 @@ impl App {
             // Double click while called from an Open/Save window: send it there.
             let a = if matches!(a, RowAction::Open) && self.shared.dialog.lock().is_some() { RowAction::ToDialog } else { a };
             self.act(&ctx, a);
+        }
+    }
+
+    /// The ▾ menu under the search box: the last 10 searches, or up to 100.
+    fn history_menu(&mut self, ctx: &egui::Context, capsule: Rect, arrow_clicked: bool, p: &Palette) {
+        let all = self.hist_open == Some(true);
+        let history = crate::assist::history();
+        let shown = if all { history.len() } else { history.len().min(HISTORY_SHORT) };
+        let mut picked = None;
+        let mut forget = None;
+        let (mut clear, mut toggle_all) = (false, false);
+        let area = egui::Area::new(egui::Id::unique("search-history-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(capsule.left() + 6.0, capsule.bottom() + 4.0))
+            .show(ctx, |ui| {
+                egui::Frame::new().fill(p.menu).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, p.line)).inner_margin(6.0).show(ui, |ui| {
+                    let w = capsule.width() - 12.0;
+                    ui.set_width(w);
+                    ui.horizontal(|ui| {
+                        let title = if all { format!("{} ({})", tr("Ricerche recenti"), history.len()) } else { tr("Ricerche recenti").to_string() };
+                        ui.label(RichText::new(title).size(12.5).color(p.text3));
+                        if !history.is_empty() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(egui::Button::new(RichText::new(tr("Cancella cronologia")).size(12.0).color(p.text3)).frame(false)).clicked() {
+                                    clear = true;
+                                }
+                            });
+                        }
+                    });
+                    if history.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(tr("Nessuna ricerca recente")).size(13.5).color(p.text2));
+                        ui.add_space(4.0);
+                        return;
+                    }
+                    let mut rows = |ui: &mut egui::Ui| {
+                        for h in history.iter().take(shown) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let b = ui.add(
+                                    egui::Button::new(RichText::new(h).size(13.5).color(p.text))
+                                        .frame(false)
+                                        .truncate()
+                                        .min_size(vec2(ui.available_width() - 26.0, 26.0)),
+                                );
+                                if b.clicked() {
+                                    picked = Some(h.clone());
+                                }
+                                let x = ui.add(egui::Button::new(RichText::new("×").size(14.0).color(p.text3)).frame(false).min_size(vec2(24.0, 26.0))).on_hover_text(tr("Togli dalla cronologia"));
+                                if x.clicked() {
+                                    forget = Some(h.clone());
+                                }
+                            });
+                        }
+                    };
+                    if all {
+                        egui::ScrollArea::vertical().id_salt("search-history-all").max_height(380.0).auto_shrink([false, true]).show(ui, |ui| rows(ui));
+                    } else {
+                        rows(ui);
+                    }
+                    if history.len() > HISTORY_SHORT {
+                        ui.separator();
+                        let label = if all { tr("Mostra solo le ultime 10").to_string() } else { format!("{} ({})", tr("Mostra tutte"), history.len()) };
+                        if ui.add(egui::Button::new(RichText::new(label).size(13.0).color(p.accent)).frame(false).min_size(vec2(ui.available_width(), 24.0))).clicked() {
+                            toggle_all = true;
+                        }
+                    }
+                });
+            });
+        if area.response.clicked_elsewhere() && !arrow_clicked {
+            self.hist_open = None;
+        }
+        if toggle_all {
+            self.hist_open = Some(!all);
+        }
+        if clear {
+            crate::assist::clear_history();
+        }
+        if let Some(h) = forget {
+            crate::assist::forget(&h);
+        }
+        if let Some(q) = picked {
+            self.hist_open = None;
+            self.typed_at = None;
+            self.set_query(ctx, &q);
+            self.sugg_off = Some(q);
         }
     }
 
@@ -6061,6 +6197,9 @@ fn paint_copy_glyph(painter: &egui::Painter, c: Pos2, color: Color32) {
 }
 
 /// A five-pointed star, filled or outlined.
+/// Searches the ▾ menu shows before "Mostra tutte".
+const HISTORY_SHORT: usize = 10;
+
 fn paint_star(painter: &egui::Painter, c: Pos2, r: f32, filled: bool, color: Color32) {
     let pts: Vec<Pos2> = (0..10)
         .map(|k| {
