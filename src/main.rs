@@ -4,6 +4,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod app;
+mod archive;
 mod assist;
 mod category;
 mod choices;

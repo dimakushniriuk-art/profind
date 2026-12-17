@@ -2,11 +2,16 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
-## 1.2.5 (17/12/2026)
+## 1.3.1 (17/12/2026)
 
 - Copiare il testo dall'anteprima: selezione con il mouse e **Ctrl+C**, **Ctrl+A** per selezionare tutto (con il puntatore sull'anteprima), tasto destro con **Copia**, **Seleziona tutto** e **Copia tutto il testo**. Vale per testo, codice, file di configurazione, Markdown e tabelle (CSV, Excel, Access); per PDF e documenti Office "Copia tutto il testo" legge il testo del file.
 - Corretto: Scovo non scriveva negli appunti di Windows (mancava il collegamento agli appunti), quindi anche "Copia percorso" e "Copia il testo del file" non funzionavano fuori da Scovo. Ora funziona anche incollare nella casella di ricerca testo copiato da altri programmi.
 - Ctrl+C con del testo selezionato copia quel testo e non più il percorso del file. (#55)
+
+## 1.3.0 (17/12/2026, non ancora pubblicata, comprende la 1.2.4)
+
+- **Archivi come cartelle**: nel pannello di destra un clic su un archivio ZIP, 7z, RAR o TAR (anche .tar.gz, .tgz, .tar.bz2, .tar.xz, .tar.zst, e singoli .gz/.bz2/.xz/.zst) lo apre come una cartella. Si entra nelle sottocartelle, ‹ Indietro, Avanti, Su e il percorso funzionano come per le cartelle normali; un clic su un file ne mostra l'anteprima, il doppio clic o Apri lo apre con il suo programma. Anche un archivio dentro un altro archivio si apre. Il file viene copiato da solo nella cartella temporanea `Scovo-archivi`, le copie si cancellano dopo un giorno.
+- Limiti: niente file protetti da password, niente RAR con la compressione nuova di WinRAR 7 o RAR 1.5-2.x, niente ISO/IMG/DMG. Dentro un archivio non si spostano file trascinandoli.
 
 ## 1.2.4 (17/12/2026)
 
