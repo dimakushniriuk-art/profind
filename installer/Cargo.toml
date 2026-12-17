@@ -1,6 +1,6 @@
 [package]
 name = "scovo-setup"
-version = "1.2.3"
+version = "1.2.4"
 description = "Installazione di Scovo"
 authors = ["Kushniriuk D."]
 license = "MIT"
