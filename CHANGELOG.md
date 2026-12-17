@@ -2,12 +2,20 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
-## 1.2.4 (17/12/2026)
+## 1.3.1 (17/12/2026)
 
-- Larghezza della finestra: Scovo non si blocca più ("Non risponde") cambiando la larghezza, né trascinando i bordi né con il cursore in Impostazioni > Aspetto. Trascinando i bordi la posizione del mouse ora viene letta da Windows; il cursore delle impostazioni applica la larghezza quando lo si rilascia.
 - Anteprima delle e-mail Outlook (.msg): intestazione con **Da**, **A**, **Cc**, **Data** e **Oggetto**, poi il testo del messaggio e gli allegati.
 - Il testo compare anche nei messaggi salvati solo in HTML o in RTF (prima l'anteprima restava vuota) e nei messaggi allegati a un altro messaggio.
 - Lettere accentate e € corrette nei messaggi con testo a 8 bit; mittente con l'indirizzo e-mail vero invece del codice interno di Exchange; niente più righe vuote doppie; le immagini nascoste nella firma non sono più elencate come allegati.
+
+## 1.3.0 (17/12/2026, non ancora pubblicata, comprende la 1.2.4)
+
+- **Archivi come cartelle**: nel pannello di destra un clic su un archivio ZIP, 7z, RAR o TAR (anche .tar.gz, .tgz, .tar.bz2, .tar.xz, .tar.zst, e singoli .gz/.bz2/.xz/.zst) lo apre come una cartella. Si entra nelle sottocartelle, ‹ Indietro, Avanti, Su e il percorso funzionano come per le cartelle normali; un clic su un file ne mostra l'anteprima, il doppio clic o Apri lo apre con il suo programma. Anche un archivio dentro un altro archivio si apre. Il file viene copiato da solo nella cartella temporanea `Scovo-archivi`, le copie si cancellano dopo un giorno.
+- Limiti: niente file protetti da password, niente RAR con la compressione nuova di WinRAR 7 o RAR 1.5-2.x, niente ISO/IMG/DMG. Dentro un archivio non si spostano file trascinandoli.
+
+## 1.2.4 (17/12/2026)
+
+- Larghezza della finestra: Scovo non si blocca più ("Non risponde") cambiando la larghezza, né trascinando i bordi né con il cursore in Impostazioni > Aspetto. Trascinando i bordi la posizione del mouse ora viene letta da Windows; il cursore delle impostazioni applica la larghezza quando lo si rilascia.
 
 ## 1.2.3 (17/12/2026, compresa nella 1.2.4)
 
