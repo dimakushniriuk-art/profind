@@ -422,10 +422,6 @@ pub struct App {
     layout: Option<bool>,
     /// The "Altro" tile's list of other file types is open.
     more_open: bool,
-    /// The ▾ menu of recent searches: None closed, Some(false) the last 10, Some(true) up to 100.
-    hist_open: Option<bool>,
-    /// When the search text last changed: after a pause it goes into the history.
-    typed_at: Option<f64>,
     /// True after arrow-key navigation: Space then opens Quick Look
     /// instead of typing a space.
     list_mode: bool,
@@ -433,6 +429,10 @@ pub struct App {
     grid_cols: usize,
     /// Suggestions are hidden for this exact query (Esc or accepted).
     sugg_off: Option<String>,
+    /// The ▾ menu of recent searches: None closed, Some(false) the last 10, Some(true) up to 100.
+    hist_open: Option<bool>,
+    /// When the search text last changed: after a pause it goes into the history.
+    typed_at: Option<f64>,
     /// The text preview already scrolled to the first searched word.
     pv_scrolled: Option<String>,
     /// Which match of the searched words the text preview shows.
@@ -618,11 +618,11 @@ impl App {
             zoom: 1.0,
             layout: None,
             more_open: false,
-            hist_open: None,
-            typed_at: None,
             list_mode: false,
             grid_cols: 0,
             sugg_off: None,
+            hist_open: None,
+            typed_at: None,
             pv_scrolled: None,
             pv_hit: 0,
             player: None,
@@ -3244,7 +3244,6 @@ impl App {
         let arrow_clicked = arrow.clicked();
         if arrow_clicked {
             self.hist_open = if self.hist_open.is_some() { None } else { Some(false) };
-            self.more_open = false;
         }
         // Star: save or forget this search (Ctrl+S).
         let star_r = arrow_r.translate(vec2(-32.0, 0.0));
