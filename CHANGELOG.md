@@ -2,7 +2,11 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
-## 1.2.3 (17/12/2026)
+## 1.2.4 (17/12/2026)
+
+- Larghezza della finestra: Scovo non si blocca più ("Non risponde") cambiando la larghezza, né trascinando i bordi né con il cursore in Impostazioni > Aspetto. Trascinando i bordi la posizione del mouse ora viene letta da Windows; il cursore delle impostazioni applica la larghezza quando lo si rilascia.
+
+## 1.2.3 (17/12/2026, compresa nella 1.2.4)
 
 - Filtri: tutti i tipi sono visibili come icone sotto la ricerca, senza il pulsante "…" che nascondeva gli altri. Se la finestra è stretta le icone vanno a capo su più righe. Con i nomi attivi, quelli lunghi usano un carattere più piccolo per stare nell'icona.
 

@@ -498,6 +498,8 @@ pub struct App {
     cloud: Option<Vec<crate::cloud::Folder>>,
     /// While a side is dragged: (pointer x on the screen, width) at the start.
     width_drag: Option<(f32, f32)>,
+    /// Width chosen on the settings slider, applied when it is let go.
+    width_slider: Option<f32>,
     /// Can the executable be replaced (not a read-only folder)? Checked once.
     can_update: Option<bool>,
     /// The keyboard shortcuts page (F1 or "?").
@@ -655,6 +657,7 @@ impl App {
             plugin_out: Default::default(),
             cloud: None,
             width_drag: None,
+            width_slider: None,
             can_update: None,
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
             palette: (cfg!(debug_assertions) && std::env::var("SCOVO_PALETTE").is_ok()).then(Default::default),
@@ -2020,12 +2023,19 @@ impl App {
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
-            // Measured on the screen: the window itself moves while it is
-            // re-centred, so positions inside it would drift.
-            let screen_x = ui.ctx().input(|i| {
-                let origin = i.viewport().outer_rect.map(|r| r.left()).unwrap_or(0.0);
-                i.pointer.latest_pos().map(|p| origin + p.x)
-            });
+            // Measured on the screen, in points: the window itself moves
+            // while it is re-centred. On Windows the mouse is asked to the
+            // system: the window position egui knows can lag one move
+            // behind the pointer, and that error (half the width change)
+            // fed back into the next width, so the window kept resizing
+            // itself on every frame and Scovo stopped responding.
+            let screen_x = match platform::cursor_x() {
+                Some(px) => Some(px / ui.ctx().pixels_per_point()),
+                None => ui.ctx().input(|i| {
+                    let origin = i.viewport().outer_rect.map(|r| r.left()).unwrap_or(0.0);
+                    i.pointer.latest_pos().map(|p| origin + p.x)
+                }),
+            };
             if resp.drag_started() {
                 self.width_drag = screen_x.map(|x| (x, self.shared.width()));
             }
@@ -5084,13 +5094,29 @@ impl App {
                 group(ui, tr("Finestra"), p, |ui| {
                     ui.label(tr("Larghezza della finestra"));
                     ui.horizontal(|ui| {
-                        let mut w = self.shared.width();
+                        // While the handle is held the window keeps its size: the
+                        // slider is laid out from the window width and the window
+                        // re-centres, so resizing live moved the slider under the
+                        // mouse, which changed the width again, on every frame
+                        // (and saved the settings and searched each time), until
+                        // Scovo stopped responding. The width is applied on release.
+                        let mut w = self.width_slider.unwrap_or_else(|| self.shared.width());
                         ui.spacing_mut().slider_width = (ui.available_width() - 170.0).clamp(80.0, 260.0);
-                        if ui.add(egui::Slider::new(&mut w, MIN_WIDTH..=MAX_WIDTH).step_by(10.0).suffix(" pt")).changed() {
-                            self.set_window_width(ui.ctx(), w, false);
-                            cfg.window_width = self.shared.width();
+                        let resp = ui.add(egui::Slider::new(&mut w, MIN_WIDTH..=MAX_WIDTH).step_by(10.0).suffix(" pt"));
+                        if resp.changed() {
+                            self.width_slider = Some(w);
+                        }
+                        if let Some(w) = self.width_slider {
+                            if !resp.dragged() && !resp.is_pointer_button_down_on() {
+                                self.width_slider = None;
+                                if (w - self.shared.width()).abs() >= 1.0 {
+                                    self.set_window_width(ui.ctx(), w, false);
+                                    cfg.window_width = self.shared.width();
+                                }
+                            }
                         }
                         if ui.small_button(tr("Predefinita")).clicked() {
+                            self.width_slider = None;
                             self.set_window_width(ui.ctx(), WIDTH, false);
                             cfg.window_width = WIDTH;
                         }
