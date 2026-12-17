@@ -4,7 +4,7 @@ exclude = ["plugins"]
 
 [package]
 name = "scovo"
-version = "1.2.2"
+version = "1.2.4"
 description = "Ricerca istantanea di file per Windows, con interfaccia in vetro"
 authors = ["Kushniriuk D."]
 license = "MIT"
@@ -87,6 +87,7 @@ windows-sys = { version = "0.101", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_Graphics_Dwm",
+  "Win32_UI_Controls",
   "Win32_System_LibraryLoader",
   "Win32_Graphics_Gdi",
   "Win32_Globalization",

@@ -397,7 +397,7 @@ pub struct App {
     toast: Option<(String, f64)>,
     was_focused: bool,
     indexing_seen: bool,
-    applied_theme: Option<(bool, ThemeChoice, Color32, Color32, Color32, u8)>,
+    applied_theme: Option<(bool, ThemeChoice, Color32, Color32, Color32, Option<u8>)>,
     /// Mica instead of Acrylic, and when that was last decided.
     /// Backdrop in use (0 clear glass, 1 Acrylic, 2 Mica) and when it was chosen.
     mica: (u8, Option<std::time::Instant>),
@@ -2889,12 +2889,14 @@ impl eframe::App for App {
             };
             self.mica = (want, Some(std::time::Instant::now()));
         }
-        let key = (dark, choice, pal.accent, pal.text, pal.glass, self.mica.0);
+        // Solid look (reduce transparency here or in Windows): no backdrop.
+        let backdrop = if self.engine.config().reduce_transparency || self.sys_look.2 { None } else { Some(self.mica.0) };
+        let key = (dark, choice, pal.accent, pal.text, pal.glass, backdrop);
         if self.applied_theme != Some(key) {
             self.applied_theme = Some(key);
             ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
             theme::apply_style(ctx, &self.palette(ctx), dark);
-            apply_glass(frame, dark, self.mica.0);
+            apply_glass(frame, self.shared.hwnd, dark, backdrop);
         }
 
         if let Some((seq, res)) = self.inbox.lock().take() {
@@ -5092,19 +5094,37 @@ impl App {
                     });
                 });
                 group(ui, tr("Vetro"), p, |ui| {
-                    ui.add_enabled_ui(!cfg.reduce_transparency, |ui| {
+                    // Windows' own "Transparency effects" switch wins: with it
+                    // off Windows draws no glass behind any window.
+                    let windows_off = self.sys_look.2;
+                    if windows_off {
+                        note(ui, tr("Gli effetti di trasparenza di Windows sono disattivati: Scovo usa uno sfondo pieno finché non li riattivi."), p);
+                        if ui.button(tr("Apri le impostazioni di Windows")).clicked() {
+                            platform::open("ms-settings:personalization-colors");
+                        }
+                    }
+                    ui.add_enabled_ui(!windows_off, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(tr("pieno")).size(12.5).color(p.text3));
                             ui.spacing_mut().slider_width = (ui.available_width() - 90.0).clamp(80.0, 260.0);
-                            ui.add(egui::Slider::new(&mut cfg.glass, 0..=100).show_value(false));
+                            // Moving the slider means "I want glass": the
+                            // solid background is turned off.
+                            if ui.add(egui::Slider::new(&mut cfg.glass, 0..=100).show_value(false)).changed() {
+                                cfg.reduce_transparency = false;
+                            }
                             ui.label(RichText::new(tr("trasparente")).size(12.5).color(p.text3));
                         });
+                        switch(ui, &mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"), p);
+                        if cfg.reduce_transparency {
+                            note(ui, tr("Il vetro è spento. Spegni «Riduci trasparenza» o sposta il cursore per riaccenderlo."), p);
+                        }
+                        if cfg!(windows) {
+                            use crate::config::Backdrop;
+                            ui.add_enabled_ui(!cfg.reduce_transparency, |ui| {
+                                pick(ui, tr("Effetto"), &mut cfg.backdrop, &[(Backdrop::Auto, tr("Vetro trasparente")), (Backdrop::Acrylic, tr("Acrylic: vetro smerigliato")), (Backdrop::Mica, tr("Mica: consuma meno (Windows 11)"))]);
+                            });
+                        }
                     });
-                    switch(ui, &mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"), p);
-                    if cfg!(windows) {
-                        use crate::config::Backdrop;
-                        pick(ui, tr("Effetto"), &mut cfg.backdrop, &[(Backdrop::Auto, tr("Vetro trasparente")), (Backdrop::Acrylic, tr("Acrylic: vetro smerigliato")), (Backdrop::Mica, tr("Mica: consuma meno (Windows 11)"))]);
-                    }
                 });
                 group(ui, tr("Testo e righe"), p, |ui| {
                     let sizes = [(0u16, tr("Come Windows")), (100, "100%"), (115, "115%"), (130, "130%"), (150, "150%")];
@@ -5992,19 +6012,29 @@ fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove
     });
 }
 
+/// Windows backdrop behind the window: None = solid look (nothing),
+/// Some(0) clear glass, Some(1) Acrylic, Some(2) Mica.
 #[cfg(windows)]
-fn apply_glass(frame: &eframe::Frame, dark: bool, kind: u8) {
+fn apply_glass(frame: &eframe::Frame, hwnd: isize, dark: bool, kind: Option<u8>) {
     use window_vibrancy::{apply_acrylic, apply_blur, apply_mica, clear_acrylic, clear_blur, clear_mica};
     let _ = clear_acrylic(frame);
     let _ = clear_mica(frame);
     let _ = clear_blur(frame);
+    // Windows 11 22H2 and later draw Mica and Acrylic as the window's
+    // system backdrop, which only covers the frame: this window has none,
+    // so without extending the frame over the whole window nothing shows.
+    let system_backdrop = platform::windows_build() >= 22523;
+    platform::extend_frame(hwnd, false);
+    let Some(kind) = kind else { return };
     // Mica exists from Windows 11 on; elsewhere the clear glass is used.
     if kind == 2 && apply_mica(frame, Some(dark)).is_ok() {
+        platform::extend_frame(hwnd, system_backdrop);
         return;
     }
     if kind == 1 {
         let tint = if dark { (20, 20, 26, 60) } else { (240, 240, 245, 50) };
         if apply_acrylic(frame, Some(tint)).is_ok() {
+            platform::extend_frame(hwnd, system_backdrop);
             return;
         }
     }
@@ -6014,7 +6044,7 @@ fn apply_glass(frame: &eframe::Frame, dark: bool, kind: u8) {
 }
 
 #[cfg(not(windows))]
-fn apply_glass(_: &eframe::Frame, _: bool, _: u8) {}
+fn apply_glass(_: &eframe::Frame, _: isize, _: bool, _: Option<u8>) {}
 
 fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {

@@ -2,6 +2,13 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
+## 1.2.4 (17/12/2026)
+
+- Vetro: Mica e Acrylic ora coprono tutta la finestra su Windows 11 (prima l'effetto restava nella cornice, che Scovo non ha).
+- Impostazioni > Aspetto > Vetro: spostare il cursore riaccende il vetro anche se «Riduci trasparenza» era acceso; una nota spiega perché il vetro è spento.
+- Se gli effetti di trasparenza di Windows sono disattivati, Scovo lo dice e offre il pulsante per aprire le impostazioni di Windows.
+- Con lo sfondo pieno Scovo non chiede più a Windows di sfocare lo sfondo.
+
 ## 1.2.2 (16/12/2026)
 
 - Barra del titolo: l'icona vera di Scovo (prima era tagliata) e spaziature regolari tra icona, nome, versione, schede e pulsanti.
