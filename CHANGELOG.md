@@ -9,6 +9,7 @@ Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le
 ## 1.2.3 (17/12/2026, compresa nella 1.2.4)
 
 - Filtri: tutti i tipi sono visibili come icone sotto la ricerca, senza il pulsante "…" che nascondeva gli altri. Se la finestra è stretta le icone vanno a capo su più righe. Con i nomi attivi, quelli lunghi usano un carattere più piccolo per stare nell'icona.
+- Aggiornamenti e info: il pulsante **Aggiorna ora** è sempre visibile. Resta grigio finché non esce una versione nuova, poi si attiva; niente si installa senza il clic. (#54)
 
 ## 1.2.2 (16/12/2026)
 

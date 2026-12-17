@@ -5519,6 +5519,10 @@ impl App {
                         }
                     } else {
                         ui.horizontal(|ui| {
+                            // Always visible, so it is clear where updates happen;
+                            // it turns on only once a newer version is found.
+                            ui.add_enabled(false, egui::Button::new(RichText::new(tr("Aggiorna ora")).strong()).corner_radius(8))
+                                .on_disabled_hover_text(tr("Nessun aggiornamento disponibile"));
                             let checking = state == UpdateCheck::Checking;
                             if ui.add_enabled(!checking, egui::Button::new(tr("Cerca aggiornamenti")).corner_radius(8)).clicked() {
                                 self.check_updates_now();
@@ -5537,6 +5541,7 @@ impl App {
                                 UpdateCheck::Idle => {}
                             }
                         });
+                        note(ui, tr("Aggiorna ora si attiva quando c'è una versione nuova. Niente si installa senza il clic."), p);
                     }
                     ui.add_space(4.0);
                     switch(ui, &mut cfg.check_updates, tr("Controlla se ci sono nuove versioni"), p);
