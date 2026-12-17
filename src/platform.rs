@@ -414,6 +414,15 @@ mod imp {
         }
     }
 
+    /// Horizontal position of the mouse on the screen, in pixels. Unlike a
+    /// position inside the window, it does not jump when the window moves.
+    pub fn cursor_x() -> Option<f32> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT { x: 0, y: 0 };
+        (unsafe { GetCursorPos(&mut pt) } != 0).then_some(pt.x as f32)
+    }
+
     /// Half (1 = left, 2 = right) or all (3) of the work area of the
     /// monitor the window is on.
     pub fn place_area(hwnd: isize, mode: u8, show: bool) {
@@ -807,6 +816,9 @@ mod imp {
     pub fn present(_: isize) {}
     pub fn place(_: isize, _: f32, _: f32, _: bool) {}
     pub fn place_area(_: isize, _: u8, _: bool) {}
+    pub fn cursor_x() -> Option<f32> {
+        None
+    }
     pub fn present_at(_: isize, _: Option<[i32; 4]>) {}
     pub fn recycle(path: &str) -> bool {
         let _ = path;

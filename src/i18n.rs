@@ -299,6 +299,8 @@ const EN: &[(&str, &str)] = &[
     ("Torna alla ricerca", "Back to search"),
     ("Aggiorna ora", "Update now"),
     ("Cerca aggiornamenti", "Check for updates"),
+    ("Nessun aggiornamento disponibile", "No update available"),
+    ("Aggiorna ora si attiva quando c'è una versione nuova. Niente si installa senza il clic.", "Update now turns on when a new version is out. Nothing is installed without your click."),
     ("Controllo…", "Checking…"),
     ("Hai già l'ultima versione", "You have the latest version"),
     ("GitHub non risponde: controlla la connessione", "GitHub is not responding: check your connection"),
@@ -797,6 +799,12 @@ const EN: &[(&str, &str)] = &[
     ("le cartelle c'erano già tutte", "all folders were already there"),
     ("spenta", "off"),
     ("già cercata dentro", "already searched inside"),
+    ("Archivio: clic per vedere un file, doppio clic per aprirlo", "Archive: click to view a file, double-click to open it"),
+    ("Apro l'archivio…", "Opening the archive…"),
+    ("Impossibile aprire questo archivio", "Cannot open this archive"),
+    ("Archivio molto grande: sono mostrati solo i primi 300.000 elementi", "Very large archive: only the first 300,000 items are shown"),
+    ("Impossibile estrarre il file dall'archivio", "Cannot extract the file from the archive"),
+    ("Impossibile aprire il file", "Cannot open the file"),
 ];
 
 #[cfg(test)]

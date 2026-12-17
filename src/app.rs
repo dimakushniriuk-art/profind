@@ -444,6 +444,8 @@ pub struct App {
     app_icon: Option<egui::TextureHandle>,
     /// Browsing inside a selected folder, in the preview pane.
     browse: Option<Browse>,
+    /// A file inside an archive being copied out, opened when ready.
+    arch_open: Option<String>,
     /// For the fade-in of the window and of new results.
     shown_at: std::time::Instant,
     results_at: std::time::Instant,
@@ -498,6 +500,8 @@ pub struct App {
     cloud: Option<Vec<crate::cloud::Folder>>,
     /// While a side is dragged: (pointer x on the screen, width) at the start.
     width_drag: Option<(f32, f32)>,
+    /// Width chosen on the settings slider, applied when it is let go.
+    width_slider: Option<f32>,
     /// Can the executable be replaced (not a read-only folder)? Checked once.
     can_update: Option<bool>,
     /// The keyboard shortcuts page (F1 or "?").
@@ -623,6 +627,7 @@ impl App {
             table_view: (String::new(), 0, None),
             // Development screenshots only: SCOVO_DIFF=fileA|fileB.
             browse: None,
+            arch_open: None,
             app_icon: None,
             diff: std::env::var("SCOVO_DIFF").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| {
                 let (a, b) = v.split_once('|')?;
@@ -655,6 +660,7 @@ impl App {
             plugin_out: Default::default(),
             cloud: None,
             width_drag: None,
+            width_slider: None,
             can_update: None,
             help_open: cfg!(debug_assertions) && std::env::var("SCOVO_HELP").is_ok(),
             palette: (cfg!(debug_assertions) && std::env::var("SCOVO_PALETTE").is_ok()).then(Default::default),
@@ -2020,12 +2026,19 @@ impl App {
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
-            // Measured on the screen: the window itself moves while it is
-            // re-centred, so positions inside it would drift.
-            let screen_x = ui.ctx().input(|i| {
-                let origin = i.viewport().outer_rect.map(|r| r.left()).unwrap_or(0.0);
-                i.pointer.latest_pos().map(|p| origin + p.x)
-            });
+            // Measured on the screen, in points: the window itself moves
+            // while it is re-centred. On Windows the mouse is asked to the
+            // system: the window position egui knows can lag one move
+            // behind the pointer, and that error (half the width change)
+            // fed back into the next width, so the window kept resizing
+            // itself on every frame and Scovo stopped responding.
+            let screen_x = match platform::cursor_x() {
+                Some(px) => Some(px / ui.ctx().pixels_per_point()),
+                None => ui.ctx().input(|i| {
+                    let origin = i.viewport().outer_rect.map(|r| r.left()).unwrap_or(0.0);
+                    i.pointer.latest_pos().map(|p| origin + p.x)
+                }),
+            };
             if resp.drag_started() {
                 self.width_drag = screen_x.map(|x| (x, self.shared.width()));
             }
@@ -2862,6 +2875,7 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.poll_archive_open(ctx);
         // Text size: the user's choice, or Windows' accessibility setting.
         let ts = self.engine.config().text_size;
         let z = if ts == 0 { platform::text_scale() } else { ts as f32 / 100.0 }.clamp(0.8, 2.0);
@@ -3893,7 +3907,7 @@ impl App {
         if self.browse.as_ref().is_some_and(|b| b.root != path) {
             self.browse = None;
         }
-        if is_dir && self.browse.is_none() {
+        if self.browse.is_none() && (is_dir || crate::archive::is_browsable(&path)) {
             self.browse = Some(Browse::new(&path));
         }
         let browsing_file = self.browse.as_ref().and_then(|b| b.file.clone());
@@ -3908,6 +3922,24 @@ impl App {
                 (f, n, cat, false)
             }
             None => (path, name, c, is_dir),
+        };
+        // A file inside an archive is previewed from a copy taken out of it.
+        let mut arch_err: Option<String> = None;
+        let mut arch_busy = false;
+        let path = if crate::archive::is_inside(&path) {
+            match crate::archive::extract(&path) {
+                crate::archive::State::Ready(f) => f.to_string_lossy().into_owned(),
+                crate::archive::State::Busy => {
+                    arch_busy = true;
+                    path
+                }
+                crate::archive::State::Failed(e) => {
+                    arch_err = Some(e);
+                    path
+                }
+            }
+        } else {
+            path
         };
         // Another file selected: stop what was playing.
         if self.player.as_ref().is_some_and(|pl| pl.path != path) {
@@ -3973,7 +4005,7 @@ impl App {
             self.zoom = zoom;
         }
 
-        let (tex, pv) = self.preview_textures(&ctx, &path);
+        let (tex, pv) = if arch_busy || arch_err.is_some() { (Vec::new(), None) } else { self.preview_textures(&ctx, &path) };
         // Get the neighbours ready, so arrow keys show them at once.
         if let Some(res) = &self.results {
             let n = res.items.len();
@@ -4096,7 +4128,13 @@ impl App {
         } else {
             let icon = Rect::from_center_size(body.center() - vec2(0.0, 20.0), vec2(128.0, 128.0));
             draw_icon(&ui.painter_at(body), icon, c, if is_dir { "" } else { extension(&name) }, &path, is_dir);
-            if pv.as_ref().is_some_and(|v| v.loading) || pv.is_none() {
+            if let Some(e) = &arch_err {
+                ui.painter().text(icon.center_bottom() + vec2(0.0, 30.0), Align2::CENTER_CENTER, tr("Impossibile estrarre il file dall'archivio"), FontId::proportional(13.0), p.text3);
+                let mut job = LayoutJob::simple(e.clone(), FontId::proportional(12.0), p.text3, body.width() - 40.0);
+                job.halign = egui::Align::Center;
+                let g = ui.painter().layout_job(job);
+                ui.painter().galley(icon.center_bottom() + vec2(0.0, 44.0), g, p.text3);
+            } else if pv.as_ref().is_some_and(|v| v.loading) || pv.is_none() {
                 // Being prepared (Office pages take a moment the first time).
                 let at = icon.center_bottom() + vec2(0.0, 34.0);
                 ui.put(Rect::from_center_size(at, vec2(22.0, 22.0)), egui::Spinner::new().size(20.0).color(p.text2));
@@ -4117,6 +4155,11 @@ impl App {
         let ctx = ui.ctx().clone();
         let Some(b) = self.browse.as_mut() else { return };
         b.load();
+        // Inside an archive the files can be looked at and opened, not moved.
+        let in_arch = b.in_archive();
+        if b.busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
         let mut go: Option<String> = None;
         let mut hist: i32 = 0;
         // Top row: back, forward, up, then view and sort buttons on the right.
@@ -4225,7 +4268,8 @@ impl App {
             let br = Rect::from_min_size(pos2(cx, crumbs_r.top()), vec2(widths[i], crumbs_r.height()));
             let resp = ui.interact(br, ui.scope_id().with(("crumb", i)), Sense::click()).on_hover_text(c);
             let last = i + 1 == crumbs.len();
-            let hover_drop = resp.dnd_hover_payload::<Vec<String>>().is_some();
+            let can_drop = crate::archive::split(c).is_none();
+            let hover_drop = can_drop && resp.dnd_hover_payload::<Vec<String>>().is_some();
             if resp.hovered() || hover_drop {
                 ui.painter().rect_filled(br, CornerRadius::same(6), if hover_drop { p.accent_soft } else { p.chip_hover });
             }
@@ -4233,7 +4277,7 @@ impl App {
             if resp.clicked() && !last {
                 go = Some(c.clone());
             }
-            if let Some(paths) = resp.dnd_release_payload::<Vec<String>>() {
+            if let Some(paths) = resp.dnd_release_payload::<Vec<String>>().filter(|_| can_drop) {
                 dropped = Some(((*paths).clone(), c.clone()));
             }
             cx = br.right();
@@ -4245,7 +4289,8 @@ impl App {
         let info_y = crumbs_r.bottom() + 10.0;
         let count = format!("{} {}", b.entries.len(), tr("elementi"));
         ui.painter().text(pos2(r.left() + 2.0, info_y), Align2::LEFT_CENTER, count, FontId::proportional(12.0), p.text3);
-        ui.painter().text(pos2(r.right() - 2.0, info_y), Align2::RIGHT_CENTER, tr("Trascina su una cartella per spostare, con Ctrl per copiare"), FontId::proportional(11.5), p.text3);
+        let hint = if in_arch { tr("Archivio: clic per vedere un file, doppio clic per aprirlo") } else { tr("Trascina su una cartella per spostare, con Ctrl per copiare") };
+        ui.painter().text(pos2(r.right() - 2.0, info_y), Align2::RIGHT_CENTER, hint, FontId::proportional(11.5), p.text3);
         let body = Rect::from_min_max(pos2(r.left(), info_y + 10.0), r.max);
         ui.painter().rect_filled(body, CornerRadius::same(12), p.chip);
         let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink(6.0)));
@@ -4255,9 +4300,21 @@ impl App {
         let en = crate::i18n::is_english();
         let grid = b.grid;
         egui::ScrollArea::vertical().id_salt(("browse", &b.cur, grid)).auto_shrink(false).show(&mut child, |ui| {
-            if b.entries.is_empty() {
+            if b.busy {
                 ui.add_space(20.0);
-                ui.label(RichText::new(if b.error { tr("Impossibile aprire questa cartella") } else { tr("Cartella vuota") }).color(p.text3));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(16.0).color(p.text2));
+                    ui.label(RichText::new(tr("Apro l'archivio…")).color(p.text3));
+                });
+            } else if b.entries.is_empty() {
+                ui.add_space(20.0);
+                let msg = if in_arch && b.error { tr("Impossibile aprire questo archivio") } else if b.error { tr("Impossibile aprire questa cartella") } else { tr("Cartella vuota") };
+                ui.label(RichText::new(msg).color(p.text3));
+                if let Some(why) = b.why.as_deref().filter(|w| !w.is_empty()) {
+                    ui.label(RichText::new(why).color(p.text3).size(12.0));
+                }
+            } else if in_arch && crate::archive::is_cut(&b.cur) {
+                ui.label(RichText::new(tr("Archivio molto grande: sono mostrati solo i primi 300.000 elementi")).color(p.text3).size(12.0));
             }
             let cell = vec2(104.0, 100.0);
             let cols = if grid { ((ui.available_width() / cell.x).floor() as usize).max(1) } else { 1 };
@@ -4268,7 +4325,7 @@ impl App {
                     for e in b.entries.iter().skip(row_i * cols).take(cols) {
                         let sz = if grid { cell } else { vec2(ui.available_width(), 34.0) };
                         let (row, resp) = ui.allocate_exact_size(sz, Sense::click_and_drag());
-                        let drop_here = e.is_dir && resp.dnd_hover_payload::<Vec<String>>().is_some_and(|v| !v.contains(&e.path));
+                        let drop_here = e.is_dir && !in_arch && resp.dnd_hover_payload::<Vec<String>>().is_some_and(|v| !v.contains(&e.path));
                         if drop_here {
                             ui.painter().rect_filled(row.shrink(1.0), CornerRadius::same(8), p.accent_soft);
                         } else if resp.hovered() {
@@ -4301,8 +4358,10 @@ impl App {
                             let ng = ui.painter().layout_job(job);
                             ui.painter().galley(pos2(icon.right() + 10.0, row.center().y - ng.size().y / 2.0), ng, p.text);
                         }
-                        resp.dnd_set_drag_payload(vec![e.path.clone()]);
-                        if e.is_dir {
+                        if !in_arch {
+                            resp.dnd_set_drag_payload(vec![e.path.clone()]);
+                        }
+                        if e.is_dir && !in_arch {
                             if let Some(paths) = resp.dnd_release_payload::<Vec<String>>() {
                                 if !paths.contains(&e.path) {
                                     dropped = Some(((*paths).clone(), e.path.clone()));
@@ -4310,10 +4369,14 @@ impl App {
                             }
                         }
                         let resp = resp.on_hover_text(&e.path);
+                        // Archives open like folders.
+                        let enter = e.is_dir || crate::archive::is_archive_name(&e.name);
                         if resp.double_clicked() {
-                            open = Some(e.path.clone());
+                            if !(in_arch && enter) {
+                                open = Some(e.path.clone());
+                            }
                         } else if resp.clicked() {
-                            if e.is_dir {
+                            if enter {
                                 go = Some(e.path.clone());
                             } else {
                                 show_file = Some(e.path.clone());
@@ -4377,11 +4440,39 @@ impl App {
             b.file = Some(f);
         }
         if let Some(f) = open {
-            crate::recent::record(&f);
-            platform::open(&f);
-            self.close();
+            self.open_path(&ctx, &f);
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    /// Opens a file with its program; a file inside an archive is copied
+    /// out first (on a background thread), then opened.
+    fn open_path(&mut self, ctx: &egui::Context, f: &str) {
+        if crate::archive::is_inside(f) {
+            self.arch_open = Some(f.to_string());
+            self.poll_archive_open(ctx);
+            return;
+        }
+        crate::recent::record(f);
+        platform::open(f);
+        self.close();
+    }
+
+    /// Opens the file taken out of an archive once it is ready.
+    fn poll_archive_open(&mut self, ctx: &egui::Context) {
+        let Some(v) = self.arch_open.clone() else { return };
+        match crate::archive::extract(&v) {
+            crate::archive::State::Busy => ctx.request_repaint_after(std::time::Duration::from_millis(80)),
+            crate::archive::State::Ready(p) => {
+                self.arch_open = None;
+                platform::open(&p.to_string_lossy());
+                self.close();
+            }
+            crate::archive::State::Failed(e) => {
+                self.arch_open = None;
+                self.toast(ctx, format!("{}: {e}", tr("Impossibile aprire il file")));
+            }
+        }
     }
 
     /// Tabs in the title bar: one pill per search, × to close, + for a new one.
@@ -4707,12 +4798,18 @@ impl App {
         }
         if let Some(f) = self.browse.as_ref().and_then(|b| b.file.clone()) {
             if open {
-                crate::recent::record(&f);
-                platform::open(&f);
+                if crate::archive::is_inside(&f) {
+                    self.open_path(&ctx, &f);
+                } else {
+                    crate::recent::record(&f);
+                    platform::open(&f);
+                }
                 return;
             }
             if reveal {
-                platform::reveal(&f);
+                // Inside an archive: the archive file itself.
+                let at = crate::archive::split(&f).map(|(outer, _)| outer).unwrap_or(f);
+                platform::reveal(&at);
                 return;
             }
         }
@@ -5104,13 +5201,29 @@ impl App {
                 group(ui, tr("Finestra"), p, |ui| {
                     ui.label(tr("Larghezza della finestra"));
                     ui.horizontal(|ui| {
-                        let mut w = self.shared.width();
+                        // While the handle is held the window keeps its size: the
+                        // slider is laid out from the window width and the window
+                        // re-centres, so resizing live moved the slider under the
+                        // mouse, which changed the width again, on every frame
+                        // (and saved the settings and searched each time), until
+                        // Scovo stopped responding. The width is applied on release.
+                        let mut w = self.width_slider.unwrap_or_else(|| self.shared.width());
                         ui.spacing_mut().slider_width = (ui.available_width() - 170.0).clamp(80.0, 260.0);
-                        if ui.add(egui::Slider::new(&mut w, MIN_WIDTH..=MAX_WIDTH).step_by(10.0).suffix(" pt")).changed() {
-                            self.set_window_width(ui.ctx(), w, false);
-                            cfg.window_width = self.shared.width();
+                        let resp = ui.add(egui::Slider::new(&mut w, MIN_WIDTH..=MAX_WIDTH).step_by(10.0).suffix(" pt"));
+                        if resp.changed() {
+                            self.width_slider = Some(w);
+                        }
+                        if let Some(w) = self.width_slider {
+                            if !resp.dragged() && !resp.is_pointer_button_down_on() {
+                                self.width_slider = None;
+                                if (w - self.shared.width()).abs() >= 1.0 {
+                                    self.set_window_width(ui.ctx(), w, false);
+                                    cfg.window_width = self.shared.width();
+                                }
+                            }
                         }
                         if ui.small_button(tr("Predefinita")).clicked() {
+                            self.width_slider = None;
                             self.set_window_width(ui.ctx(), WIDTH, false);
                             cfg.window_width = WIDTH;
                         }
@@ -5513,6 +5626,10 @@ impl App {
                         }
                     } else {
                         ui.horizontal(|ui| {
+                            // Always visible, so it is clear where updates happen;
+                            // it turns on only once a newer version is found.
+                            ui.add_enabled(false, egui::Button::new(RichText::new(tr("Aggiorna ora")).strong()).corner_radius(8))
+                                .on_disabled_hover_text(tr("Nessun aggiornamento disponibile"));
                             let checking = state == UpdateCheck::Checking;
                             if ui.add_enabled(!checking, egui::Button::new(tr("Cerca aggiornamenti")).corner_radius(8)).clicked() {
                                 self.check_updates_now();
@@ -5531,6 +5648,7 @@ impl App {
                                 UpdateCheck::Idle => {}
                             }
                         });
+                        note(ui, tr("Aggiorna ora si attiva quando c'è una versione nuova. Niente si installa senza il clic."), p);
                     }
                     ui.add_space(4.0);
                     switch(ui, &mut cfg.check_updates, tr("Controlla se ci sono nuove versioni"), p);
@@ -7970,6 +8088,9 @@ struct Browse {
     /// Which folder `entries` belongs to, and when it was read.
     loaded: Option<(String, std::time::Instant)>,
     error: bool,
+    /// Inside an archive: still being read, or why it could not be.
+    busy: bool,
+    why: Option<String>,
     /// Folders visited, for back and forward, and where we are in it.
     history: Vec<String>,
     pos: usize,
@@ -7982,7 +8103,7 @@ struct Browse {
 
 impl Browse {
     fn new(root: &str) -> Self {
-        Browse { root: root.to_string(), cur: root.to_string(), file: None, entries: Vec::new(), loaded: None, error: false, history: vec![root.to_string()], pos: 0, grid: false, sort: 0, desc: false }
+        Browse { root: root.to_string(), cur: root.to_string(), file: None, entries: Vec::new(), loaded: None, error: false, busy: false, why: None, history: vec![root.to_string()], pos: 0, grid: false, sort: 0, desc: false }
     }
 
     /// Opens a folder, dropping any "forward" history.
@@ -8019,12 +8140,37 @@ impl Browse {
         });
     }
 
+    /// True when the folder shown is inside an archive (or is the archive).
+    fn in_archive(&self) -> bool {
+        crate::archive::split(&self.cur).is_some()
+    }
+
     /// Reads the folder (again every few seconds, so new files appear).
     fn load(&mut self) {
-        if self.loaded.as_ref().is_some_and(|(d, t)| d == &self.cur && t.elapsed().as_secs() < 3) {
+        if !self.busy && self.loaded.as_ref().is_some_and(|(d, t)| d == &self.cur && (t.elapsed().as_secs() < 3 || self.in_archive())) {
             return;
         }
         self.loaded = Some((self.cur.clone(), std::time::Instant::now()));
+        if self.in_archive() {
+            // An archive, read on a background thread: asked again each frame until ready.
+            let (busy, why, v) = match crate::archive::children(&self.cur) {
+                crate::archive::State::Busy => (true, None, Vec::new()),
+                crate::archive::State::Failed(e) => (false, Some(e), Vec::new()),
+                crate::archive::State::Ready(items) => (
+                    false,
+                    None,
+                    items.into_iter().map(|i| BrowseEntry { path: crate::archive::join(&self.cur, i.name()), name: i.name().to_string(), is_dir: i.is_dir, size: i.size, modified: i.modified }).collect(),
+                ),
+            };
+            self.busy = busy;
+            self.error = why.is_some();
+            self.why = why;
+            self.entries = v;
+            self.resort();
+            return;
+        }
+        self.busy = false;
+        self.why = None;
         let rd = std::fs::read_dir(&self.cur);
         self.error = rd.is_err();
         let v: Vec<BrowseEntry> = rd
