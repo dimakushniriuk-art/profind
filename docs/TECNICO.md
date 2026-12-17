@@ -144,7 +144,8 @@ Aprire un volume (`\\.\C:`) richiede i permessi di amministratore. Per non far g
 
 - Motore **Tantivy** 0.27 (BM25, stemming), salvato in `Scovo-data/pc/<PC>/content`. Campi: `path`, `body`, `mtime`, `people`, `title`, `camera`, `duration`, `gps`.
 - Aggiornamento incrementale: si rilegge solo ciò che è nuovo o cambiato.
-- Estrazione del testo (`extract.rs`, `markup.rs`), tutta in Rust: testo e codice, PDF (`pdf-extract`, `lopdf`), Office Open XML e OpenDocument (`zip` + `quick-xml`), EPUB, HTML, RTF, Markdown, ZIP e 7z (`sevenz-rust2`), e-mail `.eml` (`mail-parser`), Outlook `.msg` (`cfb`) e `.pst` (`outlook-pst`). RAR non è supportato per non usare librerie non Rust.
+- Estrazione del testo (`extract.rs`, `markup.rs`), tutta in Rust: testo e codice, PDF (`pdf-extract`, `lopdf`), Office Open XML e OpenDocument (`zip` + `quick-xml`), EPUB, HTML, RTF, Markdown, ZIP e 7z (`sevenz-rust2`), e-mail `.eml` (`mail-parser`), Outlook `.msg` (`cfb`) e `.pst` (`outlook-pst`). RAR non è letto per la ricerca nel contenuto.
+- Archivi come cartelle (`archive.rs`): un percorso che prosegue oltre un archivio (`C:\x\Log.zip\Programs\a.txt`) indica un file al suo interno. Elenco ed estrazione di un solo file avvengono in un thread a parte; il file va in `%TEMP%\Scovo-archivi\<hash>\nome` e da lì si mostra l'anteprima o si apre. Formati, tutti in Rust: ZIP (`zip`), 7z (`sevenz-rust2`), RAR 1.5-5 (`rar-reader`, port di libarchive, senza compressione RAR 7 né password), tar con gzip/bzip2/xz/zstd (`tar`, `flate2`, `bzip2`, `lzma-rust2`, `ruzstd`).
 - Proprietà (`metadata.rs`): autore e titolo (Office, PDF, musica), EXIF (`kamadak-exif`), durata (`symphonia`).
 - OCR facoltativo (`ocr.rs`): `Windows.Media.Ocr`, nelle lingue installate in Windows, a 300 dpi per i PDF scansionati.
 - Limiti: dimensione massima per file (25 MB) e dell'indice (4 GB), configurabili.
@@ -261,6 +262,7 @@ Tutte in Rust (le API di Windows sono chiamate con i crate ufficiali `windows`/`
 | Interfaccia | `eframe`, `egui`, `window-vibrancy`, `accesskit` (via eframe), `rfd` (finestre Apri/Salva), `tray-icon`, `global-hotkey` |
 | Indice e ricerca | `rayon`, `memchr`, `parking_lot`, `regex`, `lz4_flex`, `notify`, `chrono` |
 | Contenuto | `tantivy`, `pdf-extract`, `lopdf`, `zip`, `quick-xml`, `sevenz-rust2`, `mail-parser`, `cfb`, `outlook-pst`, `kamadak-exif` |
+| Archivi come cartelle | `zip`, `sevenz-rust2`, `rar-reader`, `tar`, `flate2`, `bzip2`, `lzma-rust2`, `ruzstd` |
 | Anteprime e media | `image`, `syntect`, `pulldown-cmark`, `resvg`, `ab_glyph`, `csv`, `jetdb`, `similar`, `symphonia`, `rodio` |
 | IA | `candle-core`, `candle-nn`, `candle-transformers`, `tokenizers` |
 | Plugin | `wasmi` |

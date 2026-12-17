@@ -794,6 +794,12 @@ const EN: &[(&str, &str)] = &[
     ("le cartelle c'erano già tutte", "all folders were already there"),
     ("spenta", "off"),
     ("già cercata dentro", "already searched inside"),
+    ("Archivio: clic per vedere un file, doppio clic per aprirlo", "Archive: click to view a file, double-click to open it"),
+    ("Apro l'archivio…", "Opening the archive…"),
+    ("Impossibile aprire questo archivio", "Cannot open this archive"),
+    ("Archivio molto grande: sono mostrati solo i primi 300.000 elementi", "Very large archive: only the first 300,000 items are shown"),
+    ("Impossibile estrarre il file dall'archivio", "Cannot extract the file from the archive"),
+    ("Impossibile aprire il file", "Cannot open the file"),
 ];
 
 #[cfg(test)]
