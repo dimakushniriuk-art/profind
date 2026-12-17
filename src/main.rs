@@ -11,6 +11,7 @@ mod choices;
 mod cloud;
 mod config;
 mod content;
+mod copy;
 mod log;
 mod metadata;
 mod natural;

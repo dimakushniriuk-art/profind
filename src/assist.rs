@@ -95,7 +95,8 @@ pub struct Lists {
     pub saved: Vec<String>,
 }
 
-const HISTORY_MAX: usize = 50;
+/// Searches kept in the history (the ▾ menu shows the last 10, or all).
+pub const HISTORY_MAX: usize = 100;
 
 fn lists() -> &'static Mutex<Lists> {
     static L: OnceLock<Mutex<Lists>> = OnceLock::new();
@@ -133,6 +134,38 @@ pub fn remember(query: &str) {
     l.history.retain(|h| h != q);
     l.history.insert(0, q.to_string());
     l.history.truncate(HISTORY_MAX);
+    write("history.txt", &l.history);
+}
+
+/// Remembers a search the user typed and then paused on. If it only extends
+/// the latest entry ("rel" -> "relazione"), it replaces that entry, so the
+/// history holds what was searched and not every half-typed word.
+pub fn remember_typed(query: &str) {
+    let q = query.trim();
+    if q.chars().count() < 2 {
+        return;
+    }
+    let mut l = lists().lock();
+    if l.history.first().is_some_and(|h| q.len() > h.len() && q.starts_with(h.as_str())) {
+        l.history.remove(0);
+    }
+    l.history.retain(|h| h != q);
+    l.history.insert(0, q.to_string());
+    l.history.truncate(HISTORY_MAX);
+    write("history.txt", &l.history);
+}
+
+/// Removes one search from the history.
+pub fn forget(query: &str) {
+    let mut l = lists().lock();
+    l.history.retain(|h| h != query);
+    write("history.txt", &l.history);
+}
+
+/// Empties the search history.
+pub fn clear_history() {
+    let mut l = lists().lock();
+    l.history.clear();
     write("history.txt", &l.history);
 }
 

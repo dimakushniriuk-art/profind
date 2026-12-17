@@ -398,7 +398,7 @@ pub struct App {
     toast: Option<(String, f64)>,
     was_focused: bool,
     indexing_seen: bool,
-    applied_theme: Option<(bool, ThemeChoice, Color32, Color32, Color32, u8)>,
+    applied_theme: Option<(bool, ThemeChoice, Color32, Color32, Color32, Option<u8>)>,
     /// Mica instead of Acrylic, and when that was last decided.
     /// Backdrop in use (0 clear glass, 1 Acrylic, 2 Mica) and when it was chosen.
     mica: (u8, Option<std::time::Instant>),
@@ -428,6 +428,10 @@ pub struct App {
     grid_cols: usize,
     /// Suggestions are hidden for this exact query (Esc or accepted).
     sugg_off: Option<String>,
+    /// The ▾ menu of recent searches: None closed, Some(false) the last 10, Some(true) up to 100.
+    hist_open: Option<bool>,
+    /// When the search text last changed: after a pause it goes into the history.
+    typed_at: Option<f64>,
     /// The text preview already scrolled to the first searched word.
     pv_scrolled: Option<String>,
     /// Which match of the searched words the text preview shows.
@@ -457,6 +461,15 @@ pub struct App {
     /// Ctrl+F inside the preview: the words looked for (None = bar closed).
     pv_find: Option<String>,
     pv_find_focus: bool,
+    /// Copying from the preview: right-click hook and selected text.
+    copy_hook: crate::copy::Handle,
+    /// Ctrl+A in the preview: all its text is selected (the file's path).
+    pv_all: Option<String>,
+    /// The text the preview shows, for Ctrl+A / "Copia tutto il testo".
+    pv_src: Option<(String, PvText)>,
+    pv_body_now: Option<Rect>,
+    /// The right-click menu over the preview: where, and the text selected then.
+    pv_menu: Option<(Pos2, Option<String>)>,
     /// Preview over the whole screen (F11), and the window mode to go back to.
     pv_full: Option<WinMode>,
     /// Search tabs: each keeps its words, filters and selected row.
@@ -619,6 +632,8 @@ impl App {
             list_mode: false,
             grid_cols: 0,
             sugg_off: None,
+            hist_open: None,
+            typed_at: None,
             pv_scrolled: None,
             pv_hit: 0,
             player: None,
@@ -643,6 +658,11 @@ impl App {
             pv_jump: false,
             pv_find: None,
             pv_find_focus: false,
+            copy_hook: crate::copy::install(&cc.egui_ctx),
+            pv_all: None,
+            pv_src: None,
+            pv_body_now: None,
+            pv_menu: None,
             pv_full: None,
             tabs: vec![SearchTab::default()],
             tab: 0,
@@ -1097,20 +1117,7 @@ impl App {
                 if it_is_dir {
                     return self.toast(ctx, tr("Le cartelle non hanno testo da copiare").to_string());
                 }
-                self.toast(ctx, format!("{} {name}…", tr("Lettura del testo di")));
-                let (out, toast, c) = (self.copy_out.clone(), self.bg_toast.clone(), ctx.clone());
-                std::thread::spawn(move || {
-                    let msg = match file_text(&path) {
-                        Some(t) => {
-                            let n = t.split_whitespace().count();
-                            *out.lock() = Some(t);
-                            format!("{name} · {} {} {}", tr("testo copiato"), thousands(n as u64), tr("parole"))
-                        }
-                        None => format!("{name}: {}", tr("nessun testo da copiare")),
-                    };
-                    *toast.lock() = Some(msg);
-                    c.request_repaint();
-                });
+                self.copy_file_text(ctx, &path);
             }
             RowAction::Summary => {
                 if it_is_dir {
@@ -2272,7 +2279,7 @@ impl App {
             ("Ricerca", &[("Tab", "Accetta il suggerimento"), ("Ctrl+S", "Salva la ricerca"), ("Alt+1…9", "Ricerche salvate"), ("Ctrl+1…9", "Filtri per tipo"), ("Tab · Shift+Tab", "Filtro successivo / precedente")]),
             ("Risultati", &[("↑ ↓ · Pag↑ Pag↓", "Muove la selezione"), ("Invio · doppio clic", "Apre"), ("Ctrl+Invio", "Mostra nella cartella"), ("Shift+Invio", "Apri con…"), ("Alt+Invio", "Proprietà"), ("Spazio · Ctrl+Y", "Anteprima"), ("→ · ←", "Entra nella cartella / torna su"), ("F3 · Shift+F3", "Parola successiva / precedente nell'anteprima")]),
             ("Selezione multipla", &[("Ctrl+clic", "Aggiunge o toglie"), ("Shift+clic", "Seleziona un intervallo"), ("Ctrl+A", "Seleziona tutto (dopo le frecce)")]),
-            ("File", &[("Ctrl+C", "Copia il percorso"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta"), ("Ctrl+Shift+Canc", "Elimina in modo sicuro"), ("Ctrl+L", "Sblocca / blocca le cartelle private"), ("Ctrl+B", "Aggiungi alla raccolta temporanea"), ("Ctrl+Shift+E", "Copia il testo del file"), ("Ctrl+Shift+U", "Riassunto del file")]),
+            ("File", &[("Ctrl+C", "Copia il percorso (o il testo selezionato)"), ("Ctrl+A · Ctrl+C nell'anteprima", "Seleziona e copia il testo"), ("Ctrl+Shift+C · Ctrl+Shift+X", "Copia / taglia il file"), ("Ctrl+Shift+K · Ctrl+Shift+M", "Copia in… / Sposta in…"), ("Ctrl+Shift+Z", "Comprimi in ZIP"), ("F2", "Rinomina"), ("Shift+Canc", "Sposta nel cestino"), ("Ctrl+Z", "Annulla l'ultima operazione"), ("F2 (più file) · Ctrl+Shift+R", "Rinomina in blocco"), ("Ctrl+Shift+T", "Apri nel terminale"), ("Ctrl+D · Ctrl+T", "Preferito / Etichette"), ("Ctrl+Shift+A", "Aggiungi a raccolta"), ("Ctrl+Shift+Canc", "Elimina in modo sicuro"), ("Ctrl+L", "Sblocca / blocca le cartelle private"), ("Ctrl+B", "Aggiungi alla raccolta temporanea"), ("Ctrl+Shift+E", "Copia il testo del file"), ("Ctrl+Shift+U", "Riassunto del file")]),
             ("Vista", &[("Ctrl (tenuto premuto)", "Mostra le scorciatoie con Ctrl"), ("Ctrl+G", "Griglia di miniature / elenco"), ("← → ↑ ↓", "Nella griglia: muove tra le miniature"), ("Ctrl+,", "Impostazioni")]),
         ];
         let mut open = true;
@@ -2430,6 +2437,7 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        self.preview_copy_keys(ctx);
         let mut picked_row = None;
         match self.palette_pick.take() {
             Some(PaletteCmd::Keys(m, key)) => ctx.input_mut(|i| {
@@ -2527,6 +2535,16 @@ impl App {
             return;
         }
         if self.view == View::Search {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowDown)) {
+                self.hist_open = if self.hist_open.is_some() { None } else { Some(false) };
+                return;
+            }
+            if self.hist_open.is_some() {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.hist_open = None;
+                }
+                return; // the menu has the keyboard
+            }
             let sugg = if !self.list_mode && !self.preview_open { self.suggestions() } else { Vec::new() };
             if !sugg.is_empty() {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
@@ -2728,6 +2746,10 @@ impl App {
             }
             copy = i.events.iter().any(|e| matches!(e, Event::Copy));
         });
+        // Ctrl+C with text selected (preview or search box) copies that text, not the path.
+        if copy && crate::copy::copy_is_for_text(ctx, egui::Id::unique("search-box")) {
+            copy = false;
+        }
         // Delete moves the selected result to the Recycle Bin only when the
         // search box is empty of a selection-to-delete, i.e. via Shift+Del or
         // Del when the caret is at the end of the text.
@@ -2897,12 +2919,14 @@ impl eframe::App for App {
             };
             self.mica = (want, Some(std::time::Instant::now()));
         }
-        let key = (dark, choice, pal.accent, pal.text, pal.glass, self.mica.0);
+        // Solid look (reduce transparency here or in Windows): no backdrop.
+        let backdrop = if self.engine.config().reduce_transparency || self.sys_look.2 { None } else { Some(self.mica.0) };
+        let key = (dark, choice, pal.accent, pal.text, pal.glass, backdrop);
         if self.applied_theme != Some(key) {
             self.applied_theme = Some(key);
             ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
             theme::apply_style(ctx, &self.palette(ctx), dark);
-            apply_glass(frame, dark, self.mica.0);
+            apply_glass(frame, self.shared.hwnd, dark, backdrop);
         }
 
         if let Some((seq, res)) = self.inbox.lock().take() {
@@ -3017,6 +3041,9 @@ impl eframe::App for App {
             self.import_folders(&ctx, &f);
         }
         self.handle_keys(&ctx);
+        // Set again below by the preview, if it shows text.
+        self.pv_src = None;
+        self.pv_body_now = None;
         // A short fade-in each time the window appears, unless Windows has animations off.
         let shown = self.shared.just_shown.load(Ordering::Relaxed);
         if shown && !self.fade_seen {
@@ -3189,10 +3216,165 @@ impl eframe::App for App {
             }
         }
         self.ctrl_hints(ui, col, footer, &p);
+        self.preview_menu(&ctx);
+        self.copy_hook.lock().body = self.pv_body_now;
     }
 }
 
+/// The text a preview shows, to select or copy all of it.
+#[derive(Clone)]
+enum PvText {
+    /// Text, code or Markdown.
+    Text(Arc<crate::preview::Preview>),
+    /// The sheet shown of a table.
+    Table(Arc<crate::preview::Preview>, usize),
+    /// Pages drawn as pictures (PDF, Office): the text is read from the file.
+    File,
+}
+
 impl App {
+    /// Puts the text inside a file (OCR for pictures) on the clipboard, read
+    /// in the background.
+    fn copy_file_text(&mut self, ctx: &egui::Context, path: &str) {
+        let name = file_name(path).to_string();
+        self.toast(ctx, format!("{} {name}…", tr("Lettura del testo di")));
+        let (out, toast, c, path) = (self.copy_out.clone(), self.bg_toast.clone(), ctx.clone(), path.to_string());
+        std::thread::spawn(move || {
+            let msg = match file_text(&path) {
+                Some(t) => {
+                    let n = t.split_whitespace().count();
+                    *out.lock() = Some(t);
+                    format!("{name} · {} {} {}", tr("testo copiato"), thousands(n as u64), tr("parole"))
+                }
+                None => format!("{name}: {}", tr("nessun testo da copiare")),
+            };
+            *toast.lock() = Some(msg);
+            c.request_repaint();
+        });
+    }
+
+    /// All the text of the preview on the clipboard.
+    fn copy_all_preview(&mut self, ctx: &egui::Context) {
+        let Some((path, src)) = self.pv_src.clone() else { return };
+        let text = match &src {
+            PvText::Text(pv) => pv.text.clone(),
+            PvText::Table(pv, sheet) => match &pv.rich {
+                crate::rich::Rich::Tables(t) => t.get(*sheet).map(crate::copy::table_text),
+                _ => None,
+            },
+            PvText::File => return self.copy_file_text(ctx, &path),
+        };
+        match text.filter(|t| !t.trim().is_empty()) {
+            Some(t) => self.copy_preview_text(ctx, t),
+            None => self.toast(ctx, tr("Nessun testo da copiare").to_string()),
+        }
+    }
+
+    fn copy_preview_text(&mut self, ctx: &egui::Context, t: String) {
+        let n = t.split_whitespace().count();
+        ctx.copy_text(t);
+        self.toast(ctx, format!("{} · {} {}", tr("Testo copiato"), thousands(n as u64), tr("parole")));
+    }
+
+    fn select_all_preview(&mut self, ctx: &egui::Context, path: String) {
+        crate::copy::clear_selection(ctx);
+        self.pv_all = Some(path);
+        ctx.request_repaint();
+    }
+
+    /// Copying from the preview, before the other keys: Ctrl+A selects all
+    /// its text (when the pointer or a selection is there), Ctrl+C copies the
+    /// selection, Esc lets go of it; a right click opens the "Copia" menu.
+    fn preview_copy_keys(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.pv_src.as_ref().map(|(p, _)| p.clone()).filter(|_| self.view == View::Search && self.preview_open) else {
+            self.pv_all = None;
+            self.pv_menu = None;
+            self.copy_hook.lock().menu_at = None;
+            return;
+        };
+        if self.pv_all.as_ref().is_some_and(|p| *p != path) {
+            self.pv_all = None;
+        }
+        let at = self.copy_hook.lock().menu_at.take();
+        if let Some(at) = at {
+            let sel = if crate::copy::has_selection(ctx) { Some(self.copy_hook.lock().selected.clone()).filter(|t| !t.is_empty()) } else { None };
+            self.pv_menu = Some((at, sel));
+        }
+        if self.pv_menu.is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.pv_menu = None;
+            }
+        } else if ctx.input(|i| i.pointer.primary_pressed()) {
+            self.pv_all = None;
+        }
+        let has_sel = crate::copy::has_selection(ctx);
+        let over = ctx.pointer_hover_pos().zip(self.pv_body_now).is_some_and(|(p, r)| r.contains(p));
+        if (over || has_sel || self.pv_all.is_some()) && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+            self.select_all_preview(ctx, path);
+        }
+        if self.pv_all.is_some() {
+            let copy = ctx.input_mut(|i| {
+                let hit = i.events.iter().any(|e| matches!(e, Event::Copy));
+                i.events.retain(|e| !matches!(e, Event::Copy));
+                hit
+            });
+            if copy {
+                self.copy_all_preview(ctx);
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.pv_all = None;
+            }
+        } else if has_sel && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            crate::copy::clear_selection(ctx);
+        }
+    }
+
+    /// The right-click menu over the preview text.
+    fn preview_menu(&mut self, ctx: &egui::Context) {
+        let Some((at, sel)) = self.pv_menu.clone() else { return };
+        if self.pv_src.is_none() {
+            self.pv_menu = None;
+            return;
+        }
+        let all = self.pv_all.is_some();
+        let mut pick = None;
+        let shown = egui::Area::new(egui::Id::unique("pv-copy-menu")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(200.0);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, on: bool, what: crate::copy::MenuPick| {
+                        let b = egui::Button::new(label).shortcut_text(keys).frame(false);
+                        if ui.add_enabled(on, b).clicked() {
+                            pick = Some(what);
+                        }
+                    };
+                    item(ui, tr("Copia"), "Ctrl+C", sel.is_some() || all, crate::copy::MenuPick::Copy);
+                    item(ui, tr("Seleziona tutto"), "Ctrl+A", true, crate::copy::MenuPick::SelectAll);
+                    ui.separator();
+                    item(ui, tr("Copia tutto il testo"), "", true, crate::copy::MenuPick::CopyAll);
+                });
+            });
+        });
+        let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_interact_pos().is_some_and(|p| !shown.response.rect.contains(p));
+        if pick.is_some() || outside {
+            self.pv_menu = None;
+        }
+        match pick {
+            Some(crate::copy::MenuPick::Copy) if !all => {
+                if let Some(t) = sel {
+                    self.copy_preview_text(ctx, t);
+                }
+            }
+            Some(crate::copy::MenuPick::Copy | crate::copy::MenuPick::CopyAll) => self.copy_all_preview(ctx),
+            Some(crate::copy::MenuPick::SelectAll) => {
+                if let Some((path, _)) = self.pv_src.clone() {
+                    self.select_all_preview(ctx, path);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn search_ui(&mut self, ui: &mut egui::Ui, col: Rect, full: Rect, status: &Status, p: &Palette) {
         let ctx = ui.ctx().clone();
         let bg = self.bg_toast.lock().take();
@@ -3217,9 +3399,27 @@ impl App {
         ui.painter().rect_filled(capsule, CornerRadius::same(14), p.chip);
         paint_magnifier(ui.painter(), pos2(capsule.left() + 20.0, capsule.center().y), p.text2);
         let has_text = !self.query.is_empty();
-        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - if has_text { 72.0 } else { 40.0 }, capsule.bottom() - 5.0));
+        let input_rect = Rect::from_min_max(pos2(capsule.left() + 38.0, capsule.top() + 7.0), pos2(capsule.right() - if has_text { 104.0 } else { 40.0 }, capsule.bottom() - 5.0));
+        // ▾ on the right: the searches made lately (Alt+Down).
+        let arrow_r = Rect::from_center_size(pos2(capsule.right() - 22.0, capsule.center().y), vec2(28.0, 28.0));
+        let arrow = ui.interact(arrow_r, ui.scope_id().with("search-history"), Sense::click()).on_hover_text(tr("Ricerche recenti (Alt+giù)"));
+        arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Ricerche recenti")));
+        if arrow.hovered() || self.hist_open.is_some() {
+            ui.painter().rect_filled(arrow_r, CornerRadius::same(8), if self.hist_open.is_some() { p.accent_soft } else { p.chip_hover });
+        }
+        {
+            let c = arrow_r.center();
+            let up = if self.hist_open.is_some() { -1.0 } else { 1.0 };
+            let st = Stroke::new(1.8, if arrow.hovered() || self.hist_open.is_some() { p.text } else { p.text2 });
+            ui.painter().line_segment([c + vec2(-5.0, -2.5 * up), c + vec2(0.0, 2.5 * up)], st);
+            ui.painter().line_segment([c + vec2(0.0, 2.5 * up), c + vec2(5.0, -2.5 * up)], st);
+        }
+        let arrow_clicked = arrow.clicked();
+        if arrow_clicked {
+            self.hist_open = if self.hist_open.is_some() { None } else { Some(false) };
+        }
         // Star: save or forget this search (Ctrl+S).
-        let star_r = Rect::from_center_size(pos2(capsule.right() - 22.0, capsule.center().y), vec2(28.0, 28.0));
+        let star_r = arrow_r.translate(vec2(-32.0, 0.0));
         // ×: empty the box (like Esc), back to the files opened lately.
         let mut cleared = false;
         if has_text {
@@ -3285,7 +3485,19 @@ impl App {
         if edit.changed() {
             self.list_mode = false;
             self.preview_open = false;
+            self.hist_open = None;
+            self.typed_at = Some(ctx.input(|i| i.time));
             self.start_search();
+        }
+        // A search left in the box for two seconds goes into the history.
+        if let Some(t) = self.typed_at {
+            let idle = ctx.input(|i| i.time) - t;
+            if idle >= 2.0 {
+                self.typed_at = None;
+                crate::assist::remember_typed(&self.query);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(2.0 - idle));
+            }
         }
         let outer = full;
         let full = col;
@@ -3812,7 +4024,10 @@ impl App {
         }
         // ---------- suggestions under the search box ----------
         // Hidden once the user moves into the results or opens a preview.
-        let sugg = if !self.list_mode && !self.preview_open { self.suggestions() } else { Vec::new() };
+        if self.hist_open.is_some() {
+            self.history_menu(&ctx, capsule, arrow_clicked, p);
+        }
+        let sugg = if !self.list_mode && !self.preview_open && self.hist_open.is_none() { self.suggestions() } else { Vec::new() };
         if !sugg.is_empty() {
             let mut picked = None;
             egui::Area::new(egui::Id::unique("suggestions"))
@@ -3869,6 +4084,92 @@ impl App {
             // Double click while called from an Open/Save window: send it there.
             let a = if matches!(a, RowAction::Open) && self.shared.dialog.lock().is_some() { RowAction::ToDialog } else { a };
             self.act(&ctx, a);
+        }
+    }
+
+    /// The ▾ menu under the search box: the last 10 searches, or up to 100.
+    fn history_menu(&mut self, ctx: &egui::Context, capsule: Rect, arrow_clicked: bool, p: &Palette) {
+        let all = self.hist_open == Some(true);
+        let history = crate::assist::history();
+        let shown = if all { history.len() } else { history.len().min(HISTORY_SHORT) };
+        let mut picked = None;
+        let mut forget = None;
+        let (mut clear, mut toggle_all) = (false, false);
+        let area = egui::Area::new(egui::Id::unique("search-history-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(capsule.left() + 6.0, capsule.bottom() + 4.0))
+            .show(ctx, |ui| {
+                egui::Frame::new().fill(p.menu).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, p.line)).inner_margin(6.0).show(ui, |ui| {
+                    let w = capsule.width() - 12.0;
+                    ui.set_width(w);
+                    ui.horizontal(|ui| {
+                        let title = if all { format!("{} ({})", tr("Ricerche recenti"), history.len()) } else { tr("Ricerche recenti").to_string() };
+                        ui.label(RichText::new(title).size(12.5).color(p.text3));
+                        if !history.is_empty() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(egui::Button::new(RichText::new(tr("Cancella cronologia")).size(12.0).color(p.text3)).frame(false)).clicked() {
+                                    clear = true;
+                                }
+                            });
+                        }
+                    });
+                    if history.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(tr("Nessuna ricerca recente")).size(13.5).color(p.text2));
+                        ui.add_space(4.0);
+                        return;
+                    }
+                    let mut rows = |ui: &mut egui::Ui| {
+                        for h in history.iter().take(shown) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let b = ui.add(
+                                    egui::Button::new(RichText::new(h).size(13.5).color(p.text))
+                                        .frame(false)
+                                        .truncate()
+                                        .min_size(vec2(ui.available_width() - 26.0, 26.0)),
+                                );
+                                if b.clicked() {
+                                    picked = Some(h.clone());
+                                }
+                                let x = ui.add(egui::Button::new(RichText::new("×").size(14.0).color(p.text3)).frame(false).min_size(vec2(24.0, 26.0))).on_hover_text(tr("Togli dalla cronologia"));
+                                if x.clicked() {
+                                    forget = Some(h.clone());
+                                }
+                            });
+                        }
+                    };
+                    if all {
+                        egui::ScrollArea::vertical().id_salt("search-history-all").max_height(380.0).auto_shrink([false, true]).show(ui, |ui| rows(ui));
+                    } else {
+                        rows(ui);
+                    }
+                    if history.len() > HISTORY_SHORT {
+                        ui.separator();
+                        let label = if all { tr("Mostra solo le ultime 10").to_string() } else { format!("{} ({})", tr("Mostra tutte"), history.len()) };
+                        if ui.add(egui::Button::new(RichText::new(label).size(13.0).color(p.accent)).frame(false).min_size(vec2(ui.available_width(), 24.0))).clicked() {
+                            toggle_all = true;
+                        }
+                    }
+                });
+            });
+        if area.response.clicked_elsewhere() && !arrow_clicked {
+            self.hist_open = None;
+        }
+        if toggle_all {
+            self.hist_open = Some(!all);
+        }
+        if clear {
+            crate::assist::clear_history();
+        }
+        if let Some(h) = forget {
+            crate::assist::forget(&h);
+        }
+        if let Some(q) = picked {
+            self.hist_open = None;
+            self.typed_at = None;
+            self.set_query(ctx, &q);
+            self.sugg_off = Some(q);
         }
     }
 
@@ -4025,6 +4326,8 @@ impl App {
         if rich == Some(1) {
             if let Some(v) = &pv {
                 self.table_view(&mut child, v, &path, p);
+                self.pv_src = Some((path.clone(), PvText::Table(v.clone(), self.table_view.1)));
+                self.pv_body_now = Some(body);
             }
         } else if rich == Some(2) {
             if let Some(v) = pv.clone() {
@@ -4033,6 +4336,11 @@ impl App {
         } else if !tex.is_empty() {
             let truncated = pv.as_ref().is_some_and(|v| v.truncated);
             let mut tops = Vec::with_capacity(tex.len());
+            // Pages are pictures: Ctrl+A tints them, Ctrl+C reads the file's text.
+            self.pv_src = Some((path.clone(), PvText::File));
+            self.pv_body_now = Some(body);
+            let all_selected = self.pv_all.as_deref() == Some(path.as_str());
+            let sel_fill = ui.visuals().selection.bg_fill;
             // PDF: open on the first page where a searched word is.
             let page_key = format!("{path}\n{}", self.pv_key());
             let terms_low: Vec<String> = self.pv_terms().iter().map(|t| t.to_lowercase()).collect();
@@ -4068,6 +4376,9 @@ impl App {
                     // A single picture smaller than the pane is not blown up at 100%.
                     let (w, h) = if tex.len() == 1 && zoom == 1.0 && size.x < w { (size.x, size.y) } else { (w, h) };
                     let img = ui.add(egui::Image::new((t.id(), vec2(w, h))).corner_radius(4));
+                    if all_selected {
+                        ui.painter().rect_filled(img.rect, CornerRadius::same(4), sel_fill.gamma_multiply(0.35));
+                    }
                     if want_page == Some(tops.len() - 1) {
                         img.scroll_to_me(Some(egui::Align::TOP));
                     }
@@ -4088,6 +4399,9 @@ impl App {
             }
         } else if let Some(pv) = pv.as_ref().filter(|v| v.text.is_some()) {
             let text = pv.text.as_deref().unwrap_or_default();
+            self.pv_src = Some((path.clone(), PvText::Text(pv.clone())));
+            self.pv_body_now = Some(body);
+            let all_selected = self.pv_all.as_deref() == Some(path.as_str());
             let font = if pv.mono { FontId::monospace(12.0 * zoom) } else { FontId::proportional(14.0 * zoom) };
             let terms = self.pv_terms();
             let scroll_key = format!("{path}\n{}", self.pv_key());
@@ -4108,6 +4422,14 @@ impl App {
                     _ => marked_text(text, &terms, font, wrap, p),
                 };
                 hits_n = hits.len();
+                let mut job = job;
+                if all_selected {
+                    // Ctrl+A: the whole text shows as selected.
+                    let fill = ui.visuals().selection.bg_fill;
+                    for sec in &mut job.sections {
+                        sec.format.background = fill;
+                    }
+                }
                 let galley = ui.painter().layout_job(job);
                 let resp = ui.add(egui::Label::new(galley.clone()));
                 if let (true, Some(&ch)) = (first_time || jump, hits.get(wrap_hit(want, hits.len()))) {
@@ -4868,6 +5190,8 @@ impl App {
             ui.add_space(4.0);
         }
         let Some(t) = tables.get(sheet) else { return };
+        let all_selected = self.pv_all.as_deref() == Some(path);
+        let sel_fill = ui.visuals().selection.bg_fill;
         let mut order: Vec<usize> = (0..t.rows.len()).collect();
         if let Some((col, asc)) = self.table_view.2 {
             order.sort_by(|&a, &b| {
@@ -4904,6 +5228,7 @@ impl App {
                         let short: String = cell.chars().take(80).collect();
                         let hit = !terms.is_empty() && { let low = cell.to_lowercase(); terms.iter().any(|w| low.contains(w.as_str())) };
                         let text = if hit { RichText::new(short).size(13.0).strong().color(p.text).background_color(p.accent_soft) } else { RichText::new(short).size(13.0) };
+                        let text = if all_selected { text.background_color(sel_fill) } else { text };
                         let resp = ui.label(text);
                         if hit && want {
                             resp.scroll_to_me(Some(egui::Align::Center));
@@ -5153,19 +5478,37 @@ impl App {
                     });
                 });
                 group(ui, tr("Vetro"), p, |ui| {
-                    ui.add_enabled_ui(!cfg.reduce_transparency, |ui| {
+                    // Windows' own "Transparency effects" switch wins: with it
+                    // off Windows draws no glass behind any window.
+                    let windows_off = self.sys_look.2;
+                    if windows_off {
+                        note(ui, tr("Gli effetti di trasparenza di Windows sono disattivati: Scovo usa uno sfondo pieno finché non li riattivi."), p);
+                        if ui.button(tr("Apri le impostazioni di Windows")).clicked() {
+                            platform::open("ms-settings:personalization-colors");
+                        }
+                    }
+                    ui.add_enabled_ui(!windows_off, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(tr("pieno")).size(12.5).color(p.text3));
                             ui.spacing_mut().slider_width = (ui.available_width() - 90.0).clamp(80.0, 260.0);
-                            ui.add(egui::Slider::new(&mut cfg.glass, 0..=100).show_value(false));
+                            // Moving the slider means "I want glass": the
+                            // solid background is turned off.
+                            if ui.add(egui::Slider::new(&mut cfg.glass, 0..=100).show_value(false)).changed() {
+                                cfg.reduce_transparency = false;
+                            }
                             ui.label(RichText::new(tr("trasparente")).size(12.5).color(p.text3));
                         });
+                        switch(ui, &mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"), p);
+                        if cfg.reduce_transparency {
+                            note(ui, tr("Il vetro è spento. Spegni «Riduci trasparenza» o sposta il cursore per riaccenderlo."), p);
+                        }
+                        if cfg!(windows) {
+                            use crate::config::Backdrop;
+                            ui.add_enabled_ui(!cfg.reduce_transparency, |ui| {
+                                pick(ui, tr("Effetto"), &mut cfg.backdrop, &[(Backdrop::Auto, tr("Vetro trasparente")), (Backdrop::Acrylic, tr("Acrylic: vetro smerigliato")), (Backdrop::Mica, tr("Mica: consuma meno (Windows 11)"))]);
+                            });
+                        }
                     });
-                    switch(ui, &mut cfg.reduce_transparency, tr("Riduci trasparenza (sfondo pieno invece del vetro)"), p);
-                    if cfg!(windows) {
-                        use crate::config::Backdrop;
-                        pick(ui, tr("Effetto"), &mut cfg.backdrop, &[(Backdrop::Auto, tr("Vetro trasparente")), (Backdrop::Acrylic, tr("Acrylic: vetro smerigliato")), (Backdrop::Mica, tr("Mica: consuma meno (Windows 11)"))]);
-                    }
                 });
                 group(ui, tr("Testo e righe"), p, |ui| {
                     let sizes = [(0u16, tr("Come Windows")), (100, "100%"), (115, "115%"), (130, "130%"), (150, "150%")];
@@ -6074,19 +6417,29 @@ fn root_line(ui: &mut egui::Ui, path: &str, status: &Status, p: &Palette, remove
     });
 }
 
+/// Windows backdrop behind the window: None = solid look (nothing),
+/// Some(0) clear glass, Some(1) Acrylic, Some(2) Mica.
 #[cfg(windows)]
-fn apply_glass(frame: &eframe::Frame, dark: bool, kind: u8) {
+fn apply_glass(frame: &eframe::Frame, hwnd: isize, dark: bool, kind: Option<u8>) {
     use window_vibrancy::{apply_acrylic, apply_blur, apply_mica, clear_acrylic, clear_blur, clear_mica};
     let _ = clear_acrylic(frame);
     let _ = clear_mica(frame);
     let _ = clear_blur(frame);
+    // Windows 11 22H2 and later draw Mica and Acrylic as the window's
+    // system backdrop, which only covers the frame: this window has none,
+    // so without extending the frame over the whole window nothing shows.
+    let system_backdrop = platform::windows_build() >= 22523;
+    platform::extend_frame(hwnd, false);
+    let Some(kind) = kind else { return };
     // Mica exists from Windows 11 on; elsewhere the clear glass is used.
     if kind == 2 && apply_mica(frame, Some(dark)).is_ok() {
+        platform::extend_frame(hwnd, system_backdrop);
         return;
     }
     if kind == 1 {
         let tint = if dark { (20, 20, 26, 60) } else { (240, 240, 245, 50) };
         if apply_acrylic(frame, Some(tint)).is_ok() {
+            platform::extend_frame(hwnd, system_backdrop);
             return;
         }
     }
@@ -6096,7 +6449,7 @@ fn apply_glass(frame: &eframe::Frame, dark: bool, kind: u8) {
 }
 
 #[cfg(not(windows))]
-fn apply_glass(_: &eframe::Frame, _: bool, _: u8) {}
+fn apply_glass(_: &eframe::Frame, _: isize, _: bool, _: Option<u8>) {}
 
 fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
@@ -6143,6 +6496,9 @@ fn paint_copy_glyph(painter: &egui::Painter, c: Pos2, color: Color32) {
 }
 
 /// A five-pointed star, filled or outlined.
+/// Searches the ▾ menu shows before "Mostra tutte".
+const HISTORY_SHORT: usize = 10;
+
 fn paint_star(painter: &egui::Painter, c: Pos2, r: f32, filled: bool, color: Color32) {
     let pts: Vec<Pos2> = (0..10)
         .map(|k| {

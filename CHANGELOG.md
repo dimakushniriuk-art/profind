@@ -4,9 +4,18 @@ Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le
 
 ## 1.3.1 (17/12/2026)
 
+- Copiare il testo dall'anteprima: selezione con il mouse e **Ctrl+C**, **Ctrl+A** per selezionare tutto (con il puntatore sull'anteprima), tasto destro con **Copia**, **Seleziona tutto** e **Copia tutto il testo**. Vale per testo, codice, file di configurazione, Markdown e tabelle (CSV, Excel, Access); per PDF e documenti Office "Copia tutto il testo" legge il testo del file.
+- Corretto: Scovo non scriveva negli appunti di Windows (mancava il collegamento agli appunti), quindi anche "Copia percorso" e "Copia il testo del file" non funzionavano fuori da Scovo. Ora funziona anche incollare nella casella di ricerca testo copiato da altri programmi.
+- Ctrl+C con del testo selezionato copia quel testo e non più il percorso del file. (#55)
 - Anteprima delle e-mail Outlook (.msg): intestazione con **Da**, **A**, **Cc**, **Data** e **Oggetto**, poi il testo del messaggio e gli allegati.
 - Il testo compare anche nei messaggi salvati solo in HTML o in RTF (prima l'anteprima restava vuota) e nei messaggi allegati a un altro messaggio.
 - Lettere accentate e € corrette nei messaggi con testo a 8 bit; mittente con l'indirizzo e-mail vero invece del codice interno di Exchange; niente più righe vuote doppie; le immagini nascoste nella firma non sono più elencate come allegati.
+- **Ricerche recenti**: freccia ▾ a destra nella barra di ricerca (o Alt+↓). Mostra le ultime 10 e, con **Mostra tutte**, fino a 100. Un clic rimette la ricerca nella casella; × toglie una voce, **Cancella cronologia** le toglie tutte.
+- La cronologia ora ricorda anche le ricerche lasciate nella casella per 2 secondi, non solo quelle da cui si è aperto un file. Se si continua a scrivere la stessa parola ("rel" → "relazione") resta solo quella completa. (#51)
+- Vetro: Mica e Acrylic ora coprono tutta la finestra su Windows 11 (prima l'effetto restava nella cornice, che Scovo non ha).
+- Impostazioni > Aspetto > Vetro: spostare il cursore riaccende il vetro anche se «Riduci trasparenza» era acceso; una nota spiega perché il vetro è spento.
+- Se gli effetti di trasparenza di Windows sono disattivati, Scovo lo dice e offre il pulsante per aprire le impostazioni di Windows.
+- Con lo sfondo pieno Scovo non chiede più a Windows di sfocare lo sfondo. (#56)
 
 ## 1.3.0 (17/12/2026, non ancora pubblicata, comprende la 1.2.4)
 

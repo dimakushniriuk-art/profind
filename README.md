@@ -111,6 +111,7 @@ Copia l'exe sulla chiavetta e avvialo da lì. Impostazioni (`Scovo.toml`) e indi
 - **Archivi come cartelle**: un clic su un file **ZIP, 7z, RAR, TAR** (anche `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`) o su un singolo `.gz`/`.bz2`/`.xz`/`.zst` lo apre nel pannello di destra come una cartella: si entra nelle sottocartelle, si torna con **‹ Indietro**, un clic su un file mostra l'anteprima, il doppio clic (o **Apri**) lo apre con il suo programma. Anche gli archivi dentro altri archivi si aprono. Il file viene copiato solo lui in `%TEMP%\Scovo-archivi` (le copie si cancellano dopo un giorno); le modifiche fatte alla copia non tornano nell'archivio. Non si aprono: file protetti da password, RAR creati con la compressione nuova di WinRAR 7, RAR molto vecchi (1.5-2.x), immagini ISO/IMG/DMG.
 - **Anteprime impaginate**: Word, Excel, PowerPoint e OpenDocument si vedono come pagine, come i PDF, se sul PC c'è Microsoft Office o LibreOffice (mentre le prepara compare "Preparo l'anteprima…"). Disegni **DXF** con i colori dei livelli, livelli attivabili uno per uno, misure e quote; **DWG** con la miniatura salvata nel file.
 - **Ctrl+F** cerca dentro l'anteprima, **F11** la mostra a schermo intero.
+- Il testo dell'anteprima si copia come in ogni programma: selezione con il mouse e **Ctrl+C**, **Ctrl+A** per selezionare tutto, tasto destro per **Copia**, **Seleziona tutto** e **Copia tutto il testo** (anche tabelle, PDF e documenti Office).
 
   ![Navigare nelle cartelle](docs/cartelle.png)
 
