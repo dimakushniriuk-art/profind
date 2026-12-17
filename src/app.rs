@@ -66,7 +66,8 @@ impl WinMode {
 const PREVIEW_RATIO: f32 = 1.45;
 
 const HEADER_H: f32 = 64.0;
-/// One row of small file-type tiles: icons only, or icons with names.
+/// One row of small file-type tiles (icons only, or icons with names);
+/// more rows when the window is too narrow for all of them.
 const TILES_H: f32 = 52.0;
 const TILES_LABELS_H: f32 = 66.0;
 const SORT_H: f32 = 30.0;
@@ -420,8 +421,6 @@ pub struct App {
     zoom: f32,
     /// Window layout last applied: preview open or not.
     layout: Option<bool>,
-    /// The "Altro" tile's list of other file types is open.
-    more_open: bool,
     /// True after arrow-key navigation: Space then opens Quick Look
     /// instead of typing a space.
     list_mode: bool,
@@ -613,7 +612,6 @@ impl App {
             preview_open: cfg!(debug_assertions) && std::env::var("SCOVO_PREVIEW").is_ok(),
             zoom: 1.0,
             layout: None,
-            more_open: false,
             list_mode: false,
             grid_cols: 0,
             sugg_off: None,
@@ -2599,12 +2597,8 @@ impl App {
                 return;
             }
         }
-        if (self.preview_open || self.more_open) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.more_open {
-                self.more_open = false;
-            } else {
-                self.preview_open = false;
-            }
+        if self.preview_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.preview_open = false;
             return;
         }
         let mut moved = None::<isize>;
@@ -2964,7 +2958,6 @@ impl eframe::App for App {
         if self.shared.just_shown.load(Ordering::Relaxed) {
             // Each time it appears: phone size, centred, no preview.
             self.preview_open = cfg!(debug_assertions) && std::env::var("SCOVO_PREVIEW").is_ok();
-            self.more_open = false;
             self.layout = Some(false);
             // Also with an empty box: the start page lists the files opened lately.
             self.start_search();
@@ -3310,30 +3303,16 @@ impl App {
             top = bar.bottom() + 4.0;
         }
 
-        // ---------- file type tiles: "Tutti", seven types, "Altro" ----------
+        // ---------- file type tiles: "Tutti" and every visible type ----------
         let labels = self.engine.config().tile_labels;
-        let tiles_h = if labels { TILES_LABELS_H } else { TILES_H };
-        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(col.width(), tiles_h));
         let filters: Vec<u8> = self.engine.config().filters.iter().filter(|f| f.visible).map(|f| f.cat).collect();
-        let (main, others) = filters.split_at(filters.len().min(7));
-        let (main, others) = (main.to_vec(), others.to_vec());
-        let more_tile = match draw_tiles(ui, tiles_rect, &main, &others, &self.cats, self.more_open, labels, p) {
-            TileClick::All => {
-                self.more_open = false;
-                self.click_chip(None, false);
-                None
-            }
-            TileClick::Cat(c, ctrl) => {
-                self.more_open = false;
-                self.click_chip(Some(c), ctrl);
-                None
-            }
-            TileClick::More(r) => {
-                self.more_open = !self.more_open;
-                Some(r)
-            }
-            TileClick::None(r) => Some(r),
-        };
+        let tiles_h = tiles_height(col.width(), filters.len() + 1, labels);
+        let tiles_rect = Rect::from_min_size(pos2(full.left(), top), vec2(col.width(), tiles_h));
+        match draw_tiles(ui, tiles_rect, &filters, &self.cats, labels, p) {
+            TileClick::All => self.click_chip(None, false),
+            TileClick::Cat(c, ctrl) => self.click_chip(Some(c), ctrl),
+            TileClick::None => {}
+        }
 
         // ---------- filters read from the query, as removable labels ----------
         if self.chip_cache.0 != self.query {
@@ -3844,21 +3823,6 @@ impl App {
             }
         }
 
-        // ---------- "Altro": the other file types ----------
-        if self.more_open {
-            if let Some(tile) = more_tile {
-                let others: Vec<u8> = others.clone();
-                if let Some(c) = draw_more_list(ui, full, tile, &others, &self.cats, p) {
-                    match c {
-                        Some((c, ctrl)) => {
-                            self.more_open = false;
-                            self.click_chip(Some(c), ctrl);
-                        }
-                        None => self.more_open = false,
-                    }
-                }
-            }
-        }
         if let Some((i, a)) = action {
             if self.renaming.as_ref().is_some_and(|(ri, _)| *ri != i) {
                 self.finish_rename(&ctx);
@@ -6169,55 +6133,75 @@ fn draw_icon(painter: &egui::Painter, r: Rect, c: u8, ext: &str, path: &str, is_
 }
 
 enum TileClick {
-    None(Rect),
+    None,
     /// "Tutti": no type filter.
     All,
     Cat(u8, bool),
-    /// The "Altro" tile, with its rectangle (the list opens under it).
-    More(Rect),
 }
 
-/// One row of small file-type tiles under the search box: "Tutti" first,
-/// then up to seven types with their real Windows icons, then "Altro" for
-/// the other types. Names under the icons only if `labels`; otherwise the
-/// name shows on hover.
-#[allow(clippy::too_many_arguments)]
-fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active: &[u8], more_open: bool, labels: bool, p: &Palette) -> TileClick {
-    // Slots: 0 = Tutti, 1..=n = types, last = Altro.
-    let n = main.len().min(7);
-    let slots = n + 2;
-    let pad = 14.0;
-    let gap = 6.0;
-    let th = area.height() - 12.0;
-    // As wide as the row allows, but never wider than tall plus a bit.
-    let tw = ((area.width() - 2.0 * pad - (slots as f32 - 1.0) * gap) / slots as f32).min(th * 1.25);
-    let row_w = slots as f32 * tw + (slots as f32 - 1.0) * gap;
-    let left = area.center().x - row_w / 2.0;
-    let mut out = TileClick::None(Rect::NOTHING);
-    let mut more_rect = Rect::NOTHING;
+/// Space between tiles, sideways and between rows.
+const TILE_GAP: f32 = 6.0;
+/// Margin on the left and right of the tile rows.
+const TILE_PAD: f32 = 14.0;
+
+/// How the type tiles fit in `width`: (rows, tiles per row, tile width).
+/// All tiles are always shown: when one row would make them too narrow,
+/// they wrap onto more rows, as evenly as possible.
+fn tile_grid(width: f32, tiles: usize, labels: bool) -> (usize, usize, f32) {
+    let th = if labels { TILES_LABELS_H } else { TILES_H } - 12.0;
+    // Wide enough for the icon (and, with names, for a short name).
+    let min_w = if labels { 50.0 } else { 34.0 };
+    let max_w = th * 1.25;
+    let avail = (width - 2.0 * TILE_PAD).max(min_w);
+    let tiles = tiles.max(1);
+    let mut rows = 1;
+    loop {
+        let per_row = tiles.div_ceil(rows);
+        let tw = (avail - (per_row as f32 - 1.0) * TILE_GAP) / per_row as f32;
+        if tw >= min_w || per_row == 1 {
+            return (rows, per_row, tw.min(max_w));
+        }
+        rows += 1;
+    }
+}
+
+/// Height of the tile area for `tiles` tiles in `width`.
+fn tiles_height(width: f32, tiles: usize, labels: bool) -> f32 {
+    let row = if labels { TILES_LABELS_H } else { TILES_H } - 12.0;
+    let (rows, _, _) = tile_grid(width, tiles, labels);
+    rows as f32 * row + (rows as f32 - 1.0) * TILE_GAP + 12.0
+}
+
+/// Small file-type tiles under the search box: "Tutti" first, then every
+/// visible type with its real Windows icon. Nothing is hidden behind a
+/// "more" button: in a narrow window the tiles wrap onto more rows. Names
+/// under the icons only if `labels`; otherwise the name shows on hover.
+fn draw_tiles(ui: &mut egui::Ui, area: Rect, types: &[u8], active: &[u8], labels: bool, p: &Palette) -> TileClick {
+    // Slots: 0 = Tutti, 1..=n = types.
+    let slots = types.len() + 1;
+    let th = if labels { TILES_LABELS_H } else { TILES_H } - 12.0;
+    let (_, per_row, tw) = tile_grid(area.width(), slots, labels);
+    let mut out = TileClick::None;
     let painter = ui.painter().clone();
     for i in 0..slots {
-        let r = Rect::from_min_size(pos2(left + i as f32 * (tw + gap), area.top() + 6.0), vec2(tw, th));
+        let (row, col) = (i / per_row, i % per_row);
+        // Each row is centred; the last one may hold fewer tiles.
+        let in_row = (slots - row * per_row).min(per_row);
+        let row_w = in_row as f32 * tw + (in_row as f32 - 1.0) * TILE_GAP;
+        let left = area.center().x - row_w / 2.0;
+        let r = Rect::from_min_size(
+            pos2(left + col as f32 * (tw + TILE_GAP), area.top() + 6.0 + row as f32 * (th + TILE_GAP)),
+            vec2(tw, th),
+        );
         let is_all = i == 0;
-        let is_more = i == slots - 1;
-        let cat = (!is_all && !is_more).then(|| main[i - 1]);
-        let on = if is_all {
-            active.is_empty() && !more_open
-        } else if is_more {
-            more_open || active.iter().any(|c| others.contains(c))
-        } else {
-            active.contains(&cat.unwrap())
+        let cat = (!is_all).then(|| types[i - 1]);
+        let on = match cat {
+            None => active.is_empty(),
+            Some(c) => active.contains(&c),
         };
-        let name = if is_all {
-            tr("Tutti").to_string()
-        } else if is_more {
-            // Show which other type is active, if one is.
-            match active.iter().find(|c| others.contains(c)) {
-                Some(c) => tr(cat::label(*c)).to_string(),
-                None => tr("Altro").to_string(),
-            }
-        } else {
-            tr(cat::label(cat.unwrap())).to_string()
+        let name = match cat {
+            None => tr("Tutti").to_string(),
+            Some(c) => tr(cat::label(c)).to_string(),
         };
         let resp = ui.interact(r, ui.scope_id().with(("tile", i)), Sense::click());
         // Screen readers: the tile's name and whether its filter is on.
@@ -6236,50 +6220,44 @@ fn draw_tiles(ui: &mut egui::Ui, area: Rect, main: &[u8], others: &[u8], active:
         let side = if labels { (th * 0.5).min(tw * 0.62) } else { (th * 0.6).min(tw * 0.66) };
         let cy = if labels { r.top() + th * 0.40 } else { r.center().y };
         let icon = Rect::from_center_size(pos2(r.center().x, cy), vec2(side, side));
-        if is_all {
-            // Four small squares: everything.
-            let q = side * 0.42;
-            let g = side * 0.12;
-            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let c = icon.center() + vec2(dx * (q + g) / 2.0, dy * (q + g) / 2.0);
-                painter.rect_filled(Rect::from_center_size(c, vec2(q, q)), CornerRadius::same(3), if on { p.accent } else { p.text2 });
+        match cat {
+            None => {
+                // Four small squares: everything.
+                let q = side * 0.42;
+                let g = side * 0.12;
+                for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    let c = icon.center() + vec2(dx * (q + g) / 2.0, dy * (q + g) / 2.0);
+                    painter.rect_filled(Rect::from_center_size(c, vec2(q, q)), CornerRadius::same(3), if on { p.accent } else { p.text2 });
+                }
             }
-        } else if is_more {
-            // Three dots in a circle, like "more" on iPhone.
-            painter.circle_filled(icon.center(), icon.width() * 0.48, p.chip_hover);
-            for k in -1..=1 {
-                painter.circle_filled(icon.center() + vec2(k as f32 * icon.width() * 0.22, 0.0), icon.width() * 0.07, p.text2);
+            Some(c) => {
+                let sample = sample_name(c);
+                draw_icon(&painter, icon, c, extension(sample), sample, c == cat::FOLDER);
             }
-            more_rect = r;
-        } else {
-            let c = cat.unwrap();
-            let sample = sample_name(c);
-            draw_icon(&painter, icon, c, extension(sample), sample, c == cat::FOLDER);
         }
-        let resp = if labels {
-            let font = FontId::new(10.5, if on { theme::bold() } else { FontFamily::Proportional });
-            painter.text(pos2(r.center().x, r.bottom() - th * 0.16), Align2::CENTER_CENTER, &name, font, if on { p.text } else { p.text2 });
-            resp
-        } else {
-            resp.on_hover_text(&name)
-        };
+        if labels {
+            let family = if on { theme::bold() } else { FontFamily::Proportional };
+            // Long names get a smaller font to fit the tile, down to 8.5 pt;
+            // past that they are cut to the tile, not drawn over the next one.
+            let fit = tw - 6.0;
+            let wide = painter.layout_no_wrap(name.clone(), FontId::new(10.5, family.clone()), p.text).size().x;
+            let size = if wide > fit { (10.5 * fit / wide).max(8.5) } else { 10.5 };
+            let font = FontId::new(size, family);
+            let clip = painter.with_clip_rect(r.shrink2(vec2(2.0, 0.0)));
+            clip.text(pos2(r.center().x, r.bottom() - th * 0.16), Align2::CENTER_CENTER, &name, font, if on { p.text } else { p.text2 });
+        }
+        let resp = resp.on_hover_text(&name);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() {
-            out = if is_all {
-                TileClick::All
-            } else if is_more {
-                TileClick::More(r)
-            } else {
-                TileClick::Cat(cat.unwrap(), ui.input(|i| i.modifiers.command))
+            out = match cat {
+                None => TileClick::All,
+                Some(c) => TileClick::Cat(c, ui.input(|i| i.modifiers.command)),
             };
         }
     }
-    match out {
-        TileClick::None(_) => TileClick::None(more_rect),
-        o => o,
-    }
+    out
 }
 
 /// A made-up file name whose Windows icon stands for the category.
@@ -6301,42 +6279,6 @@ fn sample_name(c: u8) -> &'static str {
         cat::APP => "x.exe",
         _ => "",
     }
-}
-
-/// The list under "Altro". Some(Some(..)) = a type picked, Some(None) = closed.
-#[allow(clippy::option_option)]
-fn draw_more_list(ui: &mut egui::Ui, full: Rect, tile: Rect, others: &[u8], active: &[u8], p: &Palette) -> Option<Option<(u8, bool)>> {
-    let row_h = 40.0;
-    let w = 220.0f32.min(full.width() - 28.0);
-    let h = row_h * others.len() as f32 + 12.0;
-    let left = (tile.right() - w).max(full.left() + 14.0);
-    let card = Rect::from_min_size(pos2(left, tile.bottom() + 6.0), vec2(w, h));
-    // Clicking anywhere else closes the list.
-    let shield = ui.interact(full, ui.scope_id().with("more-shield"), Sense::click());
-    let painter = ui.painter().clone();
-    painter.rect_filled(card.translate(vec2(0.0, 6.0)).expand(2.0), CornerRadius::same(16), Color32::from_black_alpha(60));
-    painter.rect_filled(card, CornerRadius::same(14), p.menu);
-    painter.rect_stroke(card, CornerRadius::same(14), Stroke::new(1.0, p.edge), StrokeKind::Inside);
-    let mut picked = None;
-    for (i, c) in others.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(card.left() + 6.0, card.top() + 6.0 + i as f32 * row_h), vec2(w - 12.0, row_h));
-        let resp = ui.interact(r, ui.scope_id().with(("more", i)), Sense::click());
-        let on = active.contains(c);
-        if on || resp.hovered() {
-            painter.rect_filled(r, CornerRadius::same(10), if on { p.accent_soft } else { p.chip_hover });
-        }
-        let icon = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(24.0, 24.0));
-        let sample = sample_name(*c);
-        draw_icon(&painter, icon, *c, extension(sample), sample, *c == cat::FOLDER);
-        painter.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, tr(cat::label(*c)), FontId::proportional(14.0), p.text);
-        if resp.clicked() {
-            picked = Some(Some((*c, ui.input(|i| i.modifiers.command))));
-        }
-    }
-    if picked.is_none() && shield.clicked() && !card.contains(shield.interact_pointer_pos().unwrap_or_default()) {
-        picked = Some(None);
-    }
-    picked
 }
 
 fn fit_rect(size: egui::Vec2, area: Rect) -> Rect {

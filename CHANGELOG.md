@@ -9,6 +9,10 @@ Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le
 - Se gli effetti di trasparenza di Windows sono disattivati, Scovo lo dice e offre il pulsante per aprire le impostazioni di Windows.
 - Con lo sfondo pieno Scovo non chiede più a Windows di sfocare lo sfondo.
 
+## 1.2.3 (17/12/2026)
+
+- Filtri: tutti i tipi sono visibili come icone sotto la ricerca, senza il pulsante "…" che nascondeva gli altri. Se la finestra è stretta le icone vanno a capo su più righe. Con i nomi attivi, quelli lunghi usano un carattere più piccolo per stare nell'icona.
+
 ## 1.2.2 (16/12/2026)
 
 - Barra del titolo: l'icona vera di Scovo (prima era tagliata) e spaziature regolari tra icona, nome, versione, schede e pulsanti.
