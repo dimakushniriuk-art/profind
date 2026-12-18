@@ -2,6 +2,20 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
+## 1.3.2 (18/12/2026)
+
+Stabilità: controllo di tutto il codice alla ricerca di cose che possono far chiudere Scovo.
+
+- Corretto: scrivere nella ricerca frasi come «ultimi 300000 anni» o «last 999999999999 days» chiudeva Scovo. Ora una data impossibile viene semplicemente ignorata.
+- Corretto: un PDF con pagine molto lunghe (scontrini, pagine web salvate come PDF, disegni a rotolo) o un'immagine enorme poteva chiudere Scovo nell'anteprima, perché superava la misura massima che la scheda grafica accetta. Ora l'immagine viene rimpicciolita prima. Vale anche per miniature, icone e video.
+- Corretto: un file RTF (o un'e-mail .msg con testo RTF) con una barra rovesciata prima di una lettera accentata bloccava l'anteprima per il resto della sessione e fermava l'indicizzazione del contenuto.
+- Un file danneggiato che manda in errore un lettore (PDF, Office, e-mail, archivi, font, modelli 3D…) ora fa solo mancare l'anteprima o il testo di quel file: prima poteva fermare per sempre le anteprime o l'indice del contenuto fino al riavvio.
+- L'indice del contenuto, la ricerca per significato e quella per foto non restano più «occupati» per sempre dopo un errore: cambiare le impostazioni non si blocca più in attesa.
+- Corretto: la ricerca di foto simili poteva fermarsi con percorsi che contengono lettere non latine (es. cirillico, giapponese).
+- La calcolatrice ignora le righe lunghissime incollate nella ricerca (prima poteva esaurire la memoria di lavoro e chiudere Scovo).
+- File di indice danneggiati non possono più chiedere una quantità enorme di memoria all'avvio.
+- Nuovi test automatici che provano migliaia di ricerche strane e file danneggiati.
+
 ## 1.3.1 (17/12/2026)
 
 - Copiare il testo dall'anteprima: selezione con il mouse e **Ctrl+C**, **Ctrl+A** per selezionare tutto (con il puntatore sull'anteprima), tasto destro con **Copia**, **Seleziona tutto** e **Copia tutto il testo**. Vale per testo, codice, file di configurazione, Markdown e tabelle (CSV, Excel, Access); per PDF e documenti Office "Copia tutto il testo" legge il testo del file.

@@ -103,7 +103,8 @@ impl Store {
         let u32_at = |i: usize| u32::from_le_bytes(buf[i..i + 4].try_into().unwrap()) as usize;
         let dim = u32_at(4);
         let count = u32_at(8);
-        let mut entries = HashMap::with_capacity(count);
+        // `count` comes from the file: a damaged one must not ask for terabytes.
+        let mut entries = HashMap::with_capacity(count.min(buf.len() / (12 + dim).max(1)));
         let mut i = 12;
         for _ in 0..count {
             if i + 4 > buf.len() {
@@ -295,6 +296,7 @@ impl Semantic {
         if self.busy.swap(true, Ordering::AcqRel) {
             return;
         }
+        let _busy = crate::throttle::ClearOnDrop(&self.busy);
         self.stop.store(false, Ordering::Relaxed);
         let known = content.known();
         {
@@ -350,7 +352,6 @@ impl Semantic {
         }
         self.results.lock().clear();
         self.generation.fetch_add(1, Ordering::Relaxed);
-        self.busy.store(false, Ordering::Release);
     }
 
     /// Results for `query` if already computed; otherwise starts computing

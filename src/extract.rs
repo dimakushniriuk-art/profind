@@ -35,6 +35,15 @@ pub fn supported(ext: &str, ocr: bool) -> bool {
 /// Extracts searchable text, or None if the file cannot be read. With `ocr`,
 /// images and PDFs without a text layer (scans) are read with Windows OCR.
 pub fn extract(path: &std::path::Path, ocr: bool) -> Option<String> {
+    // Reader libraries can panic on damaged files; one bad file must not
+    // stop the content index for every other file.
+    std::panic::catch_unwind(|| extract_inner(path, ocr)).unwrap_or_else(|_| {
+        crate::log::error(&format!("text extraction failed: {}", path.display()));
+        None
+    })
+}
+
+fn extract_inner(path: &std::path::Path, ocr: bool) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
     let text = match ext.as_str() {
         // A plugin for the extension comes first: the user added it on purpose.

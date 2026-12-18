@@ -10,6 +10,38 @@ use std::sync::Arc;
 
 /// What the preview panel shows: pictures (a photo, a thumbnail or the
 /// pages of a PDF, top to bottom) or text, both scrollable and zoomable.
+/// Shrinks an image that is larger than the graphics card accepts. egui
+/// stops the whole program on such a texture (a very tall PDF page, a huge
+/// thumbnail), so every texture goes through here first.
+pub fn fit_texture(img: egui::ColorImage, max: usize) -> egui::ColorImage {
+    let [w, h] = img.resolution();
+    if w == 0 || h == 0 {
+        return egui::ColorImage::new([1, 1], vec![egui::Color32::TRANSPARENT]);
+    }
+    let max = max.max(1);
+    if w <= max && h <= max {
+        return img;
+    }
+    let k = max as f64 / w.max(h) as f64;
+    let nw = ((w as f64 * k) as usize).clamp(1, max);
+    let nh = ((h as f64 * k) as usize).clamp(1, max);
+    let mut px = Vec::with_capacity(nw * nh);
+    for y in 0..nh {
+        let sy = (y * h / nh).min(h - 1);
+        for x in 0..nw {
+            let sx = (x * w / nw).min(w - 1);
+            px.push(img.pixels()[sy * w + sx]);
+        }
+    }
+    egui::ColorImage::new([nw, nh], px)
+}
+
+/// `ctx.load_texture`, made safe for any image size.
+pub fn load_texture(ctx: &egui::Context, name: impl Into<String>, img: egui::ColorImage, opts: egui::TextureOptions) -> egui::TextureHandle {
+    let max = ctx.input(|i| i.max_texture_side).max(1024);
+    ctx.load_texture(name, fit_texture(img, max), opts)
+}
+
 pub struct Preview {
     pub pages: Vec<egui::ColorImage>,
     pub text: Option<String>,
@@ -235,7 +267,16 @@ impl Previewer {
     }
 }
 
+/// A damaged file can make a reader library panic. Caught here, so the
+/// preview thread keeps running: the file just shows no preview.
 fn build(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
+    std::panic::catch_unwind(|| build_inner(path, px, pdf_pages_max)).unwrap_or_else(|_| {
+        crate::log::error(&format!("preview failed: {path}"));
+        Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false, rich: Default::default(), page_text: Vec::new(), loading: false }
+    })
+}
+
+fn build_inner(path: &str, px: u32, pdf_pages_max: u32) -> Preview {
     let meta = std::fs::metadata(path).ok();
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let mut out = Preview { pages: Vec::new(), text: None, mono: false, truncated: false, partial: false, rich: Default::default(), page_text: Vec::new(), loading: false };

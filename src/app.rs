@@ -1945,7 +1945,7 @@ impl App {
             .get_or_insert_with(|| {
                 let (rgba, w, h) = crate::icon_rgba();
                 let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                ctx.load_texture("app-icon", img, egui::TextureOptions::LINEAR)
+                crate::preview::load_texture(&ctx, "app-icon", img, egui::TextureOptions::LINEAR)
             })
             .id();
         let icon_r = Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 9.0), vec2(18.0, 18.0));
@@ -4188,7 +4188,7 @@ impl App {
             }
         }
         let opts = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
-        let tex: Vec<egui::TextureHandle> = pv.pages.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("preview{i}"), img.clone(), opts)).collect();
+        let tex: Vec<egui::TextureHandle> = pv.pages.iter().enumerate().map(|(i, img)| crate::preview::load_texture(ctx, format!("preview{i}"), img.clone(), opts)).collect();
         self.preview_tex = Some((id, tex.clone()));
         (tex, Some(pv))
     }
@@ -5258,8 +5258,8 @@ impl App {
         if let Some(pl) = &self.player {
             if let Some(img) = pl.take_frame(&mut self.player_seen) {
                 match &mut self.player_tex {
-                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                    None => self.player_tex = Some(ctx.load_texture("video-frame", img, egui::TextureOptions::LINEAR)),
+                    Some(t) => t.set(crate::preview::fit_texture(img, ctx.input(|i| i.max_texture_side).max(1024)), egui::TextureOptions::LINEAR),
+                    None => self.player_tex = Some(crate::preview::load_texture(ctx, "video-frame", img, egui::TextureOptions::LINEAR)),
                 }
             }
             if pl.playing() {

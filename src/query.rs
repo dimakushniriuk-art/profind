@@ -643,7 +643,7 @@ pub fn parse_size(v: &str) -> Option<(u64, u64)> {
         return Some((0, parse_bytes(x)?));
     }
     if let Some(x) = v.strip_prefix('>') {
-        return Some((parse_bytes(x)? + 1, u64::MAX));
+        return Some((parse_bytes(x)?.saturating_add(1), u64::MAX));
     }
     if let Some(x) = v.strip_prefix('<') {
         return Some((0, parse_bytes(x)?.saturating_sub(1)));

@@ -578,7 +578,7 @@ impl Engine {
                     }
                     if !e.is_deleted() && e.cat == crate::category::IMAGE {
                         let p = ix.full_path(i as u32);
-                        if p.len() > tdir.len() && p[..tdir.len()].eq_ignore_ascii_case(&tdir) {
+                        if p.len() > tdir.len() && p.as_bytes()[..tdir.len()].eq_ignore_ascii_case(tdir.as_bytes()) {
                             pics_near.push(p);
                         }
                     }

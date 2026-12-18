@@ -48,7 +48,7 @@ impl Thumbs {
                         }
                     };
                     let img = crate::preview::thumbnail(&path, PX);
-                    let tex = img.map(|i| ctx.load_texture(format!("thumb:{path}"), i, egui::TextureOptions::LINEAR));
+                    let tex = img.map(|i| crate::preview::load_texture(&ctx, format!("thumb:{path}"), i, egui::TextureOptions::LINEAR));
                     let mut g = st.lock();
                     g.busy.remove(&path);
                     g.done.insert(path.clone(), tex);

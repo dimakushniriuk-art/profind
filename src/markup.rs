@@ -132,6 +132,12 @@ pub fn rtf_text(rtf: &str) -> String {
     let mut uc_skip = 0usize;
     let mut i = 0;
     while i < b.len() {
+        // A damaged \'xx escape can stop halfway through a character:
+        // always restart on a whole one.
+        if !rtf.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
         let skipping = *skip_stack.last().unwrap_or(&false);
         match b[i] {
             b'{' => {
@@ -170,7 +176,9 @@ pub fn rtf_text(rtf: &str) -> String {
                             _ => {}
                         }
                     }
-                    i += 1;
+                    // Step over the whole character: a backslash before "è"
+                    // must not leave `i` in the middle of it.
+                    i += rtf[i..].chars().next().map_or(1, char::len_utf8);
                     continue;
                 }
                 let start = i;

@@ -62,7 +62,7 @@ pub fn open(letter: char) -> Result<crate::mft::Volume, OpenError> {
         Err(e) => {
             if matches!(e, OpenError::Other) && !pipe_alive(&pipe) {
                 // The helper is gone (e.g. closed by the user): start it again next time.
-                *PIPE.lock().unwrap() = None;
+                *PIPE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             Err(e)
         }
@@ -75,7 +75,7 @@ fn helper() -> Option<String> {
         return None;
     }
     // Held while starting, so drives opened in parallel share one helper.
-    let mut slot = PIPE.lock().unwrap();
+    let mut slot = PIPE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = slot.as_ref() {
         if pipe_alive(p) {
             return Some(p.clone());

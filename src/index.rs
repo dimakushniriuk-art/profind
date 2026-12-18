@@ -448,7 +448,7 @@ impl Index {
         let n = u64_of(take(8)?) as usize;
         let lower = take(n)?.to_vec();
         let count = u64_of(take(8)?) as usize;
-        let mut entries = Vec::with_capacity(count);
+        let mut entries = Vec::with_capacity(count.min(raw.len() / 19));
         for _ in 0..count {
             let b = take(19)?;
             let e = Entry {
@@ -468,13 +468,13 @@ impl Index {
             std::str::from_utf8(&names[e.name_off as usize..e.name_off as usize + e.name_len as usize]).ok()?;
             entries.push(e);
         }
-        let mut meta = Vec::with_capacity(count);
+        let mut meta = Vec::with_capacity(entries.len());
         for _ in 0..count {
             let b = take(16)?;
             meta.push(Meta { size: u64_of(&b[0..8]), mtime: u64_of(&b[8..16]) as i64 });
         }
         let nroots = u64_of(take(8)?) as usize;
-        let mut roots = Vec::with_capacity(nroots);
+        let mut roots = Vec::with_capacity(nroots.min(64));
         for _ in 0..nroots {
             let n = u64_of(take(8)?) as usize;
             roots.push(String::from_utf8(take(n)?.to_vec()).ok()?);
