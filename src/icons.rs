@@ -52,7 +52,7 @@ impl Icons {
             }
             while let Ok((key, path)) = rx.recv() {
                 let image = load(&key.id, &path, key.big);
-                let tex = image.map(|img| ctx.load_texture(format!("icon:{}:{}", key.id, key.big), img, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear))));
+                let tex = image.map(|img| crate::preview::load_texture(&ctx, format!("icon:{}:{}", key.id, key.big), img, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear))));
                 out.lock().insert(key, tex);
                 ctx.request_repaint();
             }

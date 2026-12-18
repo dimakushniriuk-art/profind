@@ -272,6 +272,7 @@ impl Vision {
         if self.busy.swap(true, Ordering::AcqRel) {
             return;
         }
+        let _busy = crate::throttle::ClearOnDrop(&self.busy);
         self.stop.store(false, Ordering::Relaxed);
         {
             let keep: std::collections::HashSet<&String> = images.iter().map(|(p, _)| p).collect();
@@ -325,7 +326,6 @@ impl Vision {
         }
         self.results.lock().clear();
         self.generation.fetch_add(1, Ordering::Relaxed);
-        self.busy.store(false, Ordering::Release);
     }
 
     /// Pictures matching `query`, if computed; otherwise starts the work

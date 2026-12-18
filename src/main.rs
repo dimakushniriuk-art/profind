@@ -66,6 +66,8 @@ mod shred;
 mod update;
 mod vision;
 mod walk;
+#[cfg(test)]
+mod robustness;
 
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 

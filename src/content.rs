@@ -254,7 +254,10 @@ impl Content {
             return;
         }
         self.stop.store(false, Ordering::Relaxed);
-        let result = self.refresh_inner(names, limits);
+        // Even if something panics, the index must not stay "busy" for ever
+        // (settings changes wait for it).
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.refresh_inner(names, limits)))
+            .unwrap_or_else(|_| Err(tantivy::TantivyError::InternalError("panic while indexing".into())));
         if let Err(e) = result {
             *self.last_error.write() = Some(e.to_string());
             crate::log::error(&format!("content index: {e}"));

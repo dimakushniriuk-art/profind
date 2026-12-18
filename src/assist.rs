@@ -200,7 +200,9 @@ pub fn calculate(q: &str) -> Option<f64> {
     let t = q.trim();
     let forced = t.starts_with('=');
     let t = t.trim_start_matches('=').trim();
-    if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit() || " .,+-*/^%()x×÷".contains(c)) {
+    // The parser is recursive: a very long pasted line of "-" or "(" could
+    // run out of stack. Real calculations are short.
+    if t.is_empty() || t.len() > 200 || !t.chars().all(|c| c.is_ascii_digit() || " .,+-*/^%()x×÷".contains(c)) {
         return None;
     }
     if !forced {

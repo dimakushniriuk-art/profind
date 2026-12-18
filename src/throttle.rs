@@ -111,3 +111,14 @@ pub fn on_battery() -> bool {
 fn cpu_percent() -> f64 {
     0.0
 }
+
+/// Sets a "busy" flag back to false when dropped, also when the work
+/// panics: otherwise the flag would stay on and everything waiting for it
+/// would wait for ever.
+pub struct ClearOnDrop<'a>(pub &'a std::sync::atomic::AtomicBool);
+
+impl Drop for ClearOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}

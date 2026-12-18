@@ -111,7 +111,11 @@ fn date_at(w: &[&str], today: NaiveDate) -> Option<((NaiveDate, NaiveDate), usiz
             Err(_) => (1, 2),
         };
         let unit = unit_days(get(used - 1))?;
-        return Some(((today - Duration::days(n * unit - 1), today), used));
+        // "ultimi 999999999 anni" must not crash: past the oldest date the
+        // calendar knows, the phrase is simply not a date.
+        let back = n.checked_mul(unit)?.checked_sub(1)?;
+        let start = Duration::try_days(back).and_then(|d| today.checked_sub_signed(d))?;
+        return Some(((start, today), used));
     }
     // "marzo", "marzo 2025"
     if let Some(m) = month(get(0)) {
@@ -394,3 +398,4 @@ mod tests {
         assert_eq!(rewrite("ext:pdf fattura", today), None);
     }
 }
+
