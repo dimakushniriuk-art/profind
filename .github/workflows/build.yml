@@ -114,7 +114,7 @@ jobs:
           $data = $false
           for ($i = 0; $i -lt 30 -and -not $data; $i++) {
             Start-Sleep -Seconds 1
-            $data = @(Get-ChildItem $dir -Force | Where-Object { $_.Name -ne 'Scovo.exe' }).Count -gt 0
+            $data = @(Get-ChildItem $dir -Force | Where-Object { $_.Name -like 'Scovo*' -and $_.Name -ne 'Scovo.exe' }).Count -gt 0
           }
           $second = Start-Process -FilePath $exe -PassThru
           $quit = $second.WaitForExit(20000)
