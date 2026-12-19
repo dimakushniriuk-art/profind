@@ -92,13 +92,24 @@ jobs:
       - name: Exe vero (istanza unica, dati accanto all'exe)
         if: success() || failure()
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           cargo build --locked
           $dir = Join-Path $env:RUNNER_TEMP "portatile"
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item target/debug/scovo.exe (Join-Path $dir "Scovo.exe")
           $exe = Join-Path $dir "Scovo.exe"
-          $first = Start-Process -FilePath $exe -PassThru
+          # The runner has no OpenGL 2 driver (Windows Server, no GPU): Mesa's
+          # software OpenGL next to the exe stands in for the graphics card.
+          try {
+            gh release download --repo pal1000/mesa-dist-win --pattern '*release-msvc.7z' --dir $env:RUNNER_TEMP --clobber
+            $z = Get-ChildItem $env:RUNNER_TEMP -Filter '*release-msvc.7z' | Select-Object -First 1
+            7z x $z.FullName "-o$env:RUNNER_TEMP\mesa" -y | Out-Null
+            Copy-Item "$env:RUNNER_TEMP\mesa\x64\*.dll" $dir
+            Write-Host "OpenGL software (Mesa): $($z.Name)"
+          } catch { Write-Host "Mesa non disponibile: $_" }
+          $first = Start-Process -FilePath $exe -PassThru -RedirectStandardError (Join-Path $env:RUNNER_TEMP "prima.txt")
           # The first copy writes its settings/log/index next to the exe.
           $data = $false
           for ($i = 0; $i -lt 30 -and -not $data; $i++) {
@@ -111,6 +122,7 @@ jobs:
           Write-Host "prima copia: in esecuzione=$alive$(if ($first.HasExited) { ", codice uscita $($first.ExitCode)" })"
           Write-Host "seconda copia: uscita da sola=$quit$(if ($quit) { ", codice $($second.ExitCode)" })"
           Write-Host "accanto all'exe:"; Get-ChildItem $dir -Force -Recurse | ForEach-Object { Write-Host "  $($_.FullName)" }
+          Write-Host "--- errori della prima copia"; Get-Content (Join-Path $env:RUNNER_TEMP "prima.txt") -Tail 40 -ErrorAction SilentlyContinue
           Get-ChildItem $dir -Filter *.log -Recurse | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName -Tail 40 }
           Stop-Process -Id $first.Id -Force -ErrorAction SilentlyContinue
           if (-not $quit) { Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue }
