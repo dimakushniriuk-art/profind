@@ -510,10 +510,8 @@ pub(crate) fn pdf_pages(path: &str, max: u32) -> (Vec<egui::ColorImage>, bool) {
         Ok((pages, count > max))
     };
     // In a short-lived thread of its own (multithreaded apartment): the
-    // preview thread is single-threaded (STA) and lives until Scovo closes, and
-    // the PDF engine's objects left there made the process end with an error
-    // (0xc000000d) when closing. Waiting on async WinRT calls from an STA is
-    // also not allowed.
+    // preview thread is single-threaded (STA), and blocking on async WinRT
+    // calls there is not allowed.
     std::thread::scope(|s| {
         s.spawn(|| {
             use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
