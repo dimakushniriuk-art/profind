@@ -2321,7 +2321,7 @@ fn collaudo_15_dopo_una_chiusura_anomala() {
 
 #[test]
 #[ignore]
-fn collaudo_09_pdf_e_immagini_enormi() {
+fn collaudo_09_pdf() {
     let mut b = Banco::new("pdf", Opts::default());
     let text = crate::extract::extract(&b.files.join("verbale.pdf"), false).unwrap_or_default();
     b.voce(
@@ -2349,6 +2349,13 @@ fn collaudo_09_pdf_e_immagini_enormi() {
             ),
         );
     }
+}
+
+/// Apart from the PDF one, so a fault while closing points at one of the two.
+#[test]
+#[ignore]
+fn collaudo_09_immagine_altissima() {
+    let mut b = Banco::new("altissima", Opts::default());
     b.cerca("scontrino");
     b.open_preview("scontrino.png");
     b.wait_for("immagine", |a| a.preview_tex.is_some(), 8.0);
