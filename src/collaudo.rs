@@ -1582,13 +1582,6 @@ fn collaudo_09_anteprime() {
             "9.16-anteprima-eml",
         ),
         (
-            "9.24",
-            "programma",
-            "programma.exe",
-            "Doppio clic per aprire",
-            "9.24-senza-anteprima",
-        ),
-        (
             "9.15",
             "documento",
             "documento.rtf",
@@ -1602,6 +1595,30 @@ fn collaudo_09_anteprime() {
         b.shot(shot);
         b.voce(id, ok, format!("{name}: si vede «{want}»"));
     }
+    // A file with no preview: Windows draws its icon as a picture, elsewhere
+    // the panel says so. Either way no endless «Preparo l'anteprima…».
+    b.cerca("programma");
+    b.open_preview("programma.exe");
+    let t = std::time::Instant::now();
+    let mut how = "";
+    while t.elapsed().as_secs_f32() < 8.0 {
+        b.h.run_steps(1);
+        if b.sees("Doppio clic per aprire") {
+            how = "testo «Doppio clic per aprire»";
+            break;
+        }
+        if b.h.state().preview_tex.is_some() && !b.sees("Preparo l'anteprima") {
+            how = "icona del file";
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    b.shot("9.24-senza-anteprima");
+    b.voce(
+        "9.24",
+        !how.is_empty(),
+        format!("programma.exe: {}", if how.is_empty() { "resta in attesa" } else { how }),
+    );
     // After the RTF with «\è»: the next previews still work (no stuck thread).
     b.cerca("fattura");
     b.open_preview("fattura 2024 marzo.txt");
@@ -2285,10 +2302,16 @@ fn collaudo_09_pdf_e_immagini_enormi() {
         // Pages drawn by the PDF engine of Windows, opened at the page with the word.
         let page = b.wait_sees("Pagina 3", 10.0);
         b.shot("9.06-pdf-alla-pagina-della-parola");
+        let seen: Vec<String> = b
+            .texts()
+            .into_iter()
+            .map(|(t, _)| t)
+            .filter(|t| t.contains("Pagina"))
+            .collect();
         b.voce(
             "9.06",
             page,
-            "il PDF si apre alla pagina 3, dove c'è la parola cercata",
+            format!("il PDF si apre alla pagina 3, dove c'è la parola cercata (contatore: {seen:?})"),
         );
     }
     b.cerca("scontrino");

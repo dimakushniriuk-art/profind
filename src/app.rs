@@ -4424,7 +4424,9 @@ impl App {
                 counter = Some(format!("{} {} / {hits_n}", tr("Pagina"), matches[self.pv_hit] + 1));
             } else if tex.len() > 1 {
                 let y = out.state.clamped_offset().y + out.inner_rect.height() * 0.3;
-                let page = tops.iter().rposition(|&t| t <= y).unwrap_or(0) + 1;
+                // Scrolled to the end: the last page, even if it is short.
+                let at_end = out.state.clamped_offset().y >= (out.content_size.y - out.inner_rect.height()).max(0.0) - 1.0 && out.content_size.y > out.inner_rect.height();
+                let page = if at_end { tops.len() } else { tops.iter().rposition(|&t| t <= y).unwrap_or(0) + 1 };
                 let total = if truncated { format!("{}+", tex.len()) } else { tex.len().to_string() };
                 counter = Some(format!("{} {page} {} {total}", tr("Pagina"), tr("di")));
             }
