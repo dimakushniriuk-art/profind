@@ -231,10 +231,13 @@ struct Banco {
 impl Banco {
     fn new(name: &'static str, o: Opts) -> Banco {
         let lock = LOCK.lock();
-        // Results of an earlier run go away once per run.
+        // Results of an earlier run go away once per run (not when CI runs
+        // each test in its own process and keeps adding to one report).
         static FRESH: std::sync::Once = std::sync::Once::new();
         FRESH.call_once(|| {
-            let _ = std::fs::remove_dir_all(out_dir());
+            if std::env::var_os("SCOVO_COLLAUDO_KEEP").is_none() {
+                let _ = std::fs::remove_dir_all(out_dir());
+            }
         });
         let base = base_dir();
         crate::config::TEST_DIR.get_or_init(|| base.join("dati"));
@@ -307,6 +310,19 @@ impl Banco {
         }
         eprintln!("[collaudo] attesa scaduta: {what}");
         false
+    }
+
+    /// Runs frames until something on disk is true, at most `secs` seconds.
+    fn wait_disk(&mut self, secs: f32, cond: impl Fn() -> bool) -> bool {
+        let t = std::time::Instant::now();
+        while t.elapsed().as_secs_f32() < secs {
+            self.h.run_steps(1);
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        cond()
     }
 
     /// Records the result of one line of the sheet; the test fails at the
@@ -574,18 +590,28 @@ fn append(path: &Path, text: &str) {
 
 fn write_report() {
     let v = VOCI.lock();
-    let mut s = String::from("| Voce | Esito | Prova |\n|---|---|---|\n");
-    let mut rows: Vec<_> = v.0.iter().collect();
-    rows.sort_by_key(|a| natural_key(&a.0));
-    for (id, ok, d) in rows {
-        s.push_str(&format!(
-            "| {id} | {} | {} |\n",
+    let head = "| Voce | Esito | Prova |\n|---|---|---|\n";
+    let file = out_dir().join("voci.md");
+    // Rows already there from other test processes of the same run.
+    let mut rows: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
+        .skip(2)
+        .filter(|l| l.starts_with("| "))
+        .map(str::to_owned)
+        .collect();
+    for (id, ok, d) in v.0.iter() {
+        rows.push(format!(
+            "| {id} | {} | {} |",
             if *ok { "OK" } else { "**KO**" },
             d.replace('|', "/")
         ));
     }
+    rows.sort_by_key(|r| natural_key(r.split('|').nth(1).unwrap_or("")));
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|r| seen.insert(r.clone()));
     let _ = std::fs::create_dir_all(out_dir());
-    let _ = std::fs::write(out_dir().join("voci.md"), s);
+    let _ = std::fs::write(file, format!("{head}{}\n", rows.join("\n")));
 }
 
 fn natural_key(id: &str) -> Vec<u32> {
@@ -1433,8 +1459,9 @@ fn collaudo_08_operazioni_sui_file() {
     let asks = b.has("Elimina per sempre") && b.has("Annulla");
     b.shot("8.14-elimina-in-modo-sicuro");
     b.click("Elimina per sempre");
-    b.wait_for("eliminazione", |_| true, 0.5);
-    let gone = !b.files.join("rotta.png").exists();
+    // Overwritten, then removed, in the background: give it time (antivirus).
+    let target = b.files.join("rotta.png");
+    let gone = b.wait_disk(10.0, || !target.exists());
     b.voce(
         "8.14",
         asks && gone,
@@ -1444,15 +1471,17 @@ fn collaudo_08_operazioni_sui_file() {
     b.cerca("dati");
     b.select("dati.csv");
     b.keys(Modifiers::COMMAND | Modifiers::SHIFT, egui::Key::Z);
-    b.wait_for("zip", |_| false, 1.0);
-    let zipped = std::fs::read_dir(&b.files)
-        .map(|d| {
-            d.flatten().any(|e| {
-                e.file_name().to_string_lossy().starts_with("dati")
-                    && e.file_name().to_string_lossy().ends_with(".zip")
+    let dir = b.files.clone();
+    let zipped = b.wait_disk(10.0, || {
+        std::fs::read_dir(&dir)
+            .map(|d| {
+                d.flatten().any(|e| {
+                    e.file_name().to_string_lossy().starts_with("dati")
+                        && e.file_name().to_string_lossy().ends_with(".zip")
+                })
             })
-        })
-        .unwrap_or(false);
+            .unwrap_or(false)
+    });
     b.voce(
         "8.08",
         zipped,
@@ -1463,12 +1492,9 @@ fn collaudo_08_operazioni_sui_file() {
         b.cerca("Отчёт");
         b.select("Отчёт.txt");
         b.keys(Modifiers::SHIFT, egui::Key::Delete);
-        b.wait_for("cestino", |_| false, 1.5);
-        b.voce(
-            "8.15",
-            !b.files.join("Отчёт.txt").exists(),
-            "Shift+Canc sposta il file nel cestino",
-        );
+        let target = b.files.join("Отчёт.txt");
+        let gone = b.wait_disk(10.0, || !target.exists());
+        b.voce("8.15", gone, "Shift+Canc sposta il file nel cestino");
     }
 }
 
@@ -1617,7 +1643,14 @@ fn collaudo_09_anteprime() {
     b.voce(
         "9.24",
         !how.is_empty(),
-        format!("programma.exe: {}", if how.is_empty() { "resta in attesa" } else { how }),
+        format!(
+            "programma.exe: {}",
+            if how.is_empty() {
+                "resta in attesa"
+            } else {
+                how
+            }
+        ),
     );
     // After the RTF with «\è»: the next previews still work (no stuck thread).
     b.cerca("fattura");
@@ -2311,7 +2344,9 @@ fn collaudo_09_pdf_e_immagini_enormi() {
         b.voce(
             "9.06",
             page,
-            format!("il PDF si apre alla pagina 3, dove c'è la parola cercata (contatore: {seen:?})"),
+            format!(
+                "il PDF si apre alla pagina 3, dove c'è la parola cercata (contatore: {seen:?})"
+            ),
         );
     }
     b.cerca("scontrino");
