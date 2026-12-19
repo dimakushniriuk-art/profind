@@ -204,6 +204,8 @@ struct Opts {
     lang: Language,
     welcome: bool,
     tweak: fn(&mut Config),
+    /// false: no wgpu renderer, so no screenshots (the checks still run).
+    shots: bool,
 }
 
 impl Default for Opts {
@@ -214,6 +216,7 @@ impl Default for Opts {
             lang: Language::It,
             welcome: false,
             tweak: |_| {},
+            shots: true,
         }
     }
 }
@@ -269,9 +272,11 @@ impl Banco {
             .with_max_steps(400);
         // Screenshots need a wgpu adapter (WARP on Windows, lavapipe on
         // Linux); without one the checks still run, only the pictures are missing.
-        match std::panic::catch_unwind(egui_kittest::wgpu::WgpuTestRenderer::new) {
-            Ok(r) => builder = builder.renderer(r),
-            Err(_) => eprintln!("[collaudo] nessun adattatore grafico: niente schermate"),
+        if o.shots {
+            match std::panic::catch_unwind(egui_kittest::wgpu::WgpuTestRenderer::new) {
+                Ok(r) => builder = builder.renderer(r),
+                Err(_) => eprintln!("[collaudo] nessun adattatore grafico: niente schermate"),
+            }
         }
         let h = builder.build_eframe(move |cc| App::new(cc, engine, false));
         let clip = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
@@ -2321,8 +2326,18 @@ fn collaudo_15_dopo_una_chiusura_anomala() {
 
 #[test]
 #[ignore]
-fn collaudo_09_pdf_e_immagini_enormi() {
-    let mut b = Banco::new("pdf", Opts::default());
+fn collaudo_09_pdf() {
+    // On Windows the PDF engine (Direct3D) and the screenshot renderer
+    // (Direct3D 12 on WARP) in one test process end it with 0xc000000d while
+    // closing: Scovo itself draws with OpenGL, so this test runs without
+    // screenshots there.
+    let mut b = Banco::new(
+        "pdf",
+        Opts {
+            shots: !cfg!(windows),
+            ..Opts::default()
+        },
+    );
     let text = crate::extract::extract(&b.files.join("verbale.pdf"), false).unwrap_or_default();
     b.voce(
         "4.12",
@@ -2349,6 +2364,13 @@ fn collaudo_09_pdf_e_immagini_enormi() {
             ),
         );
     }
+}
+
+/// Apart from the PDF one, so a fault while closing points at one of the two.
+#[test]
+#[ignore]
+fn collaudo_09_immagine_altissima() {
+    let mut b = Banco::new("altissima", Opts::default());
     b.cerca("scontrino");
     b.open_preview("scontrino.png");
     b.wait_for("immagine", |a| a.preview_tex.is_some(), 8.0);
