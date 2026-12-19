@@ -10,6 +10,7 @@ Collaudo automatico: l'interfaccia viene provata da sola, come farebbe una perso
 - Corretto: nel primo avvio, «Scelgo io le cartelle» non permetteva di scrivere il percorso a mano: la tastiera tornava sempre alla casella di ricerca.
 - Corretto: con due file selezionati e la finestra stretta, il pulsante **Confronta** finiva sotto «…» e «×» e non si poteva cliccare. Ora i pulsanti che non ci stanno vanno nel menu «…».
 - Corretto: in inglese i nomi dei tasti restavano in italiano (Invio, Canc, Spazio, Pag↑, clic, Frecce…) nel menu del tasto destro, nella riga dei tasti utili, nella guida F1, nelle azioni Ctrl+K e nel riquadro di Ctrl tenuto premuto.
+- Corretto: nell'anteprima di un PDF, arrivati in fondo il contatore indicava la penultima pagina invece dell'ultima, quando l'ultima pagina era più corta del pannello.
 
 ## 1.3.2 (18/12/2026)
 
