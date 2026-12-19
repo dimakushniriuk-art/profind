@@ -39,6 +39,52 @@ fn system_is_italian() -> bool {
     std::env::var("LANG").map(|l| l.starts_with("it")).unwrap_or(true)
 }
 
+/// Key names in a shortcut ("Ctrl+Invio", "Shift+Canc") in the current
+/// language: Enter, Del, Space… in English.
+pub fn keys(s: &str) -> String {
+    if !is_english() {
+        return s.to_string();
+    }
+    keys_en(s)
+}
+
+fn keys_en(s: &str) -> String {
+    const NAMES: &[(&str, &str)] = &[
+        ("Invio", "Enter"),
+        ("Canc", "Del"),
+        ("Spazio", "Space"),
+        ("Pag↑", "PgUp"),
+        ("Pag↓", "PgDn"),
+        ("clic", "click"),
+        ("Frecce", "Arrows"),
+        ("Destra", "Right"),
+        ("Sinistra", "Left"),
+    ];
+    let mut out = String::with_capacity(s.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        out.push_str(NAMES.iter().find(|(it, _)| *it == word.as_str()).map(|(_, en)| *en).unwrap_or(word));
+        word.clear();
+    };
+    for c in s.chars() {
+        if c.is_alphanumeric() || c == '↑' || c == '↓' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// Italian texts that have an English translation (tests: no Italian left
+/// on screen in English).
+#[cfg(test)]
+pub fn translated() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EN.iter().copied().filter(|(it, en)| it != en)
+}
+
 const EN: &[(&str, &str)] = &[
     ("Da:", "From:"),
     ("A:", "To:"),
@@ -827,6 +873,14 @@ const EN: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_names_in_english() {
+        assert_eq!(super::keys_en("Ctrl+Shift+Canc"), "Ctrl+Shift+Del");
+        assert_eq!(super::keys_en("↑ ↓ · Pag↑ Pag↓"), "↑ ↓ · PgUp PgDn");
+        assert_eq!(super::keys_en("Invio · doppio clic"), "Enter · doppio click");
+        assert_eq!(super::keys_en("Esc"), "Esc");
+    }
+
     use super::*;
     #[test]
     fn translates_and_falls_back() {

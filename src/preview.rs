@@ -479,7 +479,7 @@ pub(crate) fn thumbnail(path: &str, px: u32) -> Option<egui::ColorImage> {
 
 /// Renders the first pages of a PDF with the PDF engine built into Windows.
 #[cfg(windows)]
-fn pdf_pages(path: &str, max: u32) -> (Vec<egui::ColorImage>, bool) {
+pub(crate) fn pdf_pages(path: &str, max: u32) -> (Vec<egui::ColorImage>, bool) {
     use windows::core::HSTRING;
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
     use windows::Storage::StorageFile;
@@ -526,6 +526,6 @@ fn pdf_page_text(path: &str) -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn pdf_pages(_: &str, _: u32) -> (Vec<egui::ColorImage>, bool) {
+pub(crate) fn pdf_pages(_: &str, _: u32) -> (Vec<egui::ColorImage>, bool) {
     (Vec::new(), false)
 }

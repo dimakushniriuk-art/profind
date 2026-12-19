@@ -33,6 +33,90 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  # Collaudo automatico (come Playwright per il web): l'interfaccia vera di
+  # Scovo gira senza finestra, con clic e tasti simulati (egui_kittest), più
+  # le parti native di Windows (appunti, cestino, registro, motore PDF) e
+  # l'exe vero avviato due volte. Ogni controllo porta il numero della voce
+  # della scheda di collaudo. Nell'artifact "collaudo": voci.md (esito per
+  # voce), schermate/ (una per schermata) e, rispetto all'ultima build di
+  # main, differenze.md e differenze/ (in rosso i pixel cambiati).
+  collaudo:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: collaudo
+      - name: Schermate di riferimento (ultima build di main)
+        if: github.ref != 'refs/heads/main'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ids = gh run list --repo $env:GITHUB_REPOSITORY --workflow build.yml --branch main --limit 10 --json databaseId,status --jq '.[] | select(.status == "completed") | .databaseId'
+          foreach ($id in $ids) {
+            gh run download $id --repo $env:GITHUB_REPOSITORY --name collaudo --dir riferimenti 2>$null
+            if (Test-Path riferimenti/schermate) { break }
+          }
+          if (Test-Path riferimenti/schermate) {
+            "SCOVO_RIFERIMENTI=$PWD\riferimenti\schermate" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          } else {
+            "Nessuna schermata di riferimento da main: questa run fa da prima base."
+          }
+      - name: Collaudo dell'interfaccia e delle parti native
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test --locked -- --ignored collaudo_ --test-threads=1 2>&1 | ForEach-Object { "$_" } | Tee-Object collaudo.txt
+          $code = $LASTEXITCODE
+          $voci = Get-Content target/collaudo/voci.md -Raw -ErrorAction SilentlyContinue
+          $ok = ([regex]::Matches($voci, '\| OK \|')).Count
+          $ko = ([regex]::Matches($voci, '\*\*KO\*\*')).Count
+          $tests = Select-String -Path collaudo.txt -Pattern '^test .* \.\.\. (ok|FAILED)$' | ForEach-Object { $_.Line }
+          "## Collaudo automatico`n`nControlli: $ok OK, $ko KO`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if (Test-Path target/collaudo/differenze.md) {
+            "### Schermate da guardare (rispetto a main)`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+            Get-Content target/collaudo/differenze.md -Raw | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          }
+          "### Esito per voce della scheda`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $voci | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          "``````n$($tests -join "`n")`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          exit $code
+      # 2.04 e 1.06 con l'exe vero: una seconda copia non parte, e la copia
+      # portatile tiene i dati accanto all'exe.
+      - name: Exe vero (istanza unica, dati accanto all'exe)
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          cargo build --locked
+          $dir = Join-Path $env:RUNNER_TEMP "portatile"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/debug/scovo.exe (Join-Path $dir "Scovo.exe")
+          $exe = Join-Path $dir "Scovo.exe"
+          $first = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 10
+          $second = Start-Process -FilePath $exe -PassThru
+          $quit = $second.WaitForExit(15000)
+          $alive = -not $first.HasExited
+          $data = Test-Path (Join-Path $dir "Scovo-data")
+          Stop-Process -Id $first.Id -Force -ErrorAction SilentlyContinue
+          $rows = "| 2.04 | $(if ($quit -and $alive) { 'OK' } else { '**KO**' }) | exe vero: la seconda copia esce da sola ($quit), la prima resta aperta ($alive) |`n"
+          $rows += "| 1.06 | $(if ($data) { 'OK' } else { '**KO**' }) | exe vero: Scovo-data creata accanto all'exe ($data) |`n"
+          "### Exe vero`n`n| Voce | Esito | Prova |`n|---|---|---|`n$rows" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $rows | Out-File -Append -Encoding utf8 target/collaudo/voci.md
+          if (-not ($quit -and $alive -and $data)) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: collaudo
+          path: target/collaudo
+          if-no-files-found: warn
+
   # Velocità e memoria con un indice di 1 milione di file: fallisce se una
   # modifica rende Scovo molto più lento. I tempi finiscono nel riepilogo.
   perf:

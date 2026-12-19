@@ -278,9 +278,18 @@ impl Default for Config {
     }
 }
 
+/// Tests only: a private folder for settings and indexes, so a test run
+/// never touches the ones next to the test program.
+#[cfg(test)]
+pub static TEST_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 impl Config {
     pub fn path() -> PathBuf {
         let name = "Scovo.toml";
+        #[cfg(test)]
+        if let Some(dir) = TEST_DIR.get() {
+            return dir.join(name);
+        }
         if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
             let candidate = dir.join(name);
             if candidate.exists() || is_writable(&dir) {
