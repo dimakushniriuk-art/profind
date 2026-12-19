@@ -231,10 +231,13 @@ struct Banco {
 impl Banco {
     fn new(name: &'static str, o: Opts) -> Banco {
         let lock = LOCK.lock();
-        // Results of an earlier run go away once per run.
+        // Results of an earlier run go away once per run (not when CI runs
+        // each test in its own process and keeps adding to one report).
         static FRESH: std::sync::Once = std::sync::Once::new();
         FRESH.call_once(|| {
-            let _ = std::fs::remove_dir_all(out_dir());
+            if std::env::var_os("SCOVO_COLLAUDO_KEEP").is_none() {
+                let _ = std::fs::remove_dir_all(out_dir());
+            }
         });
         let base = base_dir();
         crate::config::TEST_DIR.get_or_init(|| base.join("dati"));
@@ -587,18 +590,28 @@ fn append(path: &Path, text: &str) {
 
 fn write_report() {
     let v = VOCI.lock();
-    let mut s = String::from("| Voce | Esito | Prova |\n|---|---|---|\n");
-    let mut rows: Vec<_> = v.0.iter().collect();
-    rows.sort_by_key(|a| natural_key(&a.0));
-    for (id, ok, d) in rows {
-        s.push_str(&format!(
-            "| {id} | {} | {} |\n",
+    let head = "| Voce | Esito | Prova |\n|---|---|---|\n";
+    let file = out_dir().join("voci.md");
+    // Rows already there from other test processes of the same run.
+    let mut rows: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
+        .skip(2)
+        .filter(|l| l.starts_with("| "))
+        .map(str::to_owned)
+        .collect();
+    for (id, ok, d) in v.0.iter() {
+        rows.push(format!(
+            "| {id} | {} | {} |",
             if *ok { "OK" } else { "**KO**" },
             d.replace('|', "/")
         ));
     }
+    rows.sort_by_key(|r| natural_key(r.split('|').nth(1).unwrap_or("")));
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|r| seen.insert(r.clone()));
     let _ = std::fs::create_dir_all(out_dir());
-    let _ = std::fs::write(out_dir().join("voci.md"), s);
+    let _ = std::fs::write(file, format!("{head}{}\n", rows.join("\n")));
 }
 
 fn natural_key(id: &str) -> Vec<u32> {

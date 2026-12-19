@@ -72,8 +72,25 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          cargo test --locked -- --ignored collaudo_ --test-threads=1 2>&1 | ForEach-Object { "$_" } | Tee-Object collaudo.txt
-          $code = $LASTEXITCODE
+          # One process per test: a crash (even while closing) points at its test.
+          cargo test --locked --no-run 2>&1 | ForEach-Object { "$_" }
+          $names = cargo test --locked -- --ignored --list collaudo_ 2>$null | Where-Object { $_ -match ': test$' } | ForEach-Object { $_ -replace ': test$', '' }
+          $code = 0
+          $crashed = @()
+          Remove-Item collaudo.txt -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force target/collaudo -ErrorAction SilentlyContinue
+          $env:SCOVO_COLLAUDO_KEEP = '1'
+          foreach ($n in $names) {
+            $o = cargo test --locked -- --ignored --exact $n --test-threads=1 2>&1 | ForEach-Object { "$_" }
+            $o | Add-Content collaudo.txt
+            $o | Write-Host
+            if ($LASTEXITCODE -ne 0) {
+              $code = 1
+              if (($o -join "`n") -match 'exit code: 0x') { $crashed += $n }
+            }
+          }
+          Write-Host "Test eseguiti: $($names.Count)"
+          if ($crashed.Count) { Write-Host "Processo terminato in modo anomalo dopo: $($crashed -join ', ')" }
           $voci = Get-Content target/collaudo/voci.md -Raw -ErrorAction SilentlyContinue
           $ok = ([regex]::Matches($voci, '\| OK \|')).Count
           $ko = ([regex]::Matches($voci, '\*\*KO\*\*')).Count
