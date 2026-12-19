@@ -552,8 +552,9 @@ pub struct App {
     update_state: Arc<Mutex<Option<String>>>,
     /// Result of the "Cerca aggiornamenti" button.
     update_check: Arc<Mutex<UpdateCheck>>,
+    /// Hotkeys and the tray icon; None without a real window (interface tests).
     #[cfg(windows)]
-    os: crate::os_ui::OsUi,
+    os: Option<crate::os_ui::OsUi>,
 }
 
 impl App {
@@ -577,9 +578,14 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         engine.rebuild(move |_| ctx.request_repaint());
 
-        let s = shared.clone();
-        platform::on_double_ctrl(move || s.toggle());
-        platform::set_double_tap(&cfg.hotkey);
+        // No real window: interface tests (egui_kittest). Nothing system-wide
+        // is installed then (keyboard hook, hotkey, tray icon).
+        let headless = cfg!(windows) && hwnd == 0;
+        if !headless {
+            let s = shared.clone();
+            platform::on_double_ctrl(move || s.toggle());
+            platform::set_double_tap(&cfg.hotkey);
+        }
 
         if start_hidden {
             platform::hide(hwnd);
@@ -600,7 +606,7 @@ impl App {
         let custom_hotkey = if cfg.hotkey.starts_with("double-") { String::new() } else { cfg.hotkey.clone() };
         let mut app = App {
             #[cfg(windows)]
-            os: crate::os_ui::OsUi::new(shared.clone(), engine.clone(), &cfg.hotkey),
+            os: (!headless).then(|| crate::os_ui::OsUi::new(shared.clone(), engine.clone(), &cfg.hotkey)),
             engine,
             shared,
             view,
@@ -1505,7 +1511,7 @@ impl App {
             for (k, (key, what)) in HINTS.iter().enumerate() {
                 let x = card.left() + 16.0 + (k % 2) as f32 * colw;
                 let y = card.top() + 36.0 + (k / 2) as f32 * 26.0;
-                let g = painter.layout_no_wrap(tr(key).to_string(), FontId::new(12.5, theme::bold()), p.text);
+                let g = painter.layout_no_wrap(crate::i18n::keys(tr(key)), FontId::new(12.5, theme::bold()), p.text);
                 let kr = Rect::from_min_size(pos2(x, y), vec2(g.size().x.max(14.0) + 10.0, 20.0));
                 painter.rect_filled(kr, CornerRadius::same(5), p.chip_hover);
                 painter.galley(kr.center() - g.size() / 2.0, g, p.text);
@@ -2296,7 +2302,7 @@ impl App {
                         ui.label(RichText::new(tr(title)).strong().size(13.0).color(p.text2));
                         egui::Grid::new(*title).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                             for (keys, what) in *rows {
-                                ui.label(RichText::new(*keys).monospace().size(12.5).color(p.accent));
+                                ui.label(RichText::new(crate::i18n::keys(tr(keys))).monospace().size(12.5).color(p.accent));
                                 ui.label(RichText::new(tr(what)).size(13.0));
                                 ui.end_row();
                             }
@@ -3343,7 +3349,7 @@ impl App {
                 ui.set_min_width(200.0);
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                     let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, on: bool, what: crate::copy::MenuPick| {
-                        let b = egui::Button::new(label).shortcut_text(keys).frame(false);
+                        let b = egui::Button::new(label).shortcut_text(crate::i18n::keys(keys)).frame(false);
                         if ui.add_enabled(on, b).clicked() {
                             pick = Some(what);
                         }
@@ -3479,7 +3485,9 @@ impl App {
             }
             select_all(&ctx, edit.id, &self.query);
         }
-        if !edit.has_focus() && self.renaming.is_none() && self.palette.is_none() && self.tag_edit.is_none() && self.pv_find.is_none() {
+        // Not during the welcome: its folder box must keep the keyboard.
+        let welcome = self.engine.config().autostart.is_none();
+        if !edit.has_focus() && !welcome && self.renaming.is_none() && self.palette.is_none() && self.tag_edit.is_none() && self.pv_find.is_none() {
             edit.request_focus();
         }
         if edit.changed() {
@@ -3637,25 +3645,48 @@ impl App {
             child.spacing_mut().item_spacing.x = 4.0;
             child.label(RichText::new(format!("{}", self.marked.len())).strong().color(p.accent));
             let mut act = None;
-            for (label, a) in [
+            let mut buttons = vec![
                 (tr("Copia"), RowAction::CopyFile),
                 (tr("Taglia"), RowAction::CutFile),
                 (tr("Sposta in…"), RowAction::MoveTo),
                 (tr("ZIP"), RowAction::Zip),
                 (tr("Cestino"), RowAction::Recycle),
-            ] {
-                if child.button(label).clicked() {
+            ];
+            if self.marked.len() == 2 {
+                buttons.push((tr("Confronta"), RowAction::Compare));
+            }
+            // What does not fit before "…" and "×" goes into the "…" menu:
+            // in a narrow window the last buttons slid under them.
+            let font = egui::TextStyle::Button.resolve(child.style());
+            let pad = 2.0 * child.spacing().button_padding.x + child.spacing().item_spacing.x;
+            let mut room = child.available_width() - 64.0;
+            let mut overflow = Vec::new();
+            for (label, a) in buttons {
+                let w = child.painter().layout_no_wrap(label.to_string(), font.clone(), p.text).size().x + pad;
+                if w > room || !overflow.is_empty() {
+                    overflow.push((label, a));
+                    continue;
+                }
+                room -= w;
+                let mut b = child.button(label);
+                if matches!(a, RowAction::Compare) {
+                    b = b.on_hover_text(tr("Mostra le differenze tra i due file"));
+                }
+                if b.clicked() {
                     act = Some(a);
                 }
-            }
-            if self.marked.len() == 2 && child.button(tr("Confronta")).on_hover_text(tr("Mostra le differenze tra i due file")).clicked() {
-                act = Some(RowAction::Compare);
             }
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("×").on_hover_text(tr("Annulla la selezione (Esc)")).clicked() {
                     self.marked.clear();
                 }
                 ui.menu_button("…", |ui| {
+                    for (label, a) in overflow.drain(..) {
+                        if ui.button(label).clicked() {
+                            act = Some(a);
+                            ui.close();
+                        }
+                    }
                     for (label, a) in [
                         (tr("Copia in…"), RowAction::CopyTo),
                         (tr("Aggiungi ai preferiti"), RowAction::Favorite),
@@ -3812,7 +3843,7 @@ impl App {
                 if k > 0 {
                     job.append("   ", 0.0, TextFormat::simple(FontId::proportional(11.5), p.text3));
                 }
-                job.append(key, 0.0, TextFormat::simple(FontId::new(11.5, theme::bold()), p.text2));
+                job.append(&crate::i18n::keys(key), 0.0, TextFormat::simple(FontId::new(11.5, theme::bold()), p.text2));
                 job.append(&format!(" {}", tr(what)), 0.0, TextFormat::simple(FontId::proportional(11.5), p.text3));
             }
             job.wrap = egui::text::TextWrapping::truncate_at_width(bar.width());
@@ -6087,7 +6118,7 @@ impl App {
             platform::set_double_tap(&cfg.hotkey);
             #[cfg(windows)]
             {
-                self.hotkey_error = !self.os.set_hotkey(&cfg.hotkey);
+                self.hotkey_error = !self.os.as_mut().is_some_and(|os| os.set_hotkey(&cfg.hotkey));
             }
         }
         if cfg != before {
@@ -7098,7 +7129,7 @@ fn row_menu(resp: &egui::Response, it: &Item, look: &RowLook) -> Option<RowActio
     let mut action = None;
     resp.context_menu(|ui| {
         ui.set_min_width(230.0);
-        let item = |ui: &mut egui::Ui, label: &str, keys: &str| ui.add(egui::Button::new(label).shortcut_text(keys)).clicked();
+        let item = |ui: &mut egui::Ui, label: &str, keys: &str| ui.add(egui::Button::new(label).shortcut_text(crate::i18n::keys(keys))).clicked();
         if item(ui, tr("Apri"), "Invio") {
             action = Some(RowAction::Open);
         }
@@ -7953,7 +7984,7 @@ impl App {
                             ui.painter().rect_filled(rect, CornerRadius::same(7), p.chip);
                         }
                         ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), p.text);
-                        ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, *keys, FontId::proportional(12.0), p.text3);
+                        ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, crate::i18n::keys(keys), FontId::proportional(12.0), p.text3);
                         if resp.clicked() {
                             chosen = Some(k);
                         }
@@ -8518,3 +8549,8 @@ impl Browse {
         self.resort();
     }
 }
+
+// The window's acceptance test, with simulated clicks and screenshots.
+#[cfg(test)]
+#[path = "collaudo.rs"]
+mod collaudo;

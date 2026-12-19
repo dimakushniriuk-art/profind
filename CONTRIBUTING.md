@@ -23,6 +23,7 @@ Problemi di sicurezza: vedi [SECURITY.md](SECURITY.md), non aprire una issue pub
    cargo clippy --all-targets                                   # zero avvisi
    cargo clippy --target x86_64-pc-windows-msvc --all-targets   # anche per Windows
    cargo test
+   cargo test -- --ignored collaudo_ --test-threads=1          # collaudo dell'interfaccia
    ```
 3. Compila il modello della pull request (cosa cambia, come è stato verificato) e allega uno screenshot se cambia l'interfaccia.
 4. La CI prova la build su Windows x64 e ARM64, i test di prestazioni e l'installazione vera.
@@ -38,6 +39,16 @@ SCOVO_ROOT=~/cartella cargo run
 ```
 
 In debug, alcune variabili aprono direttamente una schermata (utile per gli screenshot): `SCOVO_QUERY`, `SCOVO_SETTINGS` con `SCOVO_TAB`, `SCOVO_PREVIEW`, `SCOVO_HELP`, `SCOVO_PALETTE`, `SCOVO_WELCOME_STEP`.
+
+### Collaudo automatico dell'interfaccia
+
+`src/collaudo.rs` prova l'interfaccia vera come una persona (come Playwright per il web): Scovo gira senza finestra con [egui_kittest](https://crates.io/crates/egui_kittest), i clic e i tasti passano da AccessKit (lo stesso albero dei lettori di schermo) e ogni schermata viene disegnata con wgpu in un PNG. Ogni controllo porta il numero della voce della scheda di collaudo.
+
+```
+cargo test -- --ignored collaudo_ --test-threads=1
+```
+
+Risultati in `target/collaudo/`: `voci.md` (esito per voce), `schermate/` e, se `SCOVO_RIFERIMENTI` indica una cartella di schermate precedenti, `differenze.md` e `differenze/` (pixel cambiati in rosso). Su Linux servono i driver Vulkan software (`mesa-vulkan-drivers`); senza, i controlli girano lo stesso ma senza schermate. In CI il job `collaudo` su Windows confronta le schermate con l'ultima build di `main` e mette tutto nell'artifact «collaudo». Un testo nuovo che resta in italiano con la lingua inglese fa fallire il controllo 13.13.
 
 L'architettura è descritta in [docs/TECNICO.md](docs/TECNICO.md), i plugin in [PLUGINS.md](PLUGINS.md).
 

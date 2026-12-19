@@ -228,12 +228,13 @@ Windows 10 22H2 o Windows 11, x64 o ARM64. Schermi ad alta risoluzione e più mo
 
 ```
 cargo test
+cargo test -- --ignored collaudo_ --test-threads=1   # collaudo dell'interfaccia (vedi CONTRIBUTING.md)
 cargo build --release          # su Windows: target/release/scovo.exe
 scovo.exe --self-test          # prova rapida senza finestra (codice di uscita 0 = tutto a posto)
 SCOVO_ROOT=~/cartella cargo run   # su Linux, solo per lo sviluppo dell'interfaccia
 ```
 
-Ogni modifica viene provata su Windows x64 e su un vero PC Windows ARM64 (runner `windows-11-arm` di GitHub). Rilascio: aggiorna la versione in `Cargo.toml` e `installer/Cargo.toml` e in [CHANGELOG.md](CHANGELOG.md), unisci su `main`, poi Actions › build › **Run workflow** con la casella *publish*: la release `vX.Y.Z` viene creata con installer, zip portatile, exe e hash per x64 e ARM64. I modelli per winget sono in [packaging/winget](packaging/winget).
+Ogni modifica viene provata su Windows x64 e su un vero PC Windows ARM64 (runner `windows-11-arm` di GitHub), e il job `collaudo` prova l'interfaccia con clic e tasti simulati, voce per voce della scheda di collaudo, con uno screenshot per schermata. Rilascio: aggiorna la versione in `Cargo.toml` e `installer/Cargo.toml` e in [CHANGELOG.md](CHANGELOG.md), unisci su `main`, poi Actions › build › **Run workflow** con la casella *publish*: la release `vX.Y.Z` viene creata con installer, zip portatile, exe e hash per x64 e ARM64. I modelli per winget sono in [packaging/winget](packaging/winget).
 
 ## Licenza
 

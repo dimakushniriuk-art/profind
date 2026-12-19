@@ -2,6 +2,15 @@
 
 Tutte le versioni pubblicate, dalla più recente. I numeri tra parentesi sono le pull request su GitHub. Gli exe si scaricano dalle [release](https://github.com/dimakushniriuk-art/profind/releases).
 
+## 1.3.3 (19/12/2026)
+
+Collaudo automatico: l'interfaccia viene provata da sola, come farebbe una persona, a ogni modifica.
+
+- **Collaudo automatico** su Windows (GitHub Actions, job «collaudo»): Scovo gira senza finestra, con clic, tasti e scrittura simulati, e controlla una per una le voci della scheda di collaudo (ricerca, sintassi, linguaggio naturale, calcolatrice, filtri, ordine, ricerche recenti e salvate, menu del tasto destro, rinomina e Ctrl+Z, eliminazione sicura, anteprime di testo, codice, CSV, PDF, e-mail, RTF, immagini enormi, archivi e cartelle, strumenti, impostazioni, temi, colori, larghezze della finestra, schede, lingua inglese, chiusura anomala). Prova anche le parti di Windows (appunti, cestino, Copia in/Sposta in, ZIP, avvio con Windows, menu di Esplora file, file .scovo, motore PDF, icone) e l'exe vero avviato due volte. Per ogni schermata salva uno screenshot e segnala quelle cambiate rispetto all'ultima versione.
+- Corretto: nel primo avvio, «Scelgo io le cartelle» non permetteva di scrivere il percorso a mano: la tastiera tornava sempre alla casella di ricerca.
+- Corretto: con due file selezionati e la finestra stretta, il pulsante **Confronta** finiva sotto «…» e «×» e non si poteva cliccare. Ora i pulsanti che non ci stanno vanno nel menu «…».
+- Corretto: in inglese i nomi dei tasti restavano in italiano (Invio, Canc, Spazio, Pag↑, clic, Frecce…) nel menu del tasto destro, nella riga dei tasti utili, nella guida F1, nelle azioni Ctrl+K e nel riquadro di Ctrl tenuto premuto.
+
 ## 1.3.2 (18/12/2026)
 
 Stabilità: controllo di tutto il codice alla ricerca di cose che possono far chiudere Scovo.

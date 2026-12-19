@@ -4,7 +4,7 @@ exclude = ["plugins"]
 
 [package]
 name = "scovo"
-version = "1.3.2"
+version = "1.3.3"
 description = "Ricerca istantanea di file per Windows, con interfaccia in vetro"
 authors = ["Kushniriuk D."]
 license = "MIT"
@@ -122,6 +122,9 @@ codegen-units = 1
 strip = true
 
 [dev-dependencies]
+# Interface tests: simulated clicks and typing through AccessKit, and
+# screenshots of the design (rendered with wgpu, no window needed).
+egui_kittest = { version = "0.38", features = ["eframe", "snapshot", "wgpu"] }
 wat = "1"
 # Makes 7z test archives.
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "util"] }
