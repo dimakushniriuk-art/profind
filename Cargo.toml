@@ -50,7 +50,7 @@ tokenizers = { version = "0.23", default-features = false, features = ["unstable
 lz4_flex = "0.14"
 wasmi = "2"
 # Content of e-mails (.eml), Outlook messages (.msg) and mailboxes (.pst), 7-Zip archives: all pure Rust.
-mail-parser = { version = "0.11", features = ["full_encoding"] }
+mail-parser = { version = "1.0", features = ["full_encoding"] }
 cfb = "0.17"
 encoding_rs = "0.8"
 outlook-pst = "1.2"
