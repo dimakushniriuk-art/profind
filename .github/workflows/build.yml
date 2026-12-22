@@ -148,7 +148,7 @@ jobs:
           "### Exe vero`n`n| Voce | Esito | Prova |`n|---|---|---|`n$rows" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           $rows | Out-File -Append -Encoding utf8 target/collaudo/voci.md
           if (-not ($quit -and $alive -and $data)) { exit 1 }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: collaudo
@@ -369,7 +369,7 @@ jobs:
             (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() | Out-File -NoNewline -Encoding ascii "$($_.FullName).sha256"
             "$($_.Name)  $(Get-Content "$($_.FullName).sha256")"
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Scovo-${{ matrix.arch }}
           path: dist/*
