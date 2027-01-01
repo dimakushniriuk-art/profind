@@ -272,7 +272,7 @@ jobs:
       # poi l'installer stesso.
       - name: Firma Scovo.exe
         if: ${{ env.AZURE_CLIENT_ID != '' }}
-        uses: azure/trusted-signing-action@v0
+        uses: azure/trusted-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -293,7 +293,7 @@ jobs:
           Copy-Item target/${{ matrix.target }}/release/scovo-setup.exe "stage/Disinstalla Scovo.exe"
       - name: Firma disinstallazione
         if: ${{ env.AZURE_CLIENT_ID != '' }}
-        uses: azure/trusted-signing-action@v0
+        uses: azure/trusted-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -315,7 +315,7 @@ jobs:
           Copy-Item target/${{ matrix.target }}/release/scovo-setup.exe setup/Scovo-Setup-${{ matrix.arch }}.exe
       - name: Firma installer
         if: ${{ env.AZURE_CLIENT_ID != '' }}
-        uses: azure/trusted-signing-action@v0
+        uses: azure/trusted-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
