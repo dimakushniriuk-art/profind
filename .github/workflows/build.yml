@@ -390,7 +390,7 @@ jobs:
           path: dist
           merge-multiple: true
       # Da un'etichetta: bozza da rivedere. Dal pulsante: pubblicata subito.
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.ver.outputs.version) || github.ref_name }}
           target_commitish: ${{ github.sha }}
